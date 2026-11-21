@@ -108,6 +108,124 @@ fn read_clipboard() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
+const MENU_ITEM_HEIGHT_SCALE: f32 = 1.6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    Copy,
+    Paste,
+    SelectAll,
+    ClearScrollback,
+}
+
+impl MenuAction {
+    fn label(self) -> &'static str {
+        match self {
+            MenuAction::Copy => "Copy",
+            MenuAction::Paste => "Paste",
+            MenuAction::SelectAll => "Select All",
+            MenuAction::ClearScrollback => "Clear Scrollback",
+        }
+    }
+}
+
+fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
+    let mut actions = Vec::with_capacity(4);
+    if has_selection {
+        actions.push(MenuAction::Copy);
+    }
+    actions.push(MenuAction::Paste);
+    actions.push(MenuAction::SelectAll);
+    actions.push(MenuAction::ClearScrollback);
+    actions
+}
+
+fn context_menu_width(cell_width: f32, actions: &[MenuAction]) -> f32 {
+    let max_chars = actions
+        .iter()
+        .map(|action| action.label().chars().count())
+        .max()
+        .unwrap_or(0);
+    max_chars as f32 * cell_width + cell_width
+}
+
+struct ContextMenu {
+    x: f32,
+    y: f32,
+    item_width: f32,
+    item_height: f32,
+    actions: Vec<MenuAction>,
+    hovered: Option<usize>,
+}
+
+fn build_context_menu(x: f64, y: f64, has_selection: bool, cell_width: f32, cell_height: f32) -> ContextMenu {
+    let actions = context_menu_actions(has_selection);
+    let item_width = context_menu_width(cell_width, &actions);
+    ContextMenu {
+        x: x as f32,
+        y: y as f32,
+        item_width,
+        item_height: cell_height * MENU_ITEM_HEIGHT_SCALE,
+        actions,
+        hovered: None,
+    }
+}
+
+fn context_menu_hit_test(
+    menu_x: f32,
+    menu_y: f32,
+    item_width: f32,
+    item_height: f32,
+    item_count: usize,
+    mouse_x: f64,
+    mouse_y: f64,
+) -> Option<usize> {
+    if item_count == 0 || item_width <= 0.0 || item_height <= 0.0 {
+        return None;
+    }
+    let mx = mouse_x as f32;
+    let my = mouse_y as f32;
+    if !mx.is_finite() || !my.is_finite() {
+        return None;
+    }
+    if mx < menu_x || mx >= menu_x + item_width {
+        return None;
+    }
+    if my < menu_y {
+        return None;
+    }
+    let total_height = item_height * item_count as f32;
+    if my >= menu_y + total_height {
+        return None;
+    }
+    let index = ((my - menu_y) / item_height) as usize;
+    if index >= item_count { None } else { Some(index) }
+}
+
+fn open_or_reposition_context_menu(
+    slot: &mut Option<ContextMenu>,
+    x: f64,
+    y: f64,
+    has_selection: bool,
+    cell_width: f32,
+    cell_height: f32,
+) {
+    *slot = Some(build_context_menu(x, y, has_selection, cell_width, cell_height));
+}
+
+fn resolve_context_menu_action(menu: &ContextMenu, mouse_x: f64, mouse_y: f64) -> Option<MenuAction> {
+    let index = context_menu_hit_test(
+        menu.x,
+        menu.y,
+        menu.item_width,
+        menu.item_height,
+        menu.actions.len(),
+        mouse_x,
+        mouse_y,
+    )?;
+    menu.actions.get(index).copied()
+}
+
 fn shift_scroll_shortcut(named: &NamedKey) -> Option<Scroll> {
     match named {
         NamedKey::PageUp => Some(Scroll::PageUp),
@@ -165,6 +283,8 @@ struct App {
     mouse_pos: (f64, f64),
     mouse_button_down: bool,
     last_click: Option<(Instant, f64, f64, u8)>,
+    context_menu: Option<ContextMenu>,
+    context_menu_dirty: bool,
 }
 
 impl App {
@@ -200,6 +320,46 @@ impl App {
             mouse_pos: (0.0, 0.0),
             mouse_button_down: false,
             last_click: None,
+            context_menu: None,
+            context_menu_dirty: false,
+        }
+    }
+
+    fn handle_context_menu_click(&mut self, x: f64, y: f64) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        self.context_menu_dirty = true;
+        let Some(action) = resolve_context_menu_action(&menu, x, y) else {
+            return;
+        };
+        match action {
+            MenuAction::Copy => {
+                if let Some(text) = self.vt.selected_text().filter(|t| !t.is_empty()) {
+                    copy_to_clipboard(&text);
+                }
+            }
+            MenuAction::Paste => {
+                if let Some(text) = read_clipboard() {
+                    if self.vt.has_selection() {
+                        self.vt.clear_selection();
+                        self.selection_dirty = true;
+                    }
+                    if self.vt.is_scrolled_back() {
+                        self.vt.scroll(Scroll::Bottom);
+                        self.scroll_dirty = true;
+                    }
+                    let _ = self.pty.write(text.as_bytes());
+                }
+            }
+            MenuAction::SelectAll => {
+                self.vt.select_all();
+                self.selection_dirty = true;
+            }
+            MenuAction::ClearScrollback => {
+                self.vt.clear_scrollback();
+                self.scroll_dirty = true;
+            }
         }
     }
 
@@ -239,7 +399,23 @@ impl App {
                 cells.push(self.vt.cell(row, col));
             }
         }
-        let needs_retry = renderer.render(&cells, self.rows, self.cols, cursor, damage);
+
+        let menu_labels: Vec<&str> = self
+            .context_menu
+            .as_ref()
+            .map(|menu| menu.actions.iter().map(|action| action.label()).collect())
+            .unwrap_or_default();
+        let context_menu_view = self.context_menu.as_ref().map(|menu| monkeycode_renderer::ContextMenuView {
+            x: menu.x,
+            y: menu.y,
+            width: menu.item_width,
+            item_height: menu.item_height,
+            items: &menu_labels,
+            highlighted: menu.hovered,
+        });
+
+        let needs_retry =
+            renderer.render(&cells, self.rows, self.cols, cursor, damage, context_menu_view);
         self.vt.reset_damage();
         if needs_retry
             && let Some(window) = self.window.as_ref()
@@ -354,49 +530,95 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
-                if self.mouse_button_down {
+                if let Some(menu) = self.context_menu.as_mut() {
+                    let hovered = context_menu_hit_test(
+                        menu.x,
+                        menu.y,
+                        menu.item_width,
+                        menu.item_height,
+                        menu.actions.len(),
+                        position.x,
+                        position.y,
+                    );
+                    if hovered != menu.hovered {
+                        menu.hovered = hovered;
+                        self.context_menu_dirty = true;
+                    }
+                } else if self.mouse_button_down {
                     let (row, col, edge) =
                         pixel_to_cell(position.x, position.y, self.cell_size, self.rows, self.cols);
                     self.vt.update_selection(row, col, edge);
                     self.selection_dirty = true;
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
-                if button != MouseButton::Left {
-                    return;
-                }
-                let (x, y) = self.mouse_pos;
-                match state {
-                    ElementState::Pressed => {
-                        let (row, col, edge) =
-                            pixel_to_cell(x, y, self.cell_size, self.rows, self.cols);
-                        if self.modifiers.shift_key() && self.vt.has_selection() {
-                            self.vt.update_selection(row, col, edge);
-                        } else {
-                            let now = Instant::now();
-                            let count = next_click_count(self.last_click, now, x, y);
-                            self.last_click = Some((now, x, y, count));
-                            let kind = selection_kind_for_click(count, self.modifiers.alt_key());
-                            self.vt.start_selection(kind, row, col, edge);
+            WindowEvent::MouseInput { state, button, .. } => match button {
+                MouseButton::Left => {
+                    if self.context_menu.is_some() {
+                        if state == ElementState::Pressed {
+                            let (x, y) = self.mouse_pos;
+                            self.handle_context_menu_click(x, y);
                         }
-                        self.mouse_button_down = true;
-                        self.selection_dirty = true;
+                        return;
                     }
-                    ElementState::Released => {
-                        if !self.mouse_button_down {
-                            return;
+                    let (x, y) = self.mouse_pos;
+                    match state {
+                        ElementState::Pressed => {
+                            let (row, col, edge) =
+                                pixel_to_cell(x, y, self.cell_size, self.rows, self.cols);
+                            if self.modifiers.shift_key() && self.vt.has_selection() {
+                                self.vt.update_selection(row, col, edge);
+                            } else {
+                                let now = Instant::now();
+                                let count = next_click_count(self.last_click, now, x, y);
+                                self.last_click = Some((now, x, y, count));
+                                let kind = selection_kind_for_click(count, self.modifiers.alt_key());
+                                self.vt.start_selection(kind, row, col, edge);
+                            }
+                            self.mouse_button_down = true;
+                            self.selection_dirty = true;
                         }
+                        ElementState::Released => {
+                            if !self.mouse_button_down {
+                                return;
+                            }
+                            self.mouse_button_down = false;
+                            match self.vt.selected_text() {
+                                Some(text) if !text.is_empty() => copy_to_clipboard(&text),
+                                _ => self.vt.clear_selection(),
+                            }
+                            self.selection_dirty = true;
+                        }
+                    }
+                }
+                MouseButton::Right if state == ElementState::Pressed => {
+                    if self.mouse_button_down {
                         self.mouse_button_down = false;
-                        match self.vt.selected_text() {
-                            Some(text) if !text.is_empty() => copy_to_clipboard(&text),
-                            _ => self.vt.clear_selection(),
-                        }
+                        self.vt.clear_selection();
+                        self.last_click = None;
                         self.selection_dirty = true;
                     }
+                    let (x, y) = self.mouse_pos;
+                    open_or_reposition_context_menu(
+                        &mut self.context_menu,
+                        x,
+                        y,
+                        self.vt.has_selection(),
+                        self.cell_size.0,
+                        self.cell_size.1,
+                    );
+                    self.context_menu_dirty = true;
                 }
-            }
+                _ => {}
+            },
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
+                    return;
+                }
+                if self.context_menu.is_some() {
+                    if let Key::Named(NamedKey::Escape) = event.logical_key {
+                        self.context_menu = None;
+                        self.context_menu_dirty = true;
+                    }
                     return;
                 }
                 if self.modifiers.control_key()
@@ -459,7 +681,8 @@ impl ApplicationHandler for App {
         let resize_dirty = std::mem::take(&mut self.resize_dirty);
         let scroll_dirty = std::mem::take(&mut self.scroll_dirty);
         let selection_dirty = std::mem::take(&mut self.selection_dirty);
-        if (pty_dirty || resize_dirty || scroll_dirty || selection_dirty)
+        let context_menu_dirty = std::mem::take(&mut self.context_menu_dirty);
+        if (pty_dirty || resize_dirty || scroll_dirty || selection_dirty || context_menu_dirty)
             && let Some(window) = self.window.as_ref()
         {
             window.request_redraw();
@@ -683,5 +906,90 @@ mod key_event_tests {
         assert_eq!(selection_kind_for_click(1, true), SelectionKind::Block);
         assert_eq!(selection_kind_for_click(2, true), SelectionKind::Block);
         assert_eq!(selection_kind_for_click(3, true), SelectionKind::Block);
+    }
+
+    #[test]
+    fn context_menu_actions_include_copy_only_when_a_selection_is_active() {
+        assert_eq!(
+            context_menu_actions(true),
+            vec![
+                MenuAction::Copy,
+                MenuAction::Paste,
+                MenuAction::SelectAll,
+                MenuAction::ClearScrollback,
+            ]
+        );
+        assert_eq!(
+            context_menu_actions(false),
+            vec![MenuAction::Paste, MenuAction::SelectAll, MenuAction::ClearScrollback]
+        );
+    }
+
+    #[test]
+    fn context_menu_hit_test_finds_the_item_under_the_cursor() {
+        let item_count = 3;
+        assert_eq!(context_menu_hit_test(10.0, 20.0, 100.0, 10.0, item_count, 50.0, 25.0), Some(0));
+        assert_eq!(context_menu_hit_test(10.0, 20.0, 100.0, 10.0, item_count, 50.0, 35.0), Some(1));
+        assert_eq!(context_menu_hit_test(10.0, 20.0, 100.0, 10.0, item_count, 50.0, 45.0), Some(2));
+    }
+
+    #[test]
+    fn context_menu_hit_test_returns_none_outside_the_menu_bounds() {
+        let item_count = 2;
+        assert_eq!(context_menu_hit_test(10.0, 20.0, 100.0, 10.0, item_count, 5.0, 25.0), None);
+        assert_eq!(context_menu_hit_test(10.0, 20.0, 100.0, 10.0, item_count, 200.0, 25.0), None);
+        assert_eq!(context_menu_hit_test(10.0, 20.0, 100.0, 10.0, item_count, 50.0, 5.0), None);
+        assert_eq!(context_menu_hit_test(10.0, 20.0, 100.0, 10.0, item_count, 50.0, 100.0), None);
+    }
+
+    #[test]
+    fn context_menu_hit_test_boundaries_belong_to_the_item_that_starts_there() {
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 50.0, 10.0, 2, 0.0, 10.0), Some(1));
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 50.0, 10.0, 2, 49.999, 9.999), Some(0));
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 50.0, 10.0, 2, 50.0, 9.999), None);
+    }
+
+    #[test]
+    fn context_menu_hit_test_never_panics_with_zero_items_or_at_window_corners() {
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0), None);
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 100.0, 10.0, 3, 0.0, 0.0), Some(0));
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 100.0, 10.0, 3, f64::MAX, f64::MAX), None);
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 100.0, 10.0, 3, f64::NAN, f64::NAN), None);
+        assert_eq!(context_menu_hit_test(0.0, 0.0, 100.0, -10.0, 3, 5.0, 5.0), None);
+    }
+
+    #[test]
+    fn resolve_context_menu_action_maps_the_hit_index_back_to_the_action() {
+        let menu = build_context_menu(10.0, 20.0, true, 10.0, 10.0);
+        assert_eq!(menu.actions[0], MenuAction::Copy);
+        let item_y = (menu.y + menu.item_height * 0.5) as f64;
+        assert_eq!(
+            resolve_context_menu_action(&menu, (menu.x + 1.0) as f64, item_y),
+            Some(MenuAction::Copy)
+        );
+        assert_eq!(resolve_context_menu_action(&menu, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn reopening_context_menu_at_a_new_position_replaces_rather_than_stacks() {
+        let mut slot: Option<ContextMenu> = None;
+        open_or_reposition_context_menu(&mut slot, 10.0, 10.0, false, 10.0, 20.0);
+        open_or_reposition_context_menu(&mut slot, 80.0, 90.0, false, 10.0, 20.0);
+
+        let menu = slot.expect("menu should be open");
+        assert_eq!((menu.x, menu.y), (80.0, 90.0));
+    }
+
+    #[test]
+    fn context_menu_width_scales_with_the_longest_label() {
+        let actions = vec![MenuAction::Paste, MenuAction::ClearScrollback];
+        let width = context_menu_width(10.0, &actions);
+        let expected_chars = MenuAction::ClearScrollback.label().chars().count() as f32;
+        assert_eq!(width, expected_chars * 10.0 + 10.0);
+    }
+
+    #[test]
+    fn context_menu_width_never_panics_with_no_actions() {
+        assert_eq!(context_menu_width(10.0, &[]), 10.0);
     }
 }

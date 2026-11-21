@@ -8,6 +8,26 @@ const SELECTION_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     g: 0x5f,
     b: 0xcd,
 };
+const MENU_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x22,
+    g: 0x22,
+    b: 0x22,
+};
+const MENU_HIGHLIGHT_BACKGROUND: monkeycode_vt::Rgb = SELECTION_BACKGROUND;
+const MENU_TEXT: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0xee,
+    g: 0xee,
+    b: 0xec,
+};
+
+pub struct ContextMenuView<'a> {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub item_height: f32,
+    pub items: &'a [&'a str],
+    pub highlighted: Option<usize>,
+}
 
 #[derive(Debug)]
 pub enum RendererInitError {
@@ -667,6 +687,84 @@ impl<'window> Renderer<'window> {
         row_render
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_context_menu_render(
+        glyph_cache: &mut GlyphCache,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+        cell_width: f32,
+        cell_height: f32,
+        baseline: f32,
+        premultiplied_alpha: bool,
+        surface_width: f32,
+        surface_height: f32,
+        menu: &ContextMenuView<'_>,
+    ) -> (Vec<QuadInstance>, Vec<glyphon::CustomGlyph>) {
+        let mut bg = Vec::new();
+        let mut glyphs = Vec::new();
+
+        if menu.items.is_empty() || menu.item_height <= 0.0 || menu.width <= 0.0 {
+            return (bg, glyphs);
+        }
+
+        let total_height = menu.item_height * menu.items.len() as f32;
+        let (menu_offset, menu_size) =
+            Self::pixel_rect_to_ndc(menu.x, menu.y, menu.width, total_height, surface_width, surface_height);
+        bg.push(QuadInstance {
+            ndc_offset: menu_offset,
+            ndc_size: menu_size,
+            color: Self::rgb_to_color(MENU_BACKGROUND, 1.0, premultiplied_alpha),
+        });
+
+        let text_padding = cell_width * 0.5;
+
+        for (i, label) in menu.items.iter().enumerate() {
+            let item_y = menu.y + menu.item_height * i as f32;
+
+            if menu.highlighted == Some(i) {
+                let (item_offset, item_size) = Self::pixel_rect_to_ndc(
+                    menu.x,
+                    item_y,
+                    menu.width,
+                    menu.item_height,
+                    surface_width,
+                    surface_height,
+                );
+                bg.push(QuadInstance {
+                    ndc_offset: item_offset,
+                    ndc_size: item_size,
+                    color: Self::rgb_to_color(MENU_HIGHLIGHT_BACKGROUND, 1.0, premultiplied_alpha),
+                });
+            }
+
+            let text_top = item_y + (menu.item_height - cell_height).max(0.0) / 2.0;
+            let pen_y_baseline = text_top + baseline;
+            let mut pen_x = menu.x + text_padding;
+
+            for c in label.chars() {
+                if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs)
+                    && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
+                {
+                    glyphs.push(glyphon::CustomGlyph {
+                        id,
+                        left: pen_x + entry.left as f32,
+                        top: pen_y_baseline - entry.top as f32,
+                        width: entry.width as f32,
+                        height: entry.height as f32,
+                        color: Some(glyphon::Color::rgb(MENU_TEXT.r, MENU_TEXT.g, MENU_TEXT.b)),
+                        snap_to_physical_pixel: true,
+                        metadata: 0,
+                    });
+                }
+                pen_x += cell_width;
+            }
+        }
+
+        (bg, glyphs)
+    }
+
     pub fn render(
         &mut self,
         cells: &[monkeycode_vt::Cell],
@@ -674,6 +772,7 @@ impl<'window> Renderer<'window> {
         cols: u16,
         cursor: Option<(u16, u16)>,
         damage: monkeycode_vt::Damage,
+        context_menu: Option<ContextMenuView<'_>>,
     ) -> bool {
         let rows_usize = rows as usize;
         let cols_usize = cols as usize;
@@ -771,6 +870,25 @@ impl<'window> Renderer<'window> {
         for row_render in &self.row_cache {
             bg_instances.extend_from_slice(&row_render.bg);
             custom_glyphs.extend_from_slice(&row_render.glyphs);
+        }
+
+        if let Some(menu) = context_menu.as_ref() {
+            let (menu_bg, menu_glyphs) = Self::build_context_menu_render(
+                &mut self.glyph_cache,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                self.metrics,
+                &attrs,
+                self.cell_width,
+                self.cell_height,
+                self.baseline,
+                self.premultiplied_alpha,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+                menu,
+            );
+            bg_instances.extend(menu_bg);
+            custom_glyphs.extend(menu_glyphs);
         }
 
         self.write_quad_instances(&bg_instances);

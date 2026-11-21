@@ -43,7 +43,7 @@ use index::{Column, Line, Point, Side};
 use selection::{Selection as VendoredSelection, SelectionType as VendoredSelectionType};
 use term::test::TermSize;
 use term::{Config, Term, TermDamage, TermMode};
-use vte::ansi::{Color, NamedColor};
+use vte::ansi::{ClearMode, Color, Handler, NamedColor};
 
 /// Plain RGB color: publicly constructible, no alacritty-internal context
 /// needed to build one. Re-exported from the vendored engine's own `vte`
@@ -322,6 +322,24 @@ impl Vt {
 
     pub fn selected_text(&self) -> Option<String> {
         self.term.selection_to_string()
+    }
+
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        if grid.columns() == 0 || grid.screen_lines() == 0 {
+            return;
+        }
+        let start = Point::new(grid.topmost_line(), Column(0));
+        let end = Point::new(grid.bottommost_line(), grid.last_column());
+        let mut selection = VendoredSelection::new(VendoredSelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
+        self.selection_damaged = true;
+    }
+
+    pub fn clear_scrollback(&mut self) {
+        self.term.clear_screen(ClearMode::Saved);
+        self.selection_damaged = true;
     }
 }
 
