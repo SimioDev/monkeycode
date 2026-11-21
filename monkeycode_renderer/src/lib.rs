@@ -35,7 +35,7 @@ struct CachedGlyph {
     data: Vec<u8>,
 }
 
-const GLYPH_CACHE_CAPACITY: usize = 4096;
+const GLYPH_CACHE_CAPACITY: usize = 16384;
 
 #[derive(Default)]
 struct GlyphCache {
