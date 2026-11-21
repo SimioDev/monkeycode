@@ -61,11 +61,6 @@ pub struct Cell {
     pub bg: Rgb,
 }
 
-/// Which grid lines changed since the last `Vt::reset_damage` call.
-///
-/// `Full` means every line must be considered changed (e.g. after a resize
-/// or scroll); `Partial` lists each changed line as `(row, left_col,
-/// right_col)`, both columns inclusive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Damage {
     Full,
@@ -111,9 +106,6 @@ pub struct Vt {
 
 impl Vt {
     /// Create a new terminal of the given size, blank and in default state.
-    /// `default_fg`/`default_bg` are the user's theme colors, used to
-    /// resolve any cell left at the terminal's default foreground/background
-    /// (i.e. anything that never set an explicit SGR color).
     pub fn new(rows: u16, cols: u16, default_fg: Rgb, default_bg: Rgb) -> Vt {
         let size = TermSize::new(cols as usize, rows as usize);
         let term = Term::new(Config::default(), &size, VoidListener);
@@ -157,10 +149,6 @@ impl Vt {
         self.term.resize(size);
     }
 
-    /// Which lines changed since the last call to `reset_damage` (or since
-    /// construction, if never called). Requires `&mut self`: the underlying
-    /// engine updates its own cursor-tracking state as part of computing
-    /// this.
     pub fn damaged_lines(&mut self) -> Damage {
         match self.term.damage() {
             TermDamage::Full => Damage::Full,
@@ -172,18 +160,11 @@ impl Vt {
         }
     }
 
-    /// Clear the damage state tracked since the last call (or construction),
-    /// so the next `damaged_lines` call reports only what changes from here.
     pub fn reset_damage(&mut self) {
         self.term.reset_damage();
     }
 }
 
-/// Resolve any `vte::ansi::Color` (named, indexed or true-color) to a
-/// concrete `Rgb`. `NamedColor::Foreground`/`BrightForeground` and
-/// `NamedColor::Background` resolve to `default_fg`/`default_bg` (the
-/// caller's theme colors); the other 14 named ANSI colors always use the
-/// fixed Tango-style palette below, regardless of theme.
 fn resolve_color(color: Color, default_fg: Rgb, default_bg: Rgb) -> Rgb {
     match color {
         Color::Spec(rgb) => rgb,
