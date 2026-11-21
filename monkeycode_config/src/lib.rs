@@ -96,6 +96,17 @@ fn clamp_opacity(value: f32) -> f32 {
     }
 }
 
+const MIN_FONT_SIZE: f32 = 4.0;
+const MAX_FONT_SIZE: f32 = 200.0;
+
+fn clamp_font_size(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+    } else {
+        default_font_size()
+    }
+}
+
 impl Default for RawTheme {
     fn default() -> Self {
         RawTheme {
@@ -130,7 +141,7 @@ impl TryFrom<RawConfig> for Config {
     fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
         Ok(Config {
             font_family: raw.font_family,
-            font_size: raw.font_size,
+            font_size: clamp_font_size(raw.font_size),
             colors: Theme {
                 background: parse_hex_color(&raw.colors.background)?,
                 foreground: parse_hex_color(&raw.colors.foreground)?,

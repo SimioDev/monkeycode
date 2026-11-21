@@ -90,6 +90,69 @@ fn out_of_range_background_opacity_is_clamped_not_panicking() {
 }
 
 #[test]
+fn zero_font_size_falls_back_to_a_sane_minimum() {
+    let path = std::env::temp_dir().join("monkeycode_config_font_size_zero.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\nfont_size = 0.0\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert!(cfg.font_size.is_finite());
+    assert!(
+        (4.0..=200.0).contains(&cfg.font_size),
+        "font_size {} would still panic cosmic-text's Metrics (line_height == 0.0)",
+        cfg.font_size
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn tiny_font_size_is_clamped_instead_of_blowing_up_the_grid() {
+    let path = std::env::temp_dir().join("monkeycode_config_font_size_tiny.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\nfont_size = 0.01\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert!(cfg.font_size.is_finite());
+    assert!(
+        cfg.font_size >= 4.0,
+        "font_size {} would still saturate size_to_grid's row/col count to u16::MAX",
+        cfg.font_size
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn nan_font_size_falls_back_to_default_not_nan() {
+    let path = std::env::temp_dir().join("monkeycode_config_font_size_nan.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\nfont_size = nan\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert!(!cfg.font_size.is_nan());
+    assert_eq!(cfg.font_size, 13.0);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn sane_font_size_passes_through_unchanged() {
+    let path = std::env::temp_dir().join("monkeycode_config_font_size_sane.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\nfont_size = 18.0\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert_eq!(cfg.font_size, 18.0);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn malformed_toml_returns_default_instead_of_panicking() {
     let path = std::env::temp_dir().join("monkeycode_config_malformed_test.toml");
     std::fs::write(&path, "this is not : valid toml [[[").unwrap();
