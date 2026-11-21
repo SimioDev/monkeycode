@@ -520,9 +520,28 @@ Investigación confirmó el camino concreto: `glyphon` (0.11/0.12) expone `TextR
 
 ---
 
-### Task 13 (documentado, no planificado todavía): exponer scrollback
+### Task 13: exponer scrollback (mouse wheel + atajos de teclado)
 
-**Hallazgo de la investigación, no una task lista para ejecutar:** `alacritty_terminal`'s `Grid` ya trackea scrollback completo (`history_size()`, `display_offset`, `max_scroll_limit`, variantes de `Scroll`) — lo vendoreamos, pero el wrapper de `Vt` no expone ninguna forma de desplazarse ni leer el historial. Hoy no hay manera de hacer scroll-up ni con rueda del mouse ni con teclado. Es un hueco real, documentado acá para no perderlo, pero sin diseñar todavía (haría falta decidir UI: rueda de mouse, atajo, barra de scroll) — no se agenda hasta que se diseñe esa parte.
+**Contexto:** `alacritty_terminal`'s `Grid` ya trackea scrollback completo (`history_size()`, `display_offset`, `max_scroll_limit`, `Scroll::{Delta,PageUp,PageDown,Top,Bottom}` en `monkeycode_vt/src/vendored/grid/mod.rs`), con `Config::scrolling_history` default de 10000 líneas (`vendored/term/mod.rs:366`) — el historial ya se acumula hoy, solo no hay forma de verlo. `Term::scroll_display(scroll)` ya ajusta el viewport y marca damage correctamente (`vendored/term/mod.rs:396-413`). Esta task es mayormente plumbing, no motor nuevo.
+
+**Decisión de UI (delegada, criterio propio — convención estándar Alacritty/Kitty/WezTerm/Ghostty, no inventar algo nuevo):**
+- Rueda del mouse: cada "notch"/línea de scroll → `Scroll::Delta(±3)` (3 líneas por notch, estándar de facto).
+- Teclado: `Shift+PageUp`/`Shift+PageDown` → `Scroll::PageUp`/`PageDown`. `Shift+Home`/`Shift+End` → `Scroll::Top`/`Bottom`.
+- Reset a `Scroll::Bottom` SOLO con input real de teclado que se envía al pty (misma regla que el parpadeo de cursor de Task 12 — nunca por output nuevo del pty mientras el usuario está scrolleado hacia atrás, para no pelearse con el usuario leyendo historial mientras algo imprime en background).
+- Sin barra de scroll visual en esta task (fuera de scope, es solo mecánica de navegación) — indicador visual (ej. línea de estado "scrolled: N/history") queda para una task futura si Nestor lo pide.
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` — exponer `Vt::scroll(&mut self, delta: i32)` o un enum propio que mapee a `vendored::grid::Scroll` (no reexportar el tipo vendoreado directo: mismo patrón que `Damage`/`Cell` ya usan, capa pública propia). Exponer `Vt::is_scrolled_back(&self) -> bool` (display_offset > 0) para que `main.rs` sepa si debe resetear en vez de tener que leer el offset crudo.
+- Modify: `monkeycode/src/main.rs` — manejar `WindowEvent::MouseWheel` (notch → líneas), nuevos atajos de teclado, resetear scroll en el envío de teclado real al pty (no en cada tick de pump_pty).
+- Modify: `monkeycode_vt/tests/feed_basic.rs` (o archivo nuevo) — tests: scroll-up revela contenido viejo vía `Vt::cell`, scroll-to-bottom vuelve al estado actual, scroll no puede pasar de `history_size()` (clamp), scroll-up seguido de más `feed()` no pierde el `display_offset` hasta que se resetea explícito.
+
+**Steps:**
+- [ ] Step 1: `Vt::scroll`/`Vt::is_scrolled_back`, delegando a `self.term.scroll_display(...)`.
+- [ ] Step 2: wiring en `main.rs` — mouse wheel, atajos, reset-on-keyboard-input.
+- [ ] Step 3: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 4: verificación manual (Nestor): generar output largo (`seq 1 500` o similar), scrollear con rueda y con `Shift+PageUp/PageDown/Home/End`, confirmar que no se resetea mientras algo imprime en background, y que vuelve a fondo al tipear.
+
+**Gotcha a vigilar:** el renderer (Task 12) lee celdas vía `Vt::cell(row,col)` sobre `grid[point]` con `Point::new(Line(row),...)` — hay que confirmar que el índice de `Grid` ya resuelve `display_offset` internamente (así es en upstream alacritty, vía su impl de `Index<Point>` para `Grid`) y que no hace falta tocar `Vt::cell` para que el renderer "simplemente funcione" una vez el display_offset cambia. Si no fuera así, sería un hallazgo real a documentar, no asumir.
 
 ## Self-Review
 
