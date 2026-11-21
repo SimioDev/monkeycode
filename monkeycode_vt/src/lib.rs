@@ -26,10 +26,10 @@ mod grid;
 #[allow(dead_code)]
 #[path = "vendored/index.rs"]
 mod index;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::collapsible_if)]
 #[path = "vendored/selection.rs"]
 mod selection;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::collapsible_if, clippy::manual_is_multiple_of)]
 #[path = "vendored/term/mod.rs"]
 mod term;
 #[allow(dead_code)]

@@ -118,6 +118,7 @@ pub struct Renderer<'window> {
     cursor_instance_buffer: wgpu::Buffer,
     row_cache: Vec<RowRender>,
     grid_size: (u16, u16),
+    surface_size: (u32, u32),
 }
 
 impl<'window> Renderer<'window> {
@@ -230,7 +231,11 @@ impl<'window> Renderer<'window> {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_config.format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(if premultiplied_alpha {
+                        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+                    } else {
+                        wgpu::BlendState::ALPHA_BLENDING
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -313,6 +318,7 @@ impl<'window> Renderer<'window> {
             cursor_instance_buffer,
             row_cache: Vec::new(),
             grid_size: (0, 0),
+            surface_size: (0, 0),
         })
     }
 
@@ -457,6 +463,8 @@ impl<'window> Renderer<'window> {
         default_bg: monkeycode_vt::Rgb,
         background_opacity: f32,
         premultiplied_alpha: bool,
+        surface_width: f32,
+        surface_height: f32,
     ) -> RowRender {
         let mut row_render = RowRender::default();
 
@@ -472,8 +480,14 @@ impl<'window> Renderer<'window> {
             if bg != default_bg {
                 let x = col as f32 * cell_width;
                 let y = row as f32 * cell_height;
-                let (ndc_offset, ndc_size) =
-                    Self::pixel_rect_to_ndc(x, y, cell_width, cell_height, 1.0, 1.0);
+                let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                    x,
+                    y,
+                    cell_width,
+                    cell_height,
+                    surface_width,
+                    surface_height,
+                );
                 row_render.bg.push(QuadInstance {
                     ndc_offset,
                     ndc_size,
@@ -525,10 +539,12 @@ impl<'window> Renderer<'window> {
         let rows_usize = rows as usize;
         let cols_usize = cols as usize;
 
-        let resized = self.grid_size != (rows, cols);
+        let current_surface_size = (self.surface_config.width, self.surface_config.height);
+        let resized = self.grid_size != (rows, cols) || self.surface_size != current_surface_size;
         if resized {
             self.row_cache = vec![RowRender::default(); rows_usize];
             self.grid_size = (rows, cols);
+            self.surface_size = current_surface_size;
         }
 
         let mut dirty_rows = vec![resized; rows_usize];
@@ -567,6 +583,8 @@ impl<'window> Renderer<'window> {
                 self.default_bg,
                 self.background_opacity,
                 self.premultiplied_alpha,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
             );
         }
 
@@ -583,8 +601,14 @@ impl<'window> Renderer<'window> {
         if cursor_visible {
             let x = cursor.1 as f32 * self.cell_width;
             let y = cursor.0 as f32 * self.cell_height;
-            let (ndc_offset, ndc_size) =
-                Self::pixel_rect_to_ndc(x, y, self.cell_width, self.cell_height, 1.0, 1.0);
+            let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                x,
+                y,
+                self.cell_width,
+                self.cell_height,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+            );
             let cursor_instance = QuadInstance {
                 ndc_offset,
                 ndc_size,
@@ -945,9 +969,120 @@ mod tests {
             default_bg,
             1.0,
             false,
+            800.0,
+            400.0,
         );
 
         assert!(row.bg.is_empty());
         assert_eq!(row.glyphs.len(), 1);
+    }
+
+    #[test]
+    fn build_row_bakes_real_surface_dimensions_into_background_ndc() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let highlighted = monkeycode_vt::Cell {
+            c: 'A',
+            bg: monkeycode_vt::Rgb {
+                r: 10,
+                g: 20,
+                b: 30,
+            },
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![highlighted];
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+        );
+
+        let expected = Renderer::pixel_rect_to_ndc(
+            0.0,
+            0.0,
+            cell_width,
+            cell_height,
+            surface_width,
+            surface_height,
+        );
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].ndc_offset, expected.0);
+        assert_eq!(row.bg[0].ndc_size, expected.1);
+        assert!(row.bg[0].ndc_size[0].abs() < 1.0);
+        assert!(row.bg[0].ndc_size[1].abs() < 1.0);
+    }
+
+    #[test]
+    fn build_row_swaps_fg_and_bg_for_inverse_cells() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let bg = monkeycode_vt::Rgb { r: 5, g: 5, b: 5 };
+        let inverse_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg,
+            inverse: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![inverse_cell];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(bg.r, bg.g, bg.b))
+        );
     }
 }
