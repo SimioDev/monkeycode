@@ -35,10 +35,16 @@ struct CachedGlyph {
     data: Vec<u8>,
 }
 
+const GLYPH_CACHE_CAPACITY: usize = 4096;
+
 #[derive(Default)]
 struct GlyphCache {
     by_char: HashMap<char, u16>,
     entries: Vec<Option<CachedGlyph>>,
+    entry_chars: Vec<char>,
+    last_used: Vec<u64>,
+    tick: u64,
+    evicted_this_pass: bool,
 }
 
 #[repr(C)]
@@ -106,7 +112,6 @@ pub struct Renderer<'window> {
     background_opacity: f32,
     premultiplied_alpha: bool,
     default_bg: monkeycode_vt::Rgb,
-    cursor_color: [f32; 4],
     cell_width: f32,
     cell_height: f32,
     baseline: f32,
@@ -115,10 +120,10 @@ pub struct Renderer<'window> {
     quad_vertex_buffer: wgpu::Buffer,
     quad_instance_buffer: wgpu::Buffer,
     quad_instance_capacity: u64,
-    cursor_instance_buffer: wgpu::Buffer,
     row_cache: Vec<RowRender>,
     grid_size: (u16, u16),
     surface_size: (u32, u32),
+    prev_cursor: Option<(u16, u16)>,
 }
 
 impl<'window> Renderer<'window> {
@@ -152,14 +157,24 @@ impl<'window> Renderer<'window> {
             .get_default_config(&adapter, width, height)
             .ok_or(RendererInitError::UnsupportedSurface)?;
 
+        let capabilities = surface.get_capabilities(&adapter);
+        if let Some(format) = capabilities.formats.iter().copied().find(|f| !f.is_srgb()) {
+            surface_config.format = format;
+        }
+
         let background_opacity = config.colors.background_opacity;
         let mut premultiplied_alpha = false;
         if background_opacity < 1.0 {
-            let alpha_modes = surface.get_capabilities(&adapter).alpha_modes;
-            if alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+            if capabilities
+                .alpha_modes
+                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+            {
                 surface_config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
                 premultiplied_alpha = true;
-            } else if alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+            } else if capabilities
+                .alpha_modes
+                .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
+            {
                 surface_config.alpha_mode = wgpu::CompositeAlphaMode::PostMultiplied;
             }
         }
@@ -169,7 +184,13 @@ impl<'window> Renderer<'window> {
         let swash_cache = glyphon::SwashCache::new();
         let cache = glyphon::Cache::new(&device);
         let viewport = glyphon::Viewport::new(&device, &cache);
-        let mut atlas = glyphon::TextAtlas::new(&device, &queue, &cache, surface_config.format);
+        let mut atlas = glyphon::TextAtlas::with_color_mode(
+            &device,
+            &queue,
+            &cache,
+            surface_config.format,
+            glyphon::ColorMode::Web,
+        );
         let text_renderer = glyphon::TextRenderer::new(
             &mut atlas,
             &device,
@@ -264,13 +285,6 @@ impl<'window> Renderer<'window> {
             mapped_at_creation: false,
         });
 
-        let cursor_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("monkeycode_renderer cursor instance"),
-            size: std::mem::size_of::<QuadInstance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         Ok(Renderer {
             surface,
             device,
@@ -301,12 +315,6 @@ impl<'window> Renderer<'window> {
             background_opacity,
             premultiplied_alpha,
             default_bg: bg,
-            cursor_color: [
-                fg.r as f32 / 255.0,
-                fg.g as f32 / 255.0,
-                fg.b as f32 / 255.0,
-                1.0,
-            ],
             cell_width,
             cell_height,
             baseline,
@@ -315,10 +323,10 @@ impl<'window> Renderer<'window> {
             quad_vertex_buffer,
             quad_instance_buffer,
             quad_instance_capacity: initial_instance_capacity,
-            cursor_instance_buffer,
             row_cache: Vec::new(),
             grid_size: (0, 0),
             surface_size: (0, 0),
+            prev_cursor: None,
         })
     }
 
@@ -330,11 +338,19 @@ impl<'window> Renderer<'window> {
     pub fn resize(&mut self, width: u32, height: u32) {
         let width = width.max(1);
         let height = height.max(1);
-        if self.surface_config.width == width && self.surface_config.height == height {
+        if Self::should_skip_resize((self.surface_config.width, self.surface_config.height), (width, height)) {
             return;
         }
         self.surface_config.width = width;
         self.surface_config.height = height;
+        self.reconfigure();
+    }
+
+    fn should_skip_resize(current: (u32, u32), requested: (u32, u32)) -> bool {
+        current == requested
+    }
+
+    fn reconfigure(&mut self) {
         self.surface.configure(&self.device, &self.surface_config);
     }
 
@@ -436,13 +452,45 @@ impl<'window> Renderer<'window> {
         metrics: glyphon::Metrics,
         attrs: &glyphon::Attrs,
     ) -> Option<u16> {
+        glyph_cache.tick += 1;
+        let tick = glyph_cache.tick;
+
         if let Some(&id) = glyph_cache.by_char.get(&c) {
-            return glyph_cache.entries[id as usize].as_ref().map(|_| id);
+            glyph_cache.last_used[id as usize] = tick;
+            return glyph_cache
+                .entries
+                .get(id as usize)
+                .and_then(|entry| entry.as_ref())
+                .map(|_| id);
         }
+
         let rasterized = Self::rasterize_char(c, font_system, swash_cache, metrics, attrs);
         let has_glyph = rasterized.is_some();
-        let id = glyph_cache.entries.len() as u16;
-        glyph_cache.entries.push(rasterized);
+
+        let id = if glyph_cache.entries.len() < GLYPH_CACHE_CAPACITY {
+            let id = glyph_cache.entries.len() as u16;
+            glyph_cache.entries.push(rasterized);
+            glyph_cache.entry_chars.push(c);
+            glyph_cache.last_used.push(tick);
+            id
+        } else {
+            let evict_id = glyph_cache
+                .last_used
+                .iter()
+                .enumerate()
+                .min_by_key(|&(_, &used)| used)
+                .map(|(idx, _)| idx as u16)
+                .unwrap_or(0);
+            if let Some(evicted_char) = glyph_cache.entry_chars.get(evict_id as usize).copied() {
+                glyph_cache.by_char.remove(&evicted_char);
+            }
+            glyph_cache.entries[evict_id as usize] = rasterized;
+            glyph_cache.entry_chars[evict_id as usize] = c;
+            glyph_cache.last_used[evict_id as usize] = tick;
+            glyph_cache.evicted_this_pass = true;
+            evict_id
+        };
+
         glyph_cache.by_char.insert(c, id);
         has_glyph.then_some(id)
     }
@@ -465,19 +513,21 @@ impl<'window> Renderer<'window> {
         premultiplied_alpha: bool,
         surface_width: f32,
         surface_height: f32,
+        cursor_col: Option<usize>,
     ) -> RowRender {
         let mut row_render = RowRender::default();
 
         for col in 0..cols {
             let idx = row * cols + col;
             let cell = cells.get(idx).copied().unwrap_or_default();
-            let (fg, bg) = if cell.inverse {
+            let is_cursor = cursor_col == Some(col);
+            let (fg, bg) = if cell.inverse != is_cursor {
                 (cell.bg, cell.fg)
             } else {
                 (cell.fg, cell.bg)
             };
 
-            if bg != default_bg {
+            if is_cursor || bg != default_bg {
                 let x = col as f32 * cell_width;
                 let y = row as f32 * cell_height;
                 let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
@@ -506,10 +556,8 @@ impl<'window> Renderer<'window> {
                 swash_cache,
                 metrics,
                 attrs,
-            ) {
-                let entry = glyph_cache.entries[id as usize]
-                    .as_ref()
-                    .expect("glyph_id_for_char only returns ids with a cached entry");
+            ) && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
+            {
                 let pen_x = col as f32 * cell_width;
                 let pen_y_baseline = row as f32 * cell_height + baseline;
                 row_render.glyphs.push(glyphon::CustomGlyph {
@@ -533,11 +581,12 @@ impl<'window> Renderer<'window> {
         cells: &[monkeycode_vt::Cell],
         rows: u16,
         cols: u16,
-        cursor: (u16, u16),
+        cursor: Option<(u16, u16)>,
         damage: monkeycode_vt::Damage,
-    ) {
+    ) -> bool {
         let rows_usize = rows as usize;
         let cols_usize = cols as usize;
+        let cursor = cursor.filter(|&(r, c)| (r as usize) < rows_usize && (c as usize) < cols_usize);
 
         let current_surface_size = (self.surface_config.width, self.surface_config.height);
         let resized = self.grid_size != (rows, cols) || self.surface_size != current_surface_size;
@@ -545,10 +594,11 @@ impl<'window> Renderer<'window> {
             self.row_cache = vec![RowRender::default(); rows_usize];
             self.grid_size = (rows, cols);
             self.surface_size = current_surface_size;
+            self.prev_cursor = None;
         }
 
         let mut dirty_rows = vec![resized; rows_usize];
-        match damage {
+        match &damage {
             monkeycode_vt::Damage::Full => {
                 for dirty in dirty_rows.iter_mut() {
                     *dirty = true;
@@ -556,26 +606,62 @@ impl<'window> Renderer<'window> {
             }
             monkeycode_vt::Damage::Partial(ranges) => {
                 for (row, _, _) in ranges {
-                    if let Some(dirty) = dirty_rows.get_mut(row as usize) {
+                    if let Some(dirty) = dirty_rows.get_mut(*row as usize) {
                         *dirty = true;
                     }
                 }
             }
         }
 
-        let attrs = glyphon::Attrs::new().family(Self::resolve_family(self.font_family.as_str()));
-        for (row, dirty) in dirty_rows.iter().enumerate() {
-            if !dirty {
-                continue;
+        if cursor != self.prev_cursor {
+            if let Some((row, _)) = self.prev_cursor
+                && let Some(dirty) = dirty_rows.get_mut(row as usize)
+            {
+                *dirty = true;
             }
-            self.row_cache[row] = Self::build_row(
+            if let Some((row, _)) = cursor
+                && let Some(dirty) = dirty_rows.get_mut(row as usize)
+            {
+                *dirty = true;
+            }
+        }
+        self.prev_cursor = cursor;
+
+        let attrs = glyphon::Attrs::new().family(Self::resolve_family(self.font_family.as_str()));
+        self.glyph_cache.evicted_this_pass = false;
+        Self::build_dirty_rows(
+            &mut self.row_cache,
+            &dirty_rows,
+            &mut self.glyph_cache,
+            &mut self.font_system,
+            &mut self.swash_cache,
+            self.metrics,
+            &attrs,
+            cells,
+            cols_usize,
+            self.cell_width,
+            self.cell_height,
+            self.baseline,
+            self.default_bg,
+            self.background_opacity,
+            self.premultiplied_alpha,
+            self.surface_config.width as f32,
+            self.surface_config.height as f32,
+            cursor,
+        );
+
+        if self.glyph_cache.evicted_this_pass {
+            self.glyph_cache.evicted_this_pass = false;
+            let all_dirty = vec![true; rows_usize];
+            Self::build_dirty_rows(
+                &mut self.row_cache,
+                &all_dirty,
                 &mut self.glyph_cache,
                 &mut self.font_system,
                 &mut self.swash_cache,
                 self.metrics,
                 &attrs,
                 cells,
-                row,
                 cols_usize,
                 self.cell_width,
                 self.cell_height,
@@ -585,6 +671,7 @@ impl<'window> Renderer<'window> {
                 self.premultiplied_alpha,
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
+                cursor,
             );
         }
 
@@ -597,37 +684,17 @@ impl<'window> Renderer<'window> {
 
         self.write_quad_instances(&bg_instances);
 
-        let cursor_visible = (cursor.0 as usize) < rows_usize && (cursor.1 as usize) < cols_usize;
-        if cursor_visible {
-            let x = cursor.1 as f32 * self.cell_width;
-            let y = cursor.0 as f32 * self.cell_height;
-            let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
-                x,
-                y,
-                self.cell_width,
-                self.cell_height,
-                self.surface_config.width as f32,
-                self.surface_config.height as f32,
-            );
-            let cursor_instance = QuadInstance {
-                ndc_offset,
-                ndc_size,
-                color: self.cursor_color,
-            };
-            let bytes: &[u8] = unsafe {
-                std::slice::from_raw_parts(
-                    &cursor_instance as *const QuadInstance as *const u8,
-                    std::mem::size_of::<QuadInstance>(),
-                )
-            };
-            self.queue
-                .write_buffer(&self.cursor_instance_buffer, 0, bytes);
-        }
-
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            _ => return,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.reconfigure();
+                return true;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => return true,
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Validation => {
+                return false;
+            }
         };
 
         let view = surface_texture
@@ -708,18 +775,60 @@ impl<'window> Renderer<'window> {
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .expect("failed to render glyphon text");
-
-            if cursor_visible {
-                pass.set_pipeline(&self.quad_pipeline);
-                pass.set_vertex_buffer(0, self.quad_vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, self.cursor_instance_buffer.slice(..));
-                pass.draw(0..4, 0..1);
-            }
         }
 
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(surface_texture);
         self.atlas.trim();
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_dirty_rows(
+        row_cache: &mut [RowRender],
+        dirty_rows: &[bool],
+        glyph_cache: &mut GlyphCache,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+        cells: &[monkeycode_vt::Cell],
+        cols: usize,
+        cell_width: f32,
+        cell_height: f32,
+        baseline: f32,
+        default_bg: monkeycode_vt::Rgb,
+        background_opacity: f32,
+        premultiplied_alpha: bool,
+        surface_width: f32,
+        surface_height: f32,
+        cursor: Option<(u16, u16)>,
+    ) {
+        for (row, dirty) in dirty_rows.iter().enumerate() {
+            if !dirty {
+                continue;
+            }
+            let cursor_col = cursor.and_then(|(r, c)| (r as usize == row).then_some(c as usize));
+            row_cache[row] = Self::build_row(
+                glyph_cache,
+                font_system,
+                swash_cache,
+                metrics,
+                attrs,
+                cells,
+                row,
+                cols,
+                cell_width,
+                cell_height,
+                baseline,
+                default_bg,
+                background_opacity,
+                premultiplied_alpha,
+                surface_width,
+                surface_height,
+                cursor_col,
+            );
+        }
     }
 
     fn write_quad_instances(&mut self, instances: &[QuadInstance]) {
@@ -971,6 +1080,7 @@ mod tests {
             false,
             800.0,
             400.0,
+            None,
         );
 
         assert!(row.bg.is_empty());
@@ -1017,6 +1127,7 @@ mod tests {
             false,
             surface_width,
             surface_height,
+            None,
         );
 
         let expected = Renderer::pixel_rect_to_ndc(
@@ -1076,6 +1187,7 @@ mod tests {
             false,
             800.0,
             400.0,
+            None,
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1084,5 +1196,170 @@ mod tests {
             row.glyphs[0].color,
             Some(glyphon::Color::rgb(bg.r, bg.g, bg.b))
         );
+    }
+
+    #[test]
+    fn build_row_swaps_fg_and_bg_for_the_cursor_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let bg = default_bg;
+        let plain_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![plain_cell];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            Some(0),
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(bg.r, bg.g, bg.b))
+        );
+    }
+
+    #[test]
+    fn build_row_double_inverts_back_to_normal_when_cursor_sits_on_an_inverse_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let bg = monkeycode_vt::Rgb { r: 5, g: 5, b: 5 };
+        let inverse_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg,
+            inverse: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![inverse_cell];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            Some(0),
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(bg, 1.0, false));
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(fg.r, fg.g, fg.b))
+        );
+    }
+
+    #[test]
+    fn glyph_cache_evicts_oldest_entry_and_never_exceeds_its_capacity() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let distinct_chars = (0x3400u32..)
+            .filter_map(char::from_u32)
+            .take(GLYPH_CACHE_CAPACITY * 2);
+
+        for c in distinct_chars {
+            let _ = Renderer::glyph_id_for_char(
+                &mut glyph_cache,
+                c,
+                &mut font_system,
+                &mut swash_cache,
+                metrics,
+                &attrs,
+            );
+            assert!(glyph_cache.entries.len() <= GLYPH_CACHE_CAPACITY);
+        }
+
+        assert_eq!(glyph_cache.entries.len(), GLYPH_CACHE_CAPACITY);
+        assert!(glyph_cache.evicted_this_pass);
+    }
+
+    #[test]
+    fn glyph_id_for_char_never_returns_an_id_without_a_corresponding_cached_entry() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let distinct_chars = (0x3400u32..)
+            .filter_map(char::from_u32)
+            .take(GLYPH_CACHE_CAPACITY * 3);
+
+        for c in distinct_chars {
+            if let Some(id) = Renderer::glyph_id_for_char(
+                &mut glyph_cache,
+                c,
+                &mut font_system,
+                &mut swash_cache,
+                metrics,
+                &attrs,
+            ) {
+                assert!(glyph_cache.entries[id as usize].is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn should_skip_resize_only_when_requested_size_matches_current() {
+        assert!(Renderer::should_skip_resize((800, 600), (800, 600)));
+        assert!(!Renderer::should_skip_resize((800, 600), (640, 480)));
     }
 }
