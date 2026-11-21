@@ -424,6 +424,32 @@ git add monkeycode/tests/e2e_shell_session.rs
 git commit -m "test: add end-to-end real-shell roundtrip through pty and vt"
 ```
 
+---
+
+### Task 8: Grilla monoespaciada real (fix de alineación para TUIs como btop)
+
+**Contexto (bug real reportado por Nestor usando la app):** apps TUI complejas (`btop`, bordes Unicode, caracteres de bloque) se ven desorganizadas/desalineadas en MonkeyCode aunque se vean perfectas en Terminator. Causa raíz diagnosticada:
+
+1. `Renderer::render` usa `glyphon::Shaping::Advanced` sobre todo el contenido de la grilla — ese modo aplica shaping contextual tipo prosa (kerning, ligaduras), pensado para texto natural, no para una grilla de celdas de ancho fijo. Un terminal real nunca debe dejar que el shaper "ajuste" el espaciado entre caracteres.
+2. `glyphon::Family::Name(&config.font_family)` con `font_family = "monospace"` (el default) busca literalmente una fuente llamada "monospace", que no existe como nombre real de fuente — debería pedir la familia genérica `glyphon::Family::Monospace` para que fontconfig resuelva la monoespaciada real del sistema.
+3. `size_to_grid` (en `monkeycode/src/main.rs`) calcula filas/columnas con una heurística (`font_size * 0.6` de ancho, `* 1.25` de alto) en vez de la métrica real de ancho de carácter de la fuente cargada — así que el grid lógico (filas/columnas) y el grid que realmente dibuja el renderer no necesariamente coinciden.
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs`
+- Modify: `monkeycode/src/main.rs`
+- Modify: `monkeycode_config/src/lib.rs` (si hace falta cambiar el default de `font_family`)
+
+**Interfaces:**
+- Produce: `Renderer` expone cómo consultar su métrica real de celda (ancho/alto en píxeles del monoespaciado cargado) — nombre y forma exacta quedan al criterio del implementador, pero `main.rs` debe usar esa métrica real para `size_to_grid` en vez de la heurística actual.
+
+- [ ] **Step 1: Investigar la API real de glyphon/cosmic-text para esto** — cómo pedir `Family::Monospace` vs `Family::Name`, cómo forzar `Shaping::Basic` (o el modo correcto para grillas de ancho fijo) sin perder color por celda, y cómo obtener el ancho de avance real de un carácter ASCII en la fuente ya cargada (p. ej. shapeando un carácter de referencia y leyendo su `glyph.w`/advance).
+- [ ] **Step 2: Cambiar el modo de shaping usado en `render()`** de `Advanced` a lo que corresponda para grillas monoespaciadas, verificando que el color por celda (ya arreglado en Task 5) se mantenga intacto.
+- [ ] **Step 3: Resolver la familia de fuente correctamente** — `Family::Monospace` cuando `config.font_family` es el valor por defecto, `Family::Name` cuando el usuario puso un nombre real.
+- [ ] **Step 4: Exponer/calcular la métrica real de celda y usarla en `size_to_grid`** en vez de la heurística `* 0.6` / `* 1.25`.
+- [ ] **Step 5: Test automatizado de lo que sea verificable sin ventana real** (p. ej., que el ancho de avance medido para distintos caracteres ASCII de la fuente monoespaciada resuelta sea idéntico entre sí — eso es precisamente "es monoespaciada de verdad").
+- [ ] **Step 6: `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit.**
+- [ ] **Step 7: Verificación manual (para Nestor): correr `btop` dentro de MonkeyCode y confirmar que los bordes/tablas se ven alineados como en Terminator.**
+
 ## Self-Review
 
 1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
