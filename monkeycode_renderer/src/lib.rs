@@ -4,9 +4,9 @@ use std::fmt;
 
 const GENERIC_MONOSPACE_FAMILY: &str = "monospace";
 const SELECTION_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0x3a,
-    g: 0x5f,
-    b: 0xcd,
+    r: 0x5a,
+    g: 0x5a,
+    b: 0x5a,
 };
 const MENU_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     r: 0x22,
