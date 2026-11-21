@@ -29,6 +29,15 @@ Uso: 100% personal, un solo usuario, una sola máquina. No es producto para terc
 - Que rompa flujo real: si un atajo de Terminator no tiene equivalente directo, Nestor vuelve a Terminator y el proyecto muere de abandono.
 - Que dependa de una crate que cambie de API cada dos releases sin aviso (riesgo real detectado en `alacritty_terminal`: pasó de 0.10 a 0.25 con cambios de dependencias en cada salto).
 
+## Portabilidad de hardware y uso de recursos (agregado 2026-11-20, pedido explícito de Nestor)
+
+MonkeyCode se usa a diario en tu equipo, pero debe andar razonablemente bien en cualquier máquina Linux/Wayland con GPU, no solo la tuya — no asumir GPU discreta, vendor específico, ni límites/features exóticas de wgpu.
+
+- Selección de adapter/device de wgpu: nunca debe hacer `panic!`/`.expect()` si no encuentra un adapter compatible (VM sin GPU pasada, driver Vulkan roto, hardware viejo) — debe fallar con un mensaje claro o degradar, no crashear sin explicación.
+- `wgpu::Limits` por defecto (downlevel-safe) en vez de pedir features exóticas — ya es el comportamiento correcto para no excluir GPUs integradas/viejas.
+- `PowerPreference` explícito y documentado como decisión (no dejarlo al default implícito) — para una terminal, preferencia por bajo consumo (`LowPower`) es razonable salvo que el usuario pida lo contrario.
+- Medir uso real de recursos (RSS en reposo, CPU% en reposo y bajo carga, tamaño del binario) una vez exista el binario ensamblado — baseline documentado, no solo "se siente rápido".
+
 ## Restricciones
 
 - Sin sudo local → todo via `cargo`/`rustup` en user space, nada que pida root para compilar o instalar.
