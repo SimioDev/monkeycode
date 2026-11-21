@@ -1,6 +1,22 @@
+fn tango_default_fg() -> monkeycode_vt::Rgb {
+    monkeycode_vt::Rgb {
+        r: 0xd3,
+        g: 0xd7,
+        b: 0xcf,
+    }
+}
+
+fn tango_default_bg() -> monkeycode_vt::Rgb {
+    monkeycode_vt::Rgb {
+        r: 0x00,
+        g: 0x00,
+        b: 0x00,
+    }
+}
+
 #[test]
 fn feed_ansi_color_and_utf8() {
-    let mut vt = monkeycode_vt::Vt::new(1, 10);
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
     vt.feed(b"A\x1b[31mB\x1b[0mC\xc3\xb1"); // 'A', 'B' rojo, 'C', 'ñ'
     assert_eq!(vt.cell(0, 0).c, 'A');
     assert_eq!(vt.cell(0, 1).c, 'B');
@@ -19,15 +35,36 @@ fn feed_ansi_color_and_utf8() {
 
 #[test]
 fn cell_out_of_range_returns_blank_default_instead_of_panicking() {
-    let vt = monkeycode_vt::Vt::new(2, 2);
+    let vt = monkeycode_vt::Vt::new(2, 2, tango_default_fg(), tango_default_bg());
     let cell = vt.cell(100, 100);
     assert_eq!(cell.c, ' ');
     assert_eq!(cell, monkeycode_vt::Cell::default());
 }
 
 #[test]
+fn plain_text_resolves_to_the_configured_theme_colors() {
+    let custom_fg = monkeycode_vt::Rgb {
+        r: 0x11,
+        g: 0x22,
+        b: 0x33,
+    };
+    let custom_bg = monkeycode_vt::Rgb {
+        r: 0xaa,
+        g: 0xbb,
+        b: 0xcc,
+    };
+    let mut vt = monkeycode_vt::Vt::new(1, 5, custom_fg, custom_bg);
+    vt.feed(b"hi");
+    assert_eq!(vt.cell(0, 0).c, 'h');
+    assert_eq!(vt.cell(0, 0).fg, custom_fg);
+    assert_eq!(vt.cell(0, 0).bg, custom_bg);
+    assert_eq!(vt.cell(0, 1).fg, custom_fg);
+    assert_eq!(vt.cell(0, 1).bg, custom_bg);
+}
+
+#[test]
 fn resize_changes_grid_dimensions() {
-    let mut vt = monkeycode_vt::Vt::new(1, 2);
+    let mut vt = monkeycode_vt::Vt::new(1, 2, tango_default_fg(), tango_default_bg());
     vt.feed(b"AB");
     assert_eq!(vt.cell(0, 0).c, 'A');
     vt.resize(3, 5);

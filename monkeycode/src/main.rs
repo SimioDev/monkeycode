@@ -50,7 +50,12 @@ impl App {
         // winit/Wayland) corrects this to the window's actual size.
         let (rows, cols) = (24u16, 80u16);
         let pty = Pty::spawn(rows, cols).expect("failed to spawn shell in pty");
-        let vt = Vt::new(rows, cols);
+        let vt = Vt::new(
+            rows,
+            cols,
+            config.colors.foreground,
+            config.colors.background,
+        );
         App {
             config,
             window: None,

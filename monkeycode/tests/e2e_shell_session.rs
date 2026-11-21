@@ -1,7 +1,20 @@
 #[test]
 fn real_shell_roundtrip_lands_in_vt_grid() {
     let mut pty = monkeycode_pty::Pty::spawn(24, 80).unwrap();
-    let mut vt = monkeycode_vt::Vt::new(24, 80);
+    let mut vt = monkeycode_vt::Vt::new(
+        24,
+        80,
+        monkeycode_vt::Rgb {
+            r: 0xd3,
+            g: 0xd7,
+            b: 0xcf,
+        },
+        monkeycode_vt::Rgb {
+            r: 0x00,
+            g: 0x00,
+            b: 0x00,
+        },
+    );
 
     pty.write(b"echo MONKEYCODE_E2E_OK\n").unwrap();
 
@@ -25,7 +38,20 @@ fn real_shell_roundtrip_lands_in_vt_grid() {
 #[test]
 fn resize_mid_session_reflects_in_vt_and_pty() {
     let mut pty = monkeycode_pty::Pty::spawn(24, 80).unwrap();
-    let mut vt = monkeycode_vt::Vt::new(24, 80);
+    let mut vt = monkeycode_vt::Vt::new(
+        24,
+        80,
+        monkeycode_vt::Rgb {
+            r: 0xd3,
+            g: 0xd7,
+            b: 0xcf,
+        },
+        monkeycode_vt::Rgb {
+            r: 0x00,
+            g: 0x00,
+            b: 0x00,
+        },
+    );
     pty.resize(40, 120);
     vt.resize(40, 120);
     // No debe panicar al leer/escribir después del resize.

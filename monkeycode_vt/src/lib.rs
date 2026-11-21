@@ -61,12 +61,31 @@ pub struct Cell {
     pub bg: Rgb,
 }
 
+const FALLBACK_FOREGROUND: Rgb = Rgb {
+    r: 0xd3,
+    g: 0xd7,
+    b: 0xcf,
+};
+const FALLBACK_BACKGROUND: Rgb = Rgb {
+    r: 0x00,
+    g: 0x00,
+    b: 0x00,
+};
+
 impl Default for Cell {
     fn default() -> Self {
         Cell {
             c: ' ',
-            fg: resolve_color(Color::Named(NamedColor::Foreground)),
-            bg: resolve_color(Color::Named(NamedColor::Background)),
+            fg: resolve_color(
+                Color::Named(NamedColor::Foreground),
+                FALLBACK_FOREGROUND,
+                FALLBACK_BACKGROUND,
+            ),
+            bg: resolve_color(
+                Color::Named(NamedColor::Background),
+                FALLBACK_FOREGROUND,
+                FALLBACK_BACKGROUND,
+            ),
         }
     }
 }
@@ -75,16 +94,23 @@ impl Default for Cell {
 pub struct Vt {
     term: Term<VoidListener>,
     parser: vte::ansi::Processor,
+    default_fg: Rgb,
+    default_bg: Rgb,
 }
 
 impl Vt {
     /// Create a new terminal of the given size, blank and in default state.
-    pub fn new(rows: u16, cols: u16) -> Vt {
+    /// `default_fg`/`default_bg` are the user's theme colors, used to
+    /// resolve any cell left at the terminal's default foreground/background
+    /// (i.e. anything that never set an explicit SGR color).
+    pub fn new(rows: u16, cols: u16, default_fg: Rgb, default_bg: Rgb) -> Vt {
         let size = TermSize::new(cols as usize, rows as usize);
         let term = Term::new(Config::default(), &size, VoidListener);
         Vt {
             term,
             parser: vte::ansi::Processor::new(),
+            default_fg,
+            default_bg,
         }
     }
 
@@ -109,8 +135,8 @@ impl Vt {
         let cell = &grid[point];
         Cell {
             c: cell.c,
-            fg: resolve_color(cell.fg),
-            bg: resolve_color(cell.bg),
+            fg: resolve_color(cell.fg, self.default_fg, self.default_bg),
+            bg: resolve_color(cell.bg, self.default_fg, self.default_bg),
         }
     }
 
@@ -122,15 +148,17 @@ impl Vt {
 }
 
 /// Resolve any `vte::ansi::Color` (named, indexed or true-color) to a
-/// concrete `Rgb`, using a fixed default palette.
-///
-/// This engine has no theme system yet (that lands with `monkeycode_config`'s
-/// `Theme`, which reuses this same `Rgb` type) so these defaults are a
-/// placeholder: plain, saturated ANSI colors, not tied to any real terminal
-/// theme.
-fn resolve_color(color: Color) -> Rgb {
+/// concrete `Rgb`. `NamedColor::Foreground`/`BrightForeground` and
+/// `NamedColor::Background` resolve to `default_fg`/`default_bg` (the
+/// caller's theme colors); the other 14 named ANSI colors always use the
+/// fixed Tango-style palette below, regardless of theme.
+fn resolve_color(color: Color, default_fg: Rgb, default_bg: Rgb) -> Rgb {
     match color {
         Color::Spec(rgb) => rgb,
+        Color::Named(NamedColor::Foreground) | Color::Named(NamedColor::BrightForeground) => {
+            default_fg
+        }
+        Color::Named(NamedColor::Background) => default_bg,
         Color::Named(named) => named_color(named),
         Color::Indexed(index) => indexed_color(index),
     }
