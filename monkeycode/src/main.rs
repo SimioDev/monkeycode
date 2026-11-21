@@ -98,6 +98,7 @@ struct App {
     scroll_dirty: bool,
     modifiers: ModifiersState,
     scroll_accumulator: f64,
+    scale_factor: f64,
 }
 
 impl App {
@@ -128,6 +129,7 @@ impl App {
             scroll_dirty: false,
             modifiers: ModifiersState::empty(),
             scroll_accumulator: 0.0,
+            scale_factor: 1.0,
         }
     }
 
@@ -209,6 +211,12 @@ impl ApplicationHandler for App {
             .create_window(window_attrs)
             .expect("failed to create window");
 
+        self.scale_factor = window.scale_factor();
+        self.cell_size = Renderer::measure_cell_size(
+            &self.config.font_family,
+            Renderer::physical_font_size(self.config.font_size, self.scale_factor),
+        );
+
         let size = window.inner_size();
         self.handle_resize(size.width, size.height);
 
@@ -222,7 +230,7 @@ impl ApplicationHandler for App {
         // freeing this one allocation (reclaimed by the OS on exit anyway).
         let window: &'static Window = Box::leak(Box::new(window));
 
-        match Renderer::new(window, &self.config) {
+        match Renderer::new(window, &self.config, self.scale_factor) {
             Ok(renderer) => {
                 self.renderer = Some(renderer);
                 self.window = Some(window);
@@ -244,6 +252,20 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = scale_factor;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_scale_factor(self.scale_factor);
+                }
+                self.cell_size = Renderer::measure_cell_size(
+                    &self.config.font_family,
+                    Renderer::physical_font_size(self.config.font_size, self.scale_factor),
+                );
+                if let Some(window) = self.window.as_ref() {
+                    let size = window.inner_size();
+                    self.handle_resize(size.width, size.height);
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines =

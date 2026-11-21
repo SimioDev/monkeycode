@@ -115,6 +115,8 @@ pub struct Renderer<'window> {
     cell_width: f32,
     cell_height: f32,
     baseline: f32,
+    font_size_logical: f32,
+    scale_factor: f64,
     glyph_cache: GlyphCache,
     quad_pipeline: wgpu::RenderPipeline,
     quad_vertex_buffer: wgpu::Buffer,
@@ -130,7 +132,9 @@ impl<'window> Renderer<'window> {
     pub fn new(
         window: &'window winit::window::Window,
         config: &monkeycode_config::Config,
+        scale_factor: f64,
     ) -> Result<Renderer<'window>, RendererInitError> {
+        let scale_factor = Self::sanitize_scale_factor(scale_factor);
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -198,15 +202,16 @@ impl<'window> Renderer<'window> {
             None,
         );
 
-        let line_height = config.font_size * 1.25;
-        let metrics = glyphon::Metrics::new(config.font_size, line_height);
+        let physical_font_size = Self::physical_font_size(config.font_size, scale_factor);
+        let line_height = physical_font_size * 1.25;
+        let metrics = glyphon::Metrics::new(physical_font_size, line_height);
         let empty_buffer = glyphon::Buffer::new(&mut font_system, metrics);
 
         let fg = config.colors.foreground;
         let bg = config.colors.background;
 
         let (cell_width, cell_height) =
-            Self::measure_cell_size(config.font_family.as_str(), config.font_size);
+            Self::measure_cell_size(config.font_family.as_str(), physical_font_size);
         let baseline =
             Self::measure_baseline(config.font_family.as_str(), &mut font_system, metrics);
 
@@ -318,6 +323,8 @@ impl<'window> Renderer<'window> {
             cell_width,
             cell_height,
             baseline,
+            font_size_logical: config.font_size,
+            scale_factor,
             glyph_cache: GlyphCache::default(),
             quad_pipeline,
             quad_vertex_buffer,
@@ -352,6 +359,42 @@ impl<'window> Renderer<'window> {
 
     fn reconfigure(&mut self) {
         self.surface.configure(&self.device, &self.surface_config);
+    }
+
+    fn sanitize_scale_factor(scale_factor: f64) -> f64 {
+        if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        }
+    }
+
+    pub fn physical_font_size(logical_font_size: f32, scale_factor: f64) -> f32 {
+        let safe_scale = Self::sanitize_scale_factor(scale_factor);
+        (logical_font_size as f64 * safe_scale) as f32
+    }
+
+    pub fn set_scale_factor(&mut self, scale_factor: f64) {
+        let scale_factor = Self::sanitize_scale_factor(scale_factor);
+        if scale_factor == self.scale_factor {
+            return;
+        }
+        self.scale_factor = scale_factor;
+
+        let physical_font_size = Self::physical_font_size(self.font_size_logical, scale_factor);
+        let line_height = physical_font_size * 1.25;
+        self.metrics = glyphon::Metrics::new(physical_font_size, line_height);
+        self.empty_buffer.set_metrics(self.metrics);
+
+        let (cell_width, cell_height) =
+            Self::measure_cell_size(self.font_family.as_str(), physical_font_size);
+        self.cell_width = cell_width;
+        self.cell_height = cell_height;
+        self.baseline =
+            Self::measure_baseline(self.font_family.as_str(), &mut self.font_system, self.metrics);
+
+        self.glyph_cache = GlyphCache::default();
+        self.grid_size = (0, 0);
     }
 
     fn create_init_buffer(
@@ -1361,5 +1404,31 @@ mod tests {
     fn should_skip_resize_only_when_requested_size_matches_current() {
         assert!(Renderer::should_skip_resize((800, 600), (800, 600)));
         assert!(!Renderer::should_skip_resize((800, 600), (640, 480)));
+    }
+
+    #[test]
+    fn physical_font_size_multiplies_logical_size_by_scale_factor() {
+        assert_eq!(Renderer::physical_font_size(13.0, 1.0), 13.0);
+        assert_eq!(Renderer::physical_font_size(13.0, 1.5), 19.5);
+        assert_eq!(Renderer::physical_font_size(13.0, 2.0), 26.0);
+        assert_eq!(Renderer::physical_font_size(13.0, 1.25), 16.25);
+    }
+
+    #[test]
+    fn physical_font_size_clamps_a_broken_compositor_scale_factor_to_one() {
+        assert_eq!(Renderer::physical_font_size(13.0, 0.0), 13.0);
+        assert_eq!(Renderer::physical_font_size(13.0, -1.0), 13.0);
+        assert_eq!(Renderer::physical_font_size(13.0, f64::NAN), 13.0);
+        assert_eq!(Renderer::physical_font_size(13.0, f64::INFINITY), 13.0);
+    }
+
+    #[test]
+    fn measure_cell_size_scales_proportionally_with_scale_factor() {
+        let (base_width, base_height) = Renderer::measure_cell_size("monospace", 13.0);
+        let scaled_font_size = Renderer::physical_font_size(13.0, 2.0);
+        let (scaled_width, scaled_height) = Renderer::measure_cell_size("monospace", scaled_font_size);
+
+        assert!((scaled_width - base_width * 2.0).abs() < 0.5);
+        assert!((scaled_height - base_height * 2.0).abs() < 0.5);
     }
 }
