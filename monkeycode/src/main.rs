@@ -30,16 +30,20 @@ fn size_to_grid(width: u32, height: u32, cell_size: (f32, f32)) -> (u16, u16) {
     (rows, cols)
 }
 
-const LINES_PER_WHEEL_NOTCH: f32 = 3.0;
+const LINES_PER_WHEEL_NOTCH: f64 = 3.0;
 
-fn scroll_delta_lines(delta: MouseScrollDelta, cell_height: f32) -> i32 {
-    match delta {
-        MouseScrollDelta::LineDelta(_, y) => (y * LINES_PER_WHEEL_NOTCH).round() as i32,
+fn accumulate_scroll_lines(accumulator: &mut f64, delta: MouseScrollDelta, cell_height: f32) -> i32 {
+    let raw_lines = match delta {
+        MouseScrollDelta::LineDelta(_, y) => y as f64 * LINES_PER_WHEEL_NOTCH,
         MouseScrollDelta::PixelDelta(position) if cell_height > 0.0 => {
-            (position.y as f32 / cell_height).round() as i32
+            position.y / cell_height as f64
         }
-        MouseScrollDelta::PixelDelta(_) => 0,
-    }
+        MouseScrollDelta::PixelDelta(_) => 0.0,
+    };
+    *accumulator += raw_lines;
+    let whole_lines = accumulator.trunc();
+    *accumulator -= whole_lines;
+    whole_lines as i32
 }
 
 fn shift_scroll_shortcut(named: &NamedKey) -> Option<Scroll> {
@@ -93,6 +97,7 @@ struct App {
     resize_dirty: bool,
     scroll_dirty: bool,
     modifiers: ModifiersState,
+    scroll_accumulator: f64,
 }
 
 impl App {
@@ -122,6 +127,7 @@ impl App {
             resize_dirty: false,
             scroll_dirty: false,
             modifiers: ModifiersState::empty(),
+            scroll_accumulator: 0.0,
         }
     }
 
@@ -149,7 +155,11 @@ impl App {
         };
 
         let damage = self.vt.damaged_lines();
-        let cursor = self.vt.cursor_position();
+        let cursor = if self.vt.cursor_visible() {
+            self.vt.cursor_position()
+        } else {
+            None
+        };
 
         let mut cells: Vec<Cell> = Vec::with_capacity(self.rows as usize * self.cols as usize);
         for row in 0..self.rows {
@@ -157,8 +167,13 @@ impl App {
                 cells.push(self.vt.cell(row, col));
             }
         }
-        renderer.render(&cells, self.rows, self.cols, cursor, damage);
+        let needs_retry = renderer.render(&cells, self.rows, self.cols, cursor, damage);
         self.vt.reset_damage();
+        if needs_retry
+            && let Some(window) = self.window.as_ref()
+        {
+            window.request_redraw();
+        }
     }
 
     fn handle_resize(&mut self, width: u32, height: u32) {
@@ -231,10 +246,18 @@ impl ApplicationHandler for App {
                 self.modifiers = modifiers.state();
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let lines = scroll_delta_lines(delta, self.cell_size.1);
+                let lines =
+                    accumulate_scroll_lines(&mut self.scroll_accumulator, delta, self.cell_size.1);
                 if lines != 0 {
-                    self.vt.scroll(Scroll::Delta(lines));
-                    self.scroll_dirty = true;
+                    if self.vt.alt_screen_active() {
+                        let bytes: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                        for _ in 0..lines.unsigned_abs() {
+                            let _ = self.pty.write(bytes);
+                        }
+                    } else {
+                        self.vt.scroll(Scroll::Delta(lines));
+                        self.scroll_dirty = true;
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -333,31 +356,65 @@ mod key_event_tests {
 
     #[test]
     fn line_delta_scrolls_three_lines_per_notch_in_either_direction() {
+        let mut accumulator = 0.0;
         assert_eq!(
-            scroll_delta_lines(MouseScrollDelta::LineDelta(0.0, 1.0), 20.0),
+            accumulate_scroll_lines(&mut accumulator, MouseScrollDelta::LineDelta(0.0, 1.0), 20.0),
             3
         );
+        let mut accumulator = 0.0;
         assert_eq!(
-            scroll_delta_lines(MouseScrollDelta::LineDelta(0.0, -1.0), 20.0),
+            accumulate_scroll_lines(&mut accumulator, MouseScrollDelta::LineDelta(0.0, -1.0), 20.0),
             -3
         );
     }
 
     #[test]
     fn pixel_delta_scrolls_proportionally_to_cell_height() {
+        let mut accumulator = 0.0;
         assert_eq!(
-            scroll_delta_lines(
+            accumulate_scroll_lines(
+                &mut accumulator,
                 MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 40.0)),
                 20.0
             ),
             2
         );
+        let mut accumulator = 0.0;
         assert_eq!(
-            scroll_delta_lines(
+            accumulate_scroll_lines(
+                &mut accumulator,
                 MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 40.0)),
                 0.0
             ),
             0
         );
+    }
+
+    #[test]
+    fn fractional_pixel_deltas_accumulate_across_events_into_whole_lines() {
+        let mut accumulator = 0.0;
+        let mut total_lines = 0;
+        for _ in 0..20 {
+            total_lines += accumulate_scroll_lines(
+                &mut accumulator,
+                MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 2.0)),
+                17.0,
+            );
+        }
+        assert!(total_lines > 0);
+    }
+
+    #[test]
+    fn fractional_line_deltas_accumulate_across_events_into_whole_lines() {
+        let mut accumulator = 0.0;
+        let mut total_lines = 0;
+        for _ in 0..10 {
+            total_lines += accumulate_scroll_lines(
+                &mut accumulator,
+                MouseScrollDelta::LineDelta(0.0, 0.125),
+                20.0,
+            );
+        }
+        assert!(total_lines > 0);
     }
 }
