@@ -122,13 +122,17 @@ impl App {
             return;
         };
 
+        let damage = self.vt.damaged_lines();
+        let cursor = self.vt.cursor_position();
+
         let mut cells: Vec<Cell> = Vec::with_capacity(self.rows as usize * self.cols as usize);
         for row in 0..self.rows {
             for col in 0..self.cols {
                 cells.push(self.vt.cell(row, col));
             }
         }
-        renderer.render(&cells, self.rows, self.cols);
+        renderer.render(&cells, self.rows, self.cols, cursor, damage);
+        self.vt.reset_damage();
     }
 
     fn handle_resize(&mut self, width: u32, height: u32) {

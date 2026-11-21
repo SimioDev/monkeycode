@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -24,6 +25,69 @@ impl fmt::Display for RendererInitError {
 
 impl std::error::Error for RendererInitError {}
 
+#[derive(Clone)]
+struct CachedGlyph {
+    width: u16,
+    height: u16,
+    left: i32,
+    top: i32,
+    content_type: glyphon::ContentType,
+    data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct GlyphCache {
+    by_char: HashMap<char, u16>,
+    entries: Vec<Option<CachedGlyph>>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QuadInstance {
+    ndc_offset: [f32; 2],
+    ndc_size: [f32; 2],
+    color: [f32; 4],
+}
+
+#[derive(Default, Clone)]
+struct RowRender {
+    bg: Vec<QuadInstance>,
+    glyphs: Vec<glyphon::CustomGlyph>,
+}
+
+const QUAD_SHADER_SRC: &str = r#"
+struct VertexInput {
+    @location(0) corner: vec2<f32>,
+};
+
+struct InstanceInput {
+    @location(1) ndc_offset: vec2<f32>,
+    @location(2) ndc_size: vec2<f32>,
+    @location(3) color: vec4<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(vert: VertexInput, inst: InstanceInput) -> VertexOutput {
+    var out: VertexOutput;
+    let pos = inst.ndc_offset + vert.corner * inst.ndc_size;
+    out.position = vec4<f32>(pos, 0.0, 1.0);
+    out.color = inst.color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return in.color;
+}
+"#;
+
+const QUAD_VERTICES: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+
 pub struct Renderer<'window> {
     surface: wgpu::Surface<'window>,
     device: wgpu::Device,
@@ -34,10 +98,26 @@ pub struct Renderer<'window> {
     viewport: glyphon::Viewport,
     atlas: glyphon::TextAtlas,
     text_renderer: glyphon::TextRenderer,
-    text_buffer: glyphon::Buffer,
+    empty_buffer: glyphon::Buffer,
+    metrics: glyphon::Metrics,
     font_family: String,
     font_color: glyphon::Color,
     clear_color: wgpu::Color,
+    background_opacity: f32,
+    premultiplied_alpha: bool,
+    default_bg: monkeycode_vt::Rgb,
+    cursor_color: [f32; 4],
+    cell_width: f32,
+    cell_height: f32,
+    baseline: f32,
+    glyph_cache: GlyphCache,
+    quad_pipeline: wgpu::RenderPipeline,
+    quad_vertex_buffer: wgpu::Buffer,
+    quad_instance_buffer: wgpu::Buffer,
+    quad_instance_capacity: u64,
+    cursor_instance_buffer: wgpu::Buffer,
+    row_cache: Vec<RowRender>,
+    grid_size: (u16, u16),
 }
 
 impl<'window> Renderer<'window> {
@@ -98,10 +178,93 @@ impl<'window> Renderer<'window> {
 
         let line_height = config.font_size * 1.25;
         let metrics = glyphon::Metrics::new(config.font_size, line_height);
-        let text_buffer = glyphon::Buffer::new(&mut font_system, metrics);
+        let empty_buffer = glyphon::Buffer::new(&mut font_system, metrics);
 
         let fg = config.colors.foreground;
         let bg = config.colors.background;
+
+        let (cell_width, cell_height) =
+            Self::measure_cell_size(config.font_family.as_str(), config.font_size);
+        let baseline =
+            Self::measure_baseline(config.font_family.as_str(), &mut font_system, metrics);
+
+        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("monkeycode_renderer quad shader"),
+            source: wgpu::ShaderSource::Wgsl(QUAD_SHADER_SRC.into()),
+        });
+
+        let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("monkeycode_renderer quad pipeline"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &quad_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<QuadInstance>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x2, 3 => Float32x4],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &quad_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let quad_vertex_data: &[u8] = unsafe {
+            std::slice::from_raw_parts(
+                QUAD_VERTICES.as_ptr() as *const u8,
+                std::mem::size_of_val(&QUAD_VERTICES),
+            )
+        };
+        let quad_vertex_buffer = Self::create_init_buffer(
+            &device,
+            "monkeycode_renderer quad vertices",
+            wgpu::BufferUsages::VERTEX,
+            quad_vertex_data,
+        );
+
+        let initial_instance_capacity = 256u64 * std::mem::size_of::<QuadInstance>() as u64;
+        let quad_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("monkeycode_renderer bg instances"),
+            size: initial_instance_capacity,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let cursor_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("monkeycode_renderer cursor instance"),
+            size: std::mem::size_of::<QuadInstance>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         Ok(Renderer {
             surface,
@@ -113,7 +276,8 @@ impl<'window> Renderer<'window> {
             viewport,
             atlas,
             text_renderer,
-            text_buffer,
+            empty_buffer,
+            metrics,
             font_family: config.font_family.clone(),
             font_color: glyphon::Color::rgb(fg.r, fg.g, fg.b),
             clear_color: {
@@ -129,6 +293,26 @@ impl<'window> Renderer<'window> {
                     a: background_opacity as f64,
                 }
             },
+            background_opacity,
+            premultiplied_alpha,
+            default_bg: bg,
+            cursor_color: [
+                fg.r as f32 / 255.0,
+                fg.g as f32 / 255.0,
+                fg.b as f32 / 255.0,
+                1.0,
+            ],
+            cell_width,
+            cell_height,
+            baseline,
+            glyph_cache: GlyphCache::default(),
+            quad_pipeline,
+            quad_vertex_buffer,
+            quad_instance_buffer,
+            quad_instance_capacity: initial_instance_capacity,
+            cursor_instance_buffer,
+            row_cache: Vec::new(),
+            grid_size: (0, 0),
         })
     }
 
@@ -148,66 +332,273 @@ impl<'window> Renderer<'window> {
         self.surface.configure(&self.device, &self.surface_config);
     }
 
-    fn push_run(
-        runs: &mut Vec<(usize, usize, monkeycode_vt::Rgb)>,
-        start: usize,
-        end: usize,
-        fg: monkeycode_vt::Rgb,
-    ) {
-        if let Some(last) = runs.last_mut()
-            && last.2 == fg
-            && last.1 == start
-        {
-            last.1 = end;
-            return;
-        }
-        runs.push((start, end, fg));
+    fn create_init_buffer(
+        device: &wgpu::Device,
+        label: &str,
+        usage: wgpu::BufferUsages,
+        data: &[u8],
+    ) -> wgpu::Buffer {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: data.len() as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("mapped buffer range should be available right after creation")
+            .copy_from_slice(data);
+        buffer.unmap();
+        buffer
     }
 
-    pub fn render(&mut self, cells: &[monkeycode_vt::Cell], rows: u16, cols: u16) {
-        let rows = rows as usize;
-        let cols = cols as usize;
+    fn pixel_rect_to_ndc(
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        surface_w: f32,
+        surface_h: f32,
+    ) -> ([f32; 2], [f32; 2]) {
+        let ndc_x0 = (x / surface_w) * 2.0 - 1.0;
+        let ndc_x1 = ((x + w) / surface_w) * 2.0 - 1.0;
+        let ndc_y_top = 1.0 - (y / surface_h) * 2.0;
+        let ndc_y_bottom = 1.0 - ((y + h) / surface_h) * 2.0;
+        (
+            [ndc_x0, ndc_y_top],
+            [ndc_x1 - ndc_x0, ndc_y_bottom - ndc_y_top],
+        )
+    }
 
-        let mut text = String::with_capacity(rows * (cols + 1));
-        let mut runs: Vec<(usize, usize, monkeycode_vt::Rgb)> = Vec::new();
+    fn rgb_to_color(rgb: monkeycode_vt::Rgb, alpha: f32, premultiply: bool) -> [f32; 4] {
+        let scale = if premultiply { alpha } else { 1.0 };
+        [
+            rgb.r as f32 / 255.0 * scale,
+            rgb.g as f32 / 255.0 * scale,
+            rgb.b as f32 / 255.0 * scale,
+            alpha,
+        ]
+    }
 
-        for row in 0..rows {
-            let mut row_fg = monkeycode_vt::Rgb::default();
-            for col in 0..cols {
-                let idx = row * cols + col;
-                let cell = cells.get(idx).copied().unwrap_or_default();
-                let byte_start = text.len();
-                text.push(cell.c);
-                let byte_end = text.len();
-                row_fg = cell.fg;
-                Self::push_run(&mut runs, byte_start, byte_end, cell.fg);
+    fn rasterize_char(
+        c: char,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+    ) -> Option<CachedGlyph> {
+        let mut buffer = glyphon::Buffer::new(font_system, metrics);
+        let mut char_buf = [0u8; 4];
+        let text: &str = c.encode_utf8(&mut char_buf);
+        buffer.set_text(text, attrs, glyphon::Shaping::Basic, None);
+        buffer.shape_until_scroll(font_system, false);
+
+        let cache_key = {
+            let run = buffer.layout_runs().next()?;
+            let glyph = run.glyphs.first()?;
+            glyph.physical((0.0, 0.0), 1.0).cache_key
+        };
+
+        let image = swash_cache.get_image_uncached(font_system, cache_key)?;
+        if image.placement.width == 0 || image.placement.height == 0 {
+            return None;
+        }
+
+        let content_type = match image.content {
+            glyphon::SwashContent::Color => glyphon::ContentType::Color,
+            glyphon::SwashContent::Mask | glyphon::SwashContent::SubpixelMask => {
+                glyphon::ContentType::Mask
             }
-            if row + 1 < rows {
-                let byte_start = text.len();
-                text.push('\n');
-                let byte_end = text.len();
-                Self::push_run(&mut runs, byte_start, byte_end, row_fg);
+        };
+
+        Some(CachedGlyph {
+            width: image.placement.width as u16,
+            height: image.placement.height as u16,
+            left: image.placement.left,
+            top: image.placement.top,
+            content_type,
+            data: image.data,
+        })
+    }
+
+    fn glyph_id_for_char(
+        glyph_cache: &mut GlyphCache,
+        c: char,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+    ) -> Option<u16> {
+        if let Some(&id) = glyph_cache.by_char.get(&c) {
+            return glyph_cache.entries[id as usize].as_ref().map(|_| id);
+        }
+        let rasterized = Self::rasterize_char(c, font_system, swash_cache, metrics, attrs);
+        let has_glyph = rasterized.is_some();
+        let id = glyph_cache.entries.len() as u16;
+        glyph_cache.entries.push(rasterized);
+        glyph_cache.by_char.insert(c, id);
+        has_glyph.then_some(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_row(
+        glyph_cache: &mut GlyphCache,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+        cells: &[monkeycode_vt::Cell],
+        row: usize,
+        cols: usize,
+        cell_width: f32,
+        cell_height: f32,
+        baseline: f32,
+        default_bg: monkeycode_vt::Rgb,
+        background_opacity: f32,
+        premultiplied_alpha: bool,
+    ) -> RowRender {
+        let mut row_render = RowRender::default();
+
+        for col in 0..cols {
+            let idx = row * cols + col;
+            let cell = cells.get(idx).copied().unwrap_or_default();
+            let (fg, bg) = if cell.inverse {
+                (cell.bg, cell.fg)
+            } else {
+                (cell.fg, cell.bg)
+            };
+
+            if bg != default_bg {
+                let x = col as f32 * cell_width;
+                let y = row as f32 * cell_height;
+                let (ndc_offset, ndc_size) =
+                    Self::pixel_rect_to_ndc(x, y, cell_width, cell_height, 1.0, 1.0);
+                row_render.bg.push(QuadInstance {
+                    ndc_offset,
+                    ndc_size,
+                    color: Self::rgb_to_color(bg, background_opacity, premultiplied_alpha),
+                });
+            }
+
+            if cell.wide_spacer {
+                continue;
+            }
+
+            if let Some(id) = Self::glyph_id_for_char(
+                glyph_cache,
+                cell.c,
+                font_system,
+                swash_cache,
+                metrics,
+                attrs,
+            ) {
+                let entry = glyph_cache.entries[id as usize]
+                    .as_ref()
+                    .expect("glyph_id_for_char only returns ids with a cached entry");
+                let pen_x = col as f32 * cell_width;
+                let pen_y_baseline = row as f32 * cell_height + baseline;
+                row_render.glyphs.push(glyphon::CustomGlyph {
+                    id,
+                    left: pen_x + entry.left as f32,
+                    top: pen_y_baseline - entry.top as f32,
+                    width: entry.width as f32,
+                    height: entry.height as f32,
+                    color: Some(glyphon::Color::rgb(fg.r, fg.g, fg.b)),
+                    snap_to_physical_pixel: true,
+                    metadata: 0,
+                });
             }
         }
 
-        let base_attrs =
-            glyphon::Attrs::new().family(Self::resolve_family(self.font_family.as_str()));
-        let spans: Vec<(&str, glyphon::Attrs)> = runs
-            .iter()
-            .map(|(start, end, fg)| {
-                (
-                    &text[*start..*end],
-                    base_attrs
-                        .clone()
-                        .color(glyphon::Color::rgb(fg.r, fg.g, fg.b)),
-                )
-            })
-            .collect();
+        row_render
+    }
 
-        self.text_buffer
-            .set_rich_text(spans, &base_attrs, glyphon::Shaping::Basic, None);
-        self.text_buffer
-            .shape_until_scroll(&mut self.font_system, false);
+    pub fn render(
+        &mut self,
+        cells: &[monkeycode_vt::Cell],
+        rows: u16,
+        cols: u16,
+        cursor: (u16, u16),
+        damage: monkeycode_vt::Damage,
+    ) {
+        let rows_usize = rows as usize;
+        let cols_usize = cols as usize;
+
+        let resized = self.grid_size != (rows, cols);
+        if resized {
+            self.row_cache = vec![RowRender::default(); rows_usize];
+            self.grid_size = (rows, cols);
+        }
+
+        let mut dirty_rows = vec![resized; rows_usize];
+        match damage {
+            monkeycode_vt::Damage::Full => {
+                for dirty in dirty_rows.iter_mut() {
+                    *dirty = true;
+                }
+            }
+            monkeycode_vt::Damage::Partial(ranges) => {
+                for (row, _, _) in ranges {
+                    if let Some(dirty) = dirty_rows.get_mut(row as usize) {
+                        *dirty = true;
+                    }
+                }
+            }
+        }
+
+        let attrs = glyphon::Attrs::new().family(Self::resolve_family(self.font_family.as_str()));
+        for (row, dirty) in dirty_rows.iter().enumerate() {
+            if !dirty {
+                continue;
+            }
+            self.row_cache[row] = Self::build_row(
+                &mut self.glyph_cache,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                self.metrics,
+                &attrs,
+                cells,
+                row,
+                cols_usize,
+                self.cell_width,
+                self.cell_height,
+                self.baseline,
+                self.default_bg,
+                self.background_opacity,
+                self.premultiplied_alpha,
+            );
+        }
+
+        let mut bg_instances: Vec<QuadInstance> = Vec::new();
+        let mut custom_glyphs: Vec<glyphon::CustomGlyph> = Vec::new();
+        for row_render in &self.row_cache {
+            bg_instances.extend_from_slice(&row_render.bg);
+            custom_glyphs.extend_from_slice(&row_render.glyphs);
+        }
+
+        self.write_quad_instances(&bg_instances);
+
+        let cursor_visible = (cursor.0 as usize) < rows_usize && (cursor.1 as usize) < cols_usize;
+        if cursor_visible {
+            let x = cursor.1 as f32 * self.cell_width;
+            let y = cursor.0 as f32 * self.cell_height;
+            let (ndc_offset, ndc_size) =
+                Self::pixel_rect_to_ndc(x, y, self.cell_width, self.cell_height, 1.0, 1.0);
+            let cursor_instance = QuadInstance {
+                ndc_offset,
+                ndc_size,
+                color: self.cursor_color,
+            };
+            let bytes: &[u8] = unsafe {
+                std::slice::from_raw_parts(
+                    &cursor_instance as *const QuadInstance as *const u8,
+                    std::mem::size_of::<QuadInstance>(),
+                )
+            };
+            self.queue
+                .write_buffer(&self.cursor_instance_buffer, 0, bytes);
+        }
 
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
@@ -228,17 +619,18 @@ impl<'window> Renderer<'window> {
         );
 
         let text_area = glyphon::TextArea {
-            buffer: &self.text_buffer,
+            buffer: &self.empty_buffer,
             left: 0.0,
             top: 0.0,
             scale: 1.0,
             bounds: glyphon::TextBounds::default(),
             default_color: self.font_color,
-            custom_glyphs: &[],
+            custom_glyphs: &custom_glyphs,
         };
 
+        let entries = &self.glyph_cache.entries;
         self.text_renderer
-            .prepare(
+            .prepare_with_custom(
                 &self.device,
                 &self.queue,
                 &mut self.font_system,
@@ -246,6 +638,15 @@ impl<'window> Renderer<'window> {
                 &self.viewport,
                 [text_area],
                 &mut self.swash_cache,
+                |request: glyphon::RasterizeCustomGlyphRequest| {
+                    entries
+                        .get(request.id as usize)
+                        .and_then(|entry| entry.as_ref())
+                        .map(|cached| glyphon::RasterizedCustomGlyph {
+                            data: cached.data.clone(),
+                            content_type: cached.content_type,
+                        })
+                },
             )
             .expect("failed to prepare glyphon text");
 
@@ -273,14 +674,53 @@ impl<'window> Renderer<'window> {
                 multiview_mask: None,
             });
 
+            if !bg_instances.is_empty() {
+                pass.set_pipeline(&self.quad_pipeline);
+                pass.set_vertex_buffer(0, self.quad_vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, self.quad_instance_buffer.slice(..));
+                pass.draw(0..4, 0..bg_instances.len() as u32);
+            }
+
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .expect("failed to render glyphon text");
+
+            if cursor_visible {
+                pass.set_pipeline(&self.quad_pipeline);
+                pass.set_vertex_buffer(0, self.quad_vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, self.cursor_instance_buffer.slice(..));
+                pass.draw(0..4, 0..1);
+            }
         }
 
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(surface_texture);
         self.atlas.trim();
+    }
+
+    fn write_quad_instances(&mut self, instances: &[QuadInstance]) {
+        if instances.is_empty() {
+            return;
+        }
+        let bytes: &[u8] = unsafe {
+            std::slice::from_raw_parts(
+                instances.as_ptr() as *const u8,
+                std::mem::size_of_val(instances),
+            )
+        };
+        if bytes.len() as u64 > self.quad_instance_capacity {
+            let new_capacity = (bytes.len() as u64).next_power_of_two();
+            self.quad_instance_buffer.destroy();
+            self.quad_instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("monkeycode_renderer bg instances"),
+                size: new_capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.quad_instance_capacity = new_capacity;
+        }
+        self.queue
+            .write_buffer(&self.quad_instance_buffer, 0, bytes);
     }
 
     pub fn glyph_count_for_ascii_standalone(font_family: &str, font_size: f32) -> usize {
@@ -338,5 +778,176 @@ impl<'window> Renderer<'window> {
             .filter(|w| *w > 0.0)
             .unwrap_or(font_size * 0.6);
         (cell_width, line_height)
+    }
+
+    fn measure_baseline(
+        font_family: &str,
+        font_system: &mut glyphon::FontSystem,
+        metrics: glyphon::Metrics,
+    ) -> f32 {
+        let mut buffer = glyphon::Buffer::new(font_system, metrics);
+        let attrs = glyphon::Attrs::new().family(Self::resolve_family(font_family));
+        buffer.set_text("M", &attrs, glyphon::Shaping::Basic, None);
+        buffer.shape_until_scroll(font_system, false);
+        buffer
+            .layout_runs()
+            .next()
+            .map(|run| run.line_y)
+            .unwrap_or(metrics.line_height * 0.8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyph_cache_reuses_the_same_id_for_a_repeated_char() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let first = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+        let second = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        assert!(first.is_some());
+        assert_eq!(first, second);
+        assert_eq!(glyph_cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn glyph_cache_assigns_distinct_ids_to_distinct_chars() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let a = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+        let b = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'B',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        assert!(a.is_some());
+        assert!(b.is_some());
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn glyph_cache_returns_none_for_a_space_without_repeating_shaping_work() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let first = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            ' ',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+        let second = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            ' ',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        assert_eq!(first, None);
+        assert_eq!(second, None);
+        assert_eq!(glyph_cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn pixel_rect_to_ndc_maps_top_left_cell_to_top_left_ndc_corner() {
+        let (offset, size) = Renderer::pixel_rect_to_ndc(0.0, 0.0, 10.0, 20.0, 100.0, 200.0);
+        assert_eq!(offset, [-1.0, 1.0]);
+        assert!((size[0] - 0.2).abs() < 1e-6);
+        assert!((size[1] - (-0.2)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rgb_to_color_premultiplies_only_when_requested() {
+        let rgb = monkeycode_vt::Rgb { r: 255, g: 0, b: 0 };
+        let straight = Renderer::rgb_to_color(rgb, 0.5, false);
+        assert_eq!(straight, [1.0, 0.0, 0.0, 0.5]);
+        let premultiplied = Renderer::rgb_to_color(rgb, 0.5, true);
+        assert_eq!(premultiplied, [0.5, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn build_row_skips_background_matching_default_and_glyph_for_wide_spacer() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let plain = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            ..monkeycode_vt::Cell::default()
+        };
+        let spacer = monkeycode_vt::Cell {
+            wide_spacer: true,
+            bg: default_bg,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![plain, spacer];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            2,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+        );
+
+        assert!(row.bg.is_empty());
+        assert_eq!(row.glyphs.len(), 1);
     }
 }
