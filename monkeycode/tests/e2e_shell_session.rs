@@ -16,7 +16,7 @@ fn real_shell_roundtrip_lands_in_vt_grid() {
         },
     );
 
-    pty.write(b"echo MONKEYCODE_E2E_OK\n").unwrap();
+    pty.write(b"echo MONKEYCODE_E2E_$((40+2))\n").unwrap();
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut buf = [0u8; 4096];
@@ -29,7 +29,7 @@ fn real_shell_roundtrip_lands_in_vt_grid() {
         // (el prompt de starship puede ocupar más de una línea antes del output).
         seen = (0..24).any(|row| {
             let line: String = (0..80).map(|col| vt.cell(row, col).c).collect();
-            line.contains("MONKEYCODE_E2E_OK")
+            line.contains("MONKEYCODE_E2E_42")
         });
     }
     assert!(seen, "el output del shell real nunca llegó al grid del VT");
