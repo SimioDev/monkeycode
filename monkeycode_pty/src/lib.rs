@@ -192,4 +192,17 @@ mod tests {
         let keys = env_keys_to_scrub_from(vars);
         assert_eq!(keys, vec![OsString::from("TERMINATOR_PROFILE")]);
     }
+
+    #[test]
+    fn env_pair_to_cstring_builds_key_equals_value() {
+        let result = env_pair_to_cstring(&OsString::from("TERM"), &OsString::from("xterm"));
+        assert_eq!(result, CString::new("TERM=xterm").ok());
+    }
+
+    #[test]
+    fn env_pair_to_cstring_drops_pairs_with_an_interior_nul_byte_instead_of_panicking() {
+        let value_with_nul = OsString::from_vec(vec![b'a', 0x00, b'b']);
+        let result = env_pair_to_cstring(&OsString::from("FOO"), &value_with_nul);
+        assert_eq!(result, None);
+    }
 }
