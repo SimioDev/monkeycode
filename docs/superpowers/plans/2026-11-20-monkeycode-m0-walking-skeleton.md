@@ -481,6 +481,24 @@ git commit -m "test: add end-to-end real-shell roundtrip through pty and vt"
 - [ ] **Step 4:** `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit.
 - [ ] **Step 5:** Verificación manual (Nestor): bajar `background_opacity` en el TOML y confirmar que se ve el escritorio detrás.
 
+---
+
+### Task 11: Renderer v2 — fondo por celda, video inverso, cursor, posicionamiento fijo
+
+**Contexto (encontrado en la revisión final de toda la rama, con Opus):** el renderer actual maqueta toda la pantalla como un único bloque de texto que fluye (`glyphon::Buffer::set_rich_text` sobre todo el contenido), confiando en que cada glifo avance exactamente el ancho de una celda. Eso funciona para ASCII puro en la fuente monoespaciada resuelta (Task 8 lo arregló para ese caso), pero se rompe en cuanto aparece cualquier glifo que caiga a una fuente de fallback: iconos Nerd Font del prompt de starship, emoji, CJK, o cualquier carácter de box-drawing que falte en la fuente principal — cada uno de esos desalinea el resto de la línea. Es la próxima fuente real de quejas tipo "btop desalineado", ahora en otros programas. Además: `Cell.bg` nunca se dibuja (solo existe el clear global de fondo), no hay flag `INVERSE` aplicado, y no hay cursor visible — barras de estado de vim/less/htop, selección de btop, y saber dónde estás escribiendo, todos dependen de esto.
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs`
+- Modify: `monkeycode_vt/src/lib.rs` (si hace falta exponer el flag INVERSE de la celda — confirmar si `Cell` ya lo expone o hay que agregarlo)
+
+- [ ] **Step 1:** Investigar cómo exponer `INVERSE`/posición de cursor desde el motor vendoreado de `alacritty_terminal` (`Term` ya trackea el cursor y los flags de celda — ver si el wrapper actual de `Vt`/`Cell` ya los descarta y hay que agregarlos a la API pública mínima).
+- [ ] **Step 2:** Cambiar el modelo de render de "un texto fluido por toda la pantalla" a posicionamiento fijo por celda: cada carácter se dibuja en `x = col * cell_width, y = row * cell_height` (glifo por celda, o línea con avances forzados al ancho real medido en Task 8), sin depender de que el shaper acumule el avance correctamente a través de glifos de fallback. Saltar las celdas `WIDE_CHAR_SPACER` (carácteres anchos tipo CJK) en vez de dibujarlas.
+- [ ] **Step 3:** Dibujar el fondo por celda (`Cell.bg`) como quads/rects antes del texto, no solo el clear global.
+- [ ] **Step 4:** Aplicar `INVERSE` (intercambiar fg/bg al dibujar esa celda).
+- [ ] **Step 5:** Dibujar el cursor (posición expuesta por `Term`) — bloque sólido o outline, criterio del implementador.
+- [ ] **Step 6:** `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit(s).
+- [ ] **Step 7:** Verificación manual (Nestor): `vim`, `less`, `btop` — barra de estado visible, selección visible, cursor visible, emoji/iconos nerd font no desalinean el resto de la línea.
+
 ## Self-Review
 
 1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
