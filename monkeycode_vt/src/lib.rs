@@ -63,7 +63,11 @@ pub struct Cell {
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { c: ' ', fg: resolve_color(Color::Named(NamedColor::Foreground)), bg: resolve_color(Color::Named(NamedColor::Background)) }
+        Cell {
+            c: ' ',
+            fg: resolve_color(Color::Named(NamedColor::Foreground)),
+            bg: resolve_color(Color::Named(NamedColor::Background)),
+        }
     }
 }
 
@@ -78,7 +82,10 @@ impl Vt {
     pub fn new(rows: u16, cols: u16) -> Vt {
         let size = TermSize::new(cols as usize, rows as usize);
         let term = Term::new(Config::default(), &size, VoidListener);
-        Vt { term, parser: vte::ansi::Processor::new() }
+        Vt {
+            term,
+            parser: vte::ansi::Processor::new(),
+        }
     }
 
     /// Feed raw bytes from the PTY into the parser. Accepts partial UTF-8
@@ -100,7 +107,11 @@ impl Vt {
 
         let point = Point::new(Line(row as i32), Column(col));
         let cell = &grid[point];
-        Cell { c: cell.c, fg: resolve_color(cell.fg), bg: resolve_color(cell.bg) }
+        Cell {
+            c: cell.c,
+            fg: resolve_color(cell.fg),
+            bg: resolve_color(cell.bg),
+        }
     }
 
     /// Resize the terminal grid in place.
@@ -125,37 +136,41 @@ fn resolve_color(color: Color) -> Rgb {
     }
 }
 
+/// The "Tango" 16-color ANSI palette — the GNOME/VTE default that
+/// Terminator itself ships with, not the harsh saturated-primary palette
+/// (pure 255/0/0 red, 0/255/0 green, 0/0/255 blue) that early terminals
+/// used. Values match Terminator's/GNOME Terminal's default profile.
 fn named_color(named: NamedColor) -> Rgb {
     let rgb = |r: u8, g: u8, b: u8| Rgb { r, g, b };
     match named {
-        NamedColor::Black => rgb(0, 0, 0),
-        NamedColor::Red => rgb(255, 0, 0),
-        NamedColor::Green => rgb(0, 255, 0),
-        NamedColor::Yellow => rgb(255, 255, 0),
-        NamedColor::Blue => rgb(0, 0, 255),
-        NamedColor::Magenta => rgb(255, 0, 255),
-        NamedColor::Cyan => rgb(0, 255, 255),
-        NamedColor::White => rgb(255, 255, 255),
-        NamedColor::BrightBlack => rgb(128, 128, 128),
-        NamedColor::BrightRed => rgb(255, 85, 85),
-        NamedColor::BrightGreen => rgb(85, 255, 85),
-        NamedColor::BrightYellow => rgb(255, 255, 85),
-        NamedColor::BrightBlue => rgb(85, 85, 255),
-        NamedColor::BrightMagenta => rgb(255, 85, 255),
-        NamedColor::BrightCyan => rgb(85, 255, 255),
-        NamedColor::BrightWhite => rgb(255, 255, 255),
-        NamedColor::Foreground | NamedColor::BrightForeground => rgb(255, 255, 255),
-        NamedColor::Background => rgb(0, 0, 0),
-        NamedColor::Cursor => rgb(255, 255, 255),
-        NamedColor::DimBlack => rgb(0, 0, 0),
-        NamedColor::DimRed => rgb(128, 0, 0),
-        NamedColor::DimGreen => rgb(0, 128, 0),
-        NamedColor::DimYellow => rgb(128, 128, 0),
-        NamedColor::DimBlue => rgb(0, 0, 128),
-        NamedColor::DimMagenta => rgb(128, 0, 128),
-        NamedColor::DimCyan => rgb(0, 128, 128),
-        NamedColor::DimWhite => rgb(128, 128, 128),
-        NamedColor::DimForeground => rgb(128, 128, 128),
+        NamedColor::Black => rgb(0x2e, 0x34, 0x36),
+        NamedColor::Red => rgb(0xcc, 0x00, 0x00),
+        NamedColor::Green => rgb(0x4e, 0x9a, 0x06),
+        NamedColor::Yellow => rgb(0xc4, 0xa0, 0x00),
+        NamedColor::Blue => rgb(0x34, 0x65, 0xa4),
+        NamedColor::Magenta => rgb(0x75, 0x50, 0x7b),
+        NamedColor::Cyan => rgb(0x06, 0x98, 0x9a),
+        NamedColor::White => rgb(0xd3, 0xd7, 0xcf),
+        NamedColor::BrightBlack => rgb(0x55, 0x57, 0x53),
+        NamedColor::BrightRed => rgb(0xef, 0x29, 0x29),
+        NamedColor::BrightGreen => rgb(0x8a, 0xe2, 0x34),
+        NamedColor::BrightYellow => rgb(0xfc, 0xe9, 0x4f),
+        NamedColor::BrightBlue => rgb(0x72, 0x9f, 0xcf),
+        NamedColor::BrightMagenta => rgb(0xad, 0x7f, 0xa8),
+        NamedColor::BrightCyan => rgb(0x34, 0xe2, 0xe2),
+        NamedColor::BrightWhite => rgb(0xee, 0xee, 0xec),
+        NamedColor::Foreground | NamedColor::BrightForeground => rgb(0xd3, 0xd7, 0xcf),
+        NamedColor::Background => rgb(0x00, 0x00, 0x00),
+        NamedColor::Cursor => rgb(0xd3, 0xd7, 0xcf),
+        NamedColor::DimBlack => rgb(0x00, 0x00, 0x00),
+        NamedColor::DimRed => rgb(0x66, 0x00, 0x00),
+        NamedColor::DimGreen => rgb(0x27, 0x4d, 0x03),
+        NamedColor::DimYellow => rgb(0x62, 0x50, 0x00),
+        NamedColor::DimBlue => rgb(0x1a, 0x32, 0x52),
+        NamedColor::DimMagenta => rgb(0x3a, 0x28, 0x3d),
+        NamedColor::DimCyan => rgb(0x03, 0x4c, 0x4d),
+        NamedColor::DimWhite => rgb(0x69, 0x6b, 0x67),
+        NamedColor::DimForeground => rgb(0x69, 0x6b, 0x67),
     }
 }
 
@@ -170,12 +185,20 @@ fn indexed_color(index: u8) -> Rgb {
             let g = (i / 6) % 6;
             let b = i % 6;
             let level = |c: u8| if c == 0 { 0 } else { c * 40 + 55 };
-            Rgb { r: level(r), g: level(g), b: level(b) }
-        },
+            Rgb {
+                r: level(r),
+                g: level(g),
+                b: level(b),
+            }
+        }
         232..=255 => {
             let level = (index - 232) * 10 + 8;
-            Rgb { r: level, g: level, b: level }
-        },
+            Rgb {
+                r: level,
+                g: level,
+                b: level,
+            }
+        }
     }
 }
 

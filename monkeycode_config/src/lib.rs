@@ -13,14 +13,14 @@ impl Default for Theme {
     fn default() -> Self {
         Theme {
             background: Rgb {
-                r: 0x1e,
-                g: 0x1e,
-                b: 0x2e,
+                r: 0x00,
+                g: 0x00,
+                b: 0x00,
             },
             foreground: Rgb {
-                r: 0xcd,
-                g: 0xd6,
-                b: 0xf4,
+                r: 0xd3,
+                g: 0xd7,
+                b: 0xcf,
             },
         }
     }
@@ -73,11 +73,11 @@ struct RawTheme {
 }
 
 fn default_background() -> String {
-    "#1e1e2e".to_string()
+    "#000000".to_string()
 }
 
 fn default_foreground() -> String {
-    "#cdd6f4".to_string()
+    "#d3d7cf".to_string()
 }
 
 impl Default for RawTheme {
