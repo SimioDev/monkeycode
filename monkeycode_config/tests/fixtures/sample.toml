@@ -1,0 +1,6 @@
+font_family = "JetBrains Mono"
+font_size = 14.0
+
+[colors]
+background = "#1e1e2e"
+foreground = "#cdd6f4"

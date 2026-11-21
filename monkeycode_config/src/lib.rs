@@ -1,14 +1,135 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+use std::path::Path;
+
+use monkeycode_vt::Rgb;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Theme {
+    pub background: Rgb,
+    pub foreground: Rgb,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Default for Theme {
+    fn default() -> Self {
+        Theme {
+            background: Rgb {
+                r: 0x1e,
+                g: 0x1e,
+                b: 0x2e,
+            },
+            foreground: Rgb {
+                r: 0xcd,
+                g: 0xd6,
+                b: 0xf4,
+            },
+        }
+    }
+}
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub font_family: String,
+    pub font_size: f32,
+    pub colors: Theme,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            font_family: "monospace".to_string(),
+            font_size: 13.0,
+            colors: Theme::default(),
+        }
+    }
+}
+
+/// Raw TOML shape. Colors are hex strings ("#rrggbb") in the file;
+/// `TryFrom` below converts them to `Rgb` and is where a malformed file
+/// (bad hex, missing `#`) turns into a parse error instead of a panic.
+#[derive(Deserialize)]
+struct RawConfig {
+    #[serde(default = "default_font_family")]
+    font_family: String,
+    #[serde(default = "default_font_size")]
+    font_size: f32,
+    #[serde(default)]
+    colors: RawTheme,
+}
+
+fn default_font_family() -> String {
+    "monospace".to_string()
+}
+
+fn default_font_size() -> f32 {
+    13.0
+}
+
+#[derive(Deserialize)]
+struct RawTheme {
+    #[serde(default = "default_background")]
+    background: String,
+    #[serde(default = "default_foreground")]
+    foreground: String,
+}
+
+fn default_background() -> String {
+    "#1e1e2e".to_string()
+}
+
+fn default_foreground() -> String {
+    "#cdd6f4".to_string()
+}
+
+impl Default for RawTheme {
+    fn default() -> Self {
+        RawTheme {
+            background: default_background(),
+            foreground: default_foreground(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct HexColorError;
+
+fn parse_hex_color(s: &str) -> Result<Rgb, HexColorError> {
+    let hex = s.strip_prefix('#').ok_or(HexColorError)?;
+    if hex.len() != 6 {
+        return Err(HexColorError);
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| HexColorError)?;
+    let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| HexColorError)?;
+    let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| HexColorError)?;
+    Ok(Rgb { r, g, b })
+}
+
+impl TryFrom<RawConfig> for Config {
+    type Error = HexColorError;
+
+    fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+        Ok(Config {
+            font_family: raw.font_family,
+            font_size: raw.font_size,
+            colors: Theme {
+                background: parse_hex_color(&raw.colors.background)?,
+                foreground: parse_hex_color(&raw.colors.foreground)?,
+            },
+        })
+    }
+}
+
+impl Config {
+    /// Loads config from `path`. Any failure (missing file, unreadable,
+    /// malformed TOML, bad color string) falls back to `Config::default()`
+    /// rather than panicking — a broken config file must never stop the
+    /// terminal from starting.
+    pub fn load_or_default(path: &Path) -> Config {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Config::default();
+        };
+        let Ok(raw) = toml::from_str::<RawConfig>(&text) else {
+            return Config::default();
+        };
+        Config::try_from(raw).unwrap_or_else(|_| Config::default())
     }
 }
