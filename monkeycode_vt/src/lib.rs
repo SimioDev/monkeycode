@@ -64,6 +64,9 @@ pub struct Cell {
     pub inverse: bool,
     pub wide_spacer: bool,
     pub selected: bool,
+    pub bold: bool,
+    pub underline: bool,
+    pub dim: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +112,9 @@ impl Default for Cell {
             inverse: false,
             wide_spacer: false,
             selected: false,
+            bold: false,
+            underline: false,
+            dim: false,
         }
     }
 }
@@ -194,6 +200,9 @@ impl Vt {
             inverse: cell.flags.contains(term::cell::Flags::INVERSE),
             wide_spacer: cell.flags.contains(term::cell::Flags::WIDE_CHAR_SPACER),
             selected: self.point_selected(point),
+            bold: cell.flags.contains(term::cell::Flags::BOLD),
+            underline: cell.flags.intersects(term::cell::Flags::ALL_UNDERLINES),
+            dim: cell.flags.contains(term::cell::Flags::DIM),
         }
     }
 

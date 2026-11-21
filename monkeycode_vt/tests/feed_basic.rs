@@ -71,6 +71,38 @@ fn inverse_sgr_sets_the_inverse_flag_only_on_affected_cells() {
 }
 
 #[test]
+fn bold_sgr_sets_the_bold_flag_only_on_affected_cells() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[1mX\x1b[0mY");
+    assert!(vt.cell(0, 0).bold);
+    assert!(!vt.cell(0, 1).bold);
+}
+
+#[test]
+fn underline_sgr_sets_the_underline_flag_only_on_affected_cells() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[4mX\x1b[0mY");
+    assert!(vt.cell(0, 0).underline);
+    assert!(!vt.cell(0, 1).underline);
+}
+
+#[test]
+fn dim_sgr_sets_the_dim_flag_only_on_affected_cells() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[2mX\x1b[0mY");
+    assert!(vt.cell(0, 0).dim);
+    assert!(!vt.cell(0, 1).dim);
+}
+
+#[test]
+fn bold_and_dim_sgr_combine_on_the_same_cell() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[1;2mX\x1b[0m");
+    assert!(vt.cell(0, 0).bold);
+    assert!(vt.cell(0, 0).dim);
+}
+
+#[test]
 fn wide_char_marks_the_following_cell_as_a_spacer() {
     let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
     vt.feed("中A".as_bytes());
