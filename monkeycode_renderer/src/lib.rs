@@ -55,6 +55,7 @@ impl<'window> Renderer<'window> {
             .map_err(RendererInitError::Surface)?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
