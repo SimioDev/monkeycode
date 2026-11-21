@@ -62,11 +62,13 @@ struct CachedGlyph {
 
 const GLYPH_CACHE_CAPACITY: usize = 16384;
 
+type GlyphCacheKey = (char, glyphon::Weight);
+
 #[derive(Default)]
 struct GlyphCache {
-    by_char: HashMap<char, u16>,
+    by_char: HashMap<GlyphCacheKey, u16>,
     entries: Vec<Option<CachedGlyph>>,
-    entry_chars: Vec<char>,
+    entry_chars: Vec<GlyphCacheKey>,
     last_used: Vec<u64>,
     tick: u64,
     evicted_this_pass: bool,
@@ -472,6 +474,16 @@ impl<'window> Renderer<'window> {
         ]
     }
 
+    const DIM_FACTOR: f32 = 0.6;
+
+    fn dim_color(rgb: monkeycode_vt::Rgb) -> monkeycode_vt::Rgb {
+        monkeycode_vt::Rgb {
+            r: (rgb.r as f32 * Self::DIM_FACTOR) as u8,
+            g: (rgb.g as f32 * Self::DIM_FACTOR) as u8,
+            b: (rgb.b as f32 * Self::DIM_FACTOR) as u8,
+        }
+    }
+
     fn rasterize_char(
         c: char,
         font_system: &mut glyphon::FontSystem,
@@ -541,8 +553,9 @@ impl<'window> Renderer<'window> {
     ) -> Option<u16> {
         glyph_cache.tick += 1;
         let tick = glyph_cache.tick;
+        let key: GlyphCacheKey = (c, attrs.weight);
 
-        if let Some(&id) = glyph_cache.by_char.get(&c) {
+        if let Some(&id) = glyph_cache.by_char.get(&key) {
             glyph_cache.last_used[id as usize] = tick;
             return glyph_cache
                 .entries
@@ -576,7 +589,7 @@ impl<'window> Renderer<'window> {
         let id = if glyph_cache.entries.len() < GLYPH_CACHE_CAPACITY {
             let id = glyph_cache.entries.len() as u16;
             glyph_cache.entries.push(rasterized);
-            glyph_cache.entry_chars.push(c);
+            glyph_cache.entry_chars.push(key);
             glyph_cache.last_used.push(tick);
             id
         } else {
@@ -587,17 +600,17 @@ impl<'window> Renderer<'window> {
                 .min_by_key(|&(_, &used)| used)
                 .map(|(idx, _)| idx as u16)
                 .unwrap_or(0);
-            if let Some(evicted_char) = glyph_cache.entry_chars.get(evict_id as usize).copied() {
-                glyph_cache.by_char.remove(&evicted_char);
+            if let Some(evicted_key) = glyph_cache.entry_chars.get(evict_id as usize).copied() {
+                glyph_cache.by_char.remove(&evicted_key);
             }
             glyph_cache.entries[evict_id as usize] = rasterized;
-            glyph_cache.entry_chars[evict_id as usize] = c;
+            glyph_cache.entry_chars[evict_id as usize] = key;
             glyph_cache.last_used[evict_id as usize] = tick;
             glyph_cache.evicted_this_pass = true;
             evict_id
         };
 
-        glyph_cache.by_char.insert(c, id);
+        glyph_cache.by_char.insert(key, id);
         has_glyph.then_some(id)
     }
 
@@ -637,10 +650,12 @@ impl<'window> Renderer<'window> {
             } else {
                 bg
             };
+            let fg = if cell.dim { Self::dim_color(fg) } else { fg };
+
+            let x = col as f32 * cell_width;
+            let y = row as f32 * cell_height;
 
             if is_cursor || cell.selected || bg != default_bg {
-                let x = col as f32 * cell_width;
-                let y = row as f32 * cell_height;
                 let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
                     x,
                     y,
@@ -656,9 +671,35 @@ impl<'window> Renderer<'window> {
                 });
             }
 
+            if cell.underline {
+                let underline_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
+                let underline_y = y + cell_height - underline_thickness;
+                let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                    x,
+                    underline_y,
+                    cell_width,
+                    underline_thickness,
+                    surface_width,
+                    surface_height,
+                );
+                row_render.bg.push(QuadInstance {
+                    ndc_offset,
+                    ndc_size,
+                    color: Self::rgb_to_color(fg, 1.0, premultiplied_alpha),
+                });
+            }
+
             if cell.wide_spacer {
                 continue;
             }
+
+            let bold_attrs;
+            let cell_attrs: &glyphon::Attrs = if cell.bold {
+                bold_attrs = attrs.clone().weight(glyphon::Weight::BOLD);
+                &bold_attrs
+            } else {
+                attrs
+            };
 
             if let Some(id) = Self::glyph_id_for_char(
                 glyph_cache,
@@ -666,7 +707,7 @@ impl<'window> Renderer<'window> {
                 font_system,
                 swash_cache,
                 metrics,
-                attrs,
+                cell_attrs,
             ) && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
             {
                 let pen_x = col as f32 * cell_width;
@@ -1657,6 +1698,356 @@ mod tests {
 
         assert_eq!(row.bg.len(), 1);
         assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
+    }
+
+    #[test]
+    fn build_row_attenuates_the_foreground_color_for_dim_cells() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let dim_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            dim: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![dim_cell];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert!(row.bg.is_empty());
+        let dimmed = Renderer::dim_color(fg);
+        assert!(dimmed.r < fg.r && dimmed.g < fg.g && dimmed.b < fg.b);
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(dimmed.r, dimmed.g, dimmed.b))
+        );
+    }
+
+    #[test]
+    fn build_row_draws_a_thin_underline_quad_at_the_bottom_of_the_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let underlined_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            underline: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![underlined_cell];
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            None,
+        );
+
+        let underline_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
+        let expected = Renderer::pixel_rect_to_ndc(
+            0.0,
+            cell_height - underline_thickness,
+            cell_width,
+            underline_thickness,
+            surface_width,
+            surface_height,
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].ndc_offset, expected.0);
+        assert_eq!(row.bg[0].ndc_size, expected.1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
+    }
+
+    #[test]
+    fn build_row_resolves_a_distinct_bold_glyph_when_a_bold_variant_is_installed() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let plain_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            ..monkeycode_vt::Cell::default()
+        };
+        let bold_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            bold: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let mut normal_cache = GlyphCache::default();
+        let normal_row = Renderer::build_row(
+            &mut normal_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[plain_cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+        let mut bold_cache = GlyphCache::default();
+        let bold_row = Renderer::build_row(
+            &mut bold_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[bold_cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        let normal_entry = normal_cache.entries[normal_row.glyphs[0].id as usize]
+            .as_ref()
+            .expect("plain glyph must rasterize");
+        let bold_entry = bold_cache.entries[bold_row.glyphs[0].id as usize]
+            .as_ref()
+            .expect("bold glyph must rasterize");
+
+        assert!(
+            normal_entry.data != bold_entry.data || normal_entry.width != bold_entry.width,
+            "expected a genuine bold font variant to resolve to a visually distinct glyph"
+        );
+    }
+
+    #[test]
+    fn build_row_degrades_sanely_for_a_bold_cell_with_an_unresolvable_family() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(glyphon::Family::Name(
+            "a-font-family-that-definitely-does-not-exist-anywhere",
+        ));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let bold_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            bold: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[bold_cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert!(row.glyphs.len() <= 1);
+        for glyph in &row.glyphs {
+            assert!(glyph_cache.entries[glyph.id as usize].is_some());
+        }
+    }
+
+    #[test]
+    fn build_row_composes_inverse_and_dim_without_panicking_or_nonsensical_colors() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let bg = monkeycode_vt::Rgb { r: 5, g: 5, b: 5 };
+        let cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg,
+            inverse: true,
+            dim: true,
+            bold: true,
+            underline: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        let dimmed_bg_as_fg = Renderer::dim_color(bg);
+        assert_eq!(row.bg.len(), 2);
+        assert_eq!(
+            row.bg[0].color,
+            Renderer::rgb_to_color(fg, 1.0, false)
+        );
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(
+                dimmed_bg_as_fg.r,
+                dimmed_bg_as_fg.g,
+                dimmed_bg_as_fg.b
+            ))
+        );
+        assert_eq!(
+            row.bg[1].color,
+            Renderer::rgb_to_color(dimmed_bg_as_fg, 1.0, false)
+        );
+    }
+
+    #[test]
+    fn build_row_composes_selection_and_underline_without_panicking() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            selected: true,
+            underline: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert_eq!(row.bg.len(), 2);
+        assert_eq!(
+            row.bg[0].color,
+            Renderer::rgb_to_color(SELECTION_BACKGROUND, 1.0, false)
+        );
+        assert_eq!(row.bg[1].color, Renderer::rgb_to_color(fg, 1.0, false));
     }
 
     #[test]
