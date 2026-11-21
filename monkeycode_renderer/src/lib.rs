@@ -676,7 +676,7 @@ impl<'window> Renderer<'window> {
                 });
             }
 
-            if cell.underline {
+            if cell.underline && !cell.hidden {
                 let underline_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
                 let underline_y = y + cell_height - underline_thickness;
                 let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
@@ -1815,6 +1815,7 @@ mod tests {
             c: 'A',
             bg,
             hidden: true,
+            underline: true,
             ..monkeycode_vt::Cell::default()
         };
 
