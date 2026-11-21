@@ -5,6 +5,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Window, WindowId};
 
 use monkeycode_config::Config;
@@ -27,6 +28,35 @@ fn size_to_grid(width: u32, height: u32, cell_size: (f32, f32)) -> (u16, u16) {
     let cols = ((width as f32 / cell_w).floor() as u16).max(1);
     let rows = ((height as f32 / cell_h).floor() as u16).max(1);
     (rows, cols)
+}
+
+fn named_key_bytes(key: &NamedKey) -> Option<&'static [u8]> {
+    match key {
+        NamedKey::Enter => Some(b"\r"),
+        NamedKey::Backspace => Some(&[0x7f]),
+        NamedKey::Tab => Some(b"\t"),
+        NamedKey::ArrowUp => Some(b"\x1b[A"),
+        NamedKey::ArrowDown => Some(b"\x1b[B"),
+        NamedKey::ArrowRight => Some(b"\x1b[C"),
+        NamedKey::ArrowLeft => Some(b"\x1b[D"),
+        NamedKey::Home => Some(b"\x1b[H"),
+        NamedKey::End => Some(b"\x1b[F"),
+        NamedKey::Delete => Some(b"\x1b[3~"),
+        NamedKey::PageUp => Some(b"\x1b[5~"),
+        NamedKey::PageDown => Some(b"\x1b[6~"),
+        _ => None,
+    }
+}
+
+fn key_event_to_bytes(event: &winit::event::KeyEvent) -> Option<Vec<u8>> {
+    if let Key::Named(named) = &event.logical_key
+        && let Some(bytes) = named_key_bytes(named)
+    {
+        return Some(bytes.to_vec());
+    }
+    event
+        .text_with_all_modifiers()
+        .map(|text| text.as_bytes().to_vec())
 }
 
 struct App {
@@ -171,21 +201,8 @@ impl ApplicationHandler for App {
                 if event.state != ElementState::Pressed {
                     return;
                 }
-                match &event.logical_key {
-                    Key::Named(NamedKey::Enter) => {
-                        let _ = self.pty.write(b"\r");
-                    }
-                    Key::Named(NamedKey::Backspace) => {
-                        let _ = self.pty.write(&[0x7f]);
-                    }
-                    Key::Named(NamedKey::Tab) => {
-                        let _ = self.pty.write(b"\t");
-                    }
-                    _ => {
-                        if let Some(text) = event.text.as_ref() {
-                            let _ = self.pty.write(text.as_bytes());
-                        }
-                    }
+                if let Some(bytes) = key_event_to_bytes(&event) {
+                    let _ = self.pty.write(&bytes);
                 }
             }
             _ => {}
@@ -224,4 +241,31 @@ fn main() {
 fn dirs_config_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join(".config/monkeycode/monkeycode.toml"))
+}
+
+#[cfg(test)]
+mod key_event_tests {
+    use super::*;
+
+    #[test]
+    fn named_keys_map_to_expected_control_sequences() {
+        assert_eq!(named_key_bytes(&NamedKey::Enter), Some(&b"\r"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Backspace), Some(&[0x7f][..]));
+        assert_eq!(named_key_bytes(&NamedKey::Tab), Some(&b"\t"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowUp), Some(&b"\x1b[A"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowDown), Some(&b"\x1b[B"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowRight), Some(&b"\x1b[C"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowLeft), Some(&b"\x1b[D"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Home), Some(&b"\x1b[H"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::End), Some(&b"\x1b[F"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Delete), Some(&b"\x1b[3~"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::PageUp), Some(&b"\x1b[5~"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::PageDown), Some(&b"\x1b[6~"[..]));
+    }
+
+    #[test]
+    fn unmapped_named_keys_return_none() {
+        assert_eq!(named_key_bytes(&NamedKey::F1), None);
+        assert_eq!(named_key_bytes(&NamedKey::Escape), None);
+    }
 }
