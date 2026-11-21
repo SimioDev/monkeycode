@@ -1,0 +1,138 @@
+# MonkeyCode M1 — Tabs, splits y preferencias — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Nestor probó M0+Tasks16-19 en vivo (iconos ok, selección ok, menú contextual ok, bold/underline/dim ok) y pidió explícito lo que falta para reemplazar Terminator de verdad: splits horizontal/vertical, tabs, un menú contextual que ofrezca esas acciones (no solo copiar/pegar), y un panel de preferencias para personalizar colores (el color de selección salió feo — ya arreglado directo, commit `f16c25f` — pero no hay forma de cambiarlo sin recompilar).
+
+**Architecture:** Esto NO es una feature de un archivo — es el cambio arquitectónico más grande del proyecto hasta ahora: pasar de "1 Pty + 1 Vt" a un árbol de splits anidado por tab, cada hoja con su propio Pty+Vt independiente, más un overlay de preferencias que edita `monkeycode_config::Config` en caliente. El spec (`docs/2026-11-20-monkeycode-design.md` líneas 68-89) ya fija los atajos exactos calcados de los defaults reales de Terminator de Nestor (confirmado: su `~/.config/terminator/config` no tiene keybindings custom) — no se inventan atajos nuevos.
+
+**Tech Stack:** mismo stack de M0 (wgpu/glyphon/winit/alacritty_terminal vendoreado). Nada nuevo se agrega — el árbol de splits y el estado de preferencias son estructuras Rust puras (testeables sin GPU), igual que `ContextMenu`/`Vt::Selection` en M0.
+
+**Spec:** `/home/gopenux/Desktop/Projects/personal/monkeycode/docs/2026-11-20-monkeycode-design.md` (líneas 68, 84, 89)
+
+## Global Constraints
+
+- Mismas de M0: Linux/Wayland únicamente, sin sudo, licencia Apache-2.0 del vendored intacta, sin comentarios nuevos en el diff, sin atribución IA en commits, `monkeycode_vt/src/vendored/` nunca se toca.
+- **Una sola ventana, siempre** — confirmado por Nestor en el spec: no hay multi-ventana. Tabs y splits viven dentro de la misma ventana wgpu.
+- Atajos: calcados de Terminator (`Ctrl+Shift+E` split vertical, `Ctrl+Shift+O` split horizontal, `Ctrl+Shift+W` cerrar pane, `Alt+flechas` mover foco, `Ctrl+Shift+X` zoom de pane, `Ctrl+Shift+G` broadcast, `Ctrl+Shift+T` tab nueva) — remapeables en el TOML pero estos son los defaults, no se cambian.
+- Preferencias v1: overlay liviano (mismo mecanismo de quads+texto que el menú contextual), NO un editor de texto libre — nada de widgets de input de texto arbitrario todavía (eso es un plan futuro si hace falta). v1 cubre: tamaño de fuente (+/-), opacidad de fondo (+/-), y colores (fg/bg/selección/cursor) por ciclo entre una paleta curada de swatches — suficiente para que el color de selección sea elegible sin recompilar, sin construir un color-picker completo.
+- Cada pane es un Pty+Vt independiente — el event loop de winit debe multiplexar N canales de lectura de Pty sin bloquear el render ni perder backpressure (mismo cuidado que M0 Task 3/6, ahora por N panes).
+
+## Review Focus
+
+- **Resize del árbol de splits:** redimensionar la ventana (o hacer zoom de un pane) debe recalcular el rect de CADA pane en el árbol y llamar `Pty::resize` en cada uno — un pane con rect viejo deja su shell dibujando con filas/columnas equivocadas (mismo bug de M0 Task 3, ahora multiplicado por N).
+- **Cierre de un pane/tab con proceso hijo vivo:** cerrar un pane (`Ctrl+Shift+W`) debe matar/soltar su Pty sin crashear ni dejar zombies (reusar el fix de `try_wait()` ya hecho en M0 para el pane que se cierra específicamente, no solo el último).
+- **Foco y routing de input:** con N panes visibles, teclado y mouse deben ir SOLO al pane con foco (o al pane bajo el cursor para el mouse) — nunca a los N a la vez salvo que `broadcast` esté explícitamente activado.
+- **Último pane de un tab se cierra → ¿qué pasa con el tab?** y **último tab se cierra → ¿la app se cierra?** — casos borde que un árbol de splits mal diseñado deja sin definir.
+- **Preferencias que no rompen el render en vivo:** cambiar un color en el overlay debe reflejarse inmediatamente en el frame siguiente sin reiniciar la app, y guardar a disco no debe dejar el TOML corrupto si la app crashea a mitad de escritura (write-to-temp + rename, no overwrite directo).
+
+---
+
+### Task 20: Modelo de paneles — árbol de splits + sesión por pane (núcleo, sin GPU)
+
+**Contexto:** Hoy `App` en `monkeycode/src/main.rs` tiene exactamente un `Pty` y un `Vt`. Este task reemplaza eso por una estructura de árbol: cada `Tab` tiene una raíz `SplitNode` (`Leaf(PaneId)` o `Split{orientation, children: Vec<(SplitNode, ratio)>}`), y cada `PaneId` resuelve a una `Pane` real (su propio `Pty` + `Vt` + estado de scroll/selección — reusar los tipos ya existentes de `monkeycode_vt`, no duplicarlos). Es lógica pura: construir el árbol, calcular rects de pixel para cada hoja dado un rect de ventana, navegar entre paneles (`Alt+flechas`), es TODO testeable sin ventana real.
+
+**Files:**
+- Create: `monkeycode/src/layout.rs` (árbol `SplitNode`, `split()`/`close()`/`navigate()`/`compute_rects(window_rect) -> HashMap<PaneId, PixelRect>`, zoom de pane — toggle que colapsa el árbol visualmente a 1 pane sin perder el resto)
+- Create: `monkeycode/src/session.rs` (`Pane` = `Pty` + `Vt` + estado por-pane que hoy vive en `App` — scroll, selección, cursor de mouse; `PaneId` newtype; `Tab` = nombre + `SplitNode` root + `Vec<PaneId>`)
+- Modify: `monkeycode/src/main.rs` (reemplazar el `Pty`/`Vt` únicos de `App` por `Vec<Tab>` + `active_tab: usize` + mapa `PaneId -> Pane`; esto toca mucho del archivo — es el core de la task)
+
+**Steps:**
+- [ ] Step 1: `SplitNode` enum + `compute_rects` — dado un rect de ventana y el árbol, devuelve el rect exacto de cada hoja (split horizontal = cortar por Y, vertical = cortar por X, ratios configurables, default 50/50). Tests: árbol de 1 hoja (todo el rect), split simple 2 hojas, split anidado 3 hojas (split vertical con un hijo que a su vez es split horizontal), ratios no-50/50.
+- [ ] Step 2: `split()` — reemplaza una hoja por un `Split` con 2 hijos (la hoja original + un pane nuevo), el nuevo pane queda con foco. `close()` — quita una hoja del árbol; si el padre queda con 1 solo hijo, el padre se colapsa a ese hijo (no dejar `Split` con 1 hijo colgando). Tests: split de hoja única, split de una hoja ya anidada, close que colapsa correctamente, close del único pane de un tab (el tab queda vacío — decidir y testear qué hace `App` con eso: cierra el tab, y si era el último tab, cierra la app — igual que Terminator).
+- [ ] Step 3: `navigate(direction)` — mover el foco al pane vecino más cercano en esa dirección usando los rects ya calculados (comparar centros/bordes de rect, no la estructura del árbol — así "arriba" funciona aunque el vecino esté en otra rama del árbol). Tests: layout en grid 2x2, navegar en las 4 direcciones desde cada pane, incluyendo bordes (no hay vecino, el foco no cambia).
+- [ ] Step 4: zoom de pane — toggle que hace que `compute_rects` devuelva el rect completo de la ventana para el pane zoomeado y nada para el resto (sin alterar el árbol real, es puramente de presentación). Test: zoom activo ignora el árbol para el cálculo de rects, zoom off restaura los rects normales.
+- [ ] Step 5: `Pane`/`Tab`/`PaneId` en `session.rs` — mover a `Pane` el estado por-sesión que hoy es campo directo de `App` (scroll_accumulator, mouse_button_down, last_click, selección en curso, etc. — leer `main.rs` actual antes de decidir el corte exacto). Spawnear/cerrar un `Pty` real por pane (reusar `monkeycode_pty::Pty::spawn`).
+- [ ] Step 6: cablear `App` para sostener `Vec<Tab>` + mapa de panes, con un solo tab/pane al arrancar (debe verse y comportarse IDÉNTICO a hoy para el caso de 1 tab/1 pane — este task no cambia UX todavía, solo la estructura interna).
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+
+**Nota de secuencia:** foundational — todo lo demás de este plan depende de esto. Se despacha en worktree aislado EN PARALELO con Task 24 (preferencias, no toca paneles ni main.rs layout) — cero solapamiento de archivos entre ambas.
+
+---
+
+### Task 21: Renderer multi-pane + barra de tabs
+
+**Contexto:** `Renderer::render()` hoy asume una sola grilla ocupando toda la superficie. Con Task 20 hecho, necesita dibujar N grillas en N rects distintos (uno por hoja del árbol), una línea divisoria entre paneles adyacentes, y una barra de tabs arriba (nombre de cada tab, resaltado el activo, click-target por tab).
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs` (generalizar `render()`/`build_row` para aceptar una lista de `(PixelRect, &[Cell], cursor_pos)` en vez de una sola grilla; nueva función de dibujo de línea divisoria entre rects adyacentes — un quad delgado, mismo mecanismo que el subrayado; `TabBarView` análogo a `ContextMenuView` — lista de labels + rect de cada tab + cuál está activo)
+- Modify: `monkeycode/src/main.rs` (reservar la franja superior de la ventana para la barra de tabs al calcular el rect disponible para `compute_rects` de Task 20)
+
+**Steps:**
+- [ ] Step 1: generalizar la firma de render para N paneles — cada uno con su propio `cell_width`/`cell_height` derivados de su rect (el tamaño de fuente es el mismo en todos, pero filas/columnas por pane dependen de su rect — confirmar que esto no rompe el truco de NDC de M0 Task 12, que asumía una sola superficie completa).
+- [ ] Step 2: línea divisoria — quad de 1-2px entre dos rects adyacentes, color tomado de un nuevo campo de `Theme` (`divider_color` o similar, default gris sutil).
+- [ ] Step 3: `TabBarView` + su dibujo — franja superior, ancho de cada tab proporcional al label (reusar `glyph_id_for_char`/`CustomGlyph` ya existente), tab activo con fondo distinto.
+- [ ] Step 4: hit-testing de tab bar (dado un click en pixel (x,y), ¿qué tab index es? — análogo a `resolve_context_menu_action` de Task 18) y de qué pane cae bajo un punto dado (para rutear mouse al pane correcto) — funciones puras, testeables sin GPU.
+- [ ] Step 5: tests — N rects no solapados se dibujan cada uno con su propia grilla sin interferir (verificar vía los `QuadInstance`/glyphs emitidos, mismo patrón que los tests existentes de `build_row`/menú), hit-testing de tabs y de panes con casos borde (click en el borde exacto, click fuera de todo).
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+
+**Nota de secuencia:** depende de Task 20 (usa sus tipos de rect/árbol). Va sola, no paralela — es la única task de esta ronda que toca `monkeycode_renderer/src/lib.rs`.
+
+---
+
+### Task 22: Wiring de atajos, foco y event loop multi-pane
+
+**Contexto:** Con el árbol (Task 20) y el render (Task 21) listos, falta la parte de `main.rs` que realmente usa todo esto: atajos de teclado para split/cerrar/navegar/zoom/tab nueva, mouse ruteado al pane bajo el cursor, y el event loop leyendo de N Ptys sin bloquear.
+
+**Files:**
+- Modify: `monkeycode/src/main.rs` (handler de teclado: `Ctrl+Shift+E`/`Ctrl+Shift+O` split, `Ctrl+Shift+W` cerrar pane/tab, `Alt+flechas` navegar, `Ctrl+Shift+X` zoom, `Ctrl+Shift+T` tab nueva, `Ctrl+Shift+G` toggle broadcast; mouse: click/scroll/selección van al pane bajo el cursor, no al pane con foco de teclado si son distintos — igual que Terminator; lectura de Ptys: una forma de multiplexar N lectores sin un hilo por pane que crezca sin límite — evaluar `mio`/poll manual vs N hilos con un canal compartido, decidir con criterio y documentar la elección, no asumir la primera opción)
+- Modify: `monkeycode_pty/src/lib.rs` SOLO si hace falta exponer algo nuevo para multiplexar (ej. un fd pollable) — no se asume sin confirmar contra el código real de `Pty`.
+
+**Steps:**
+- [ ] Step 1: investigar contra el código real de `monkeycode_pty::Pty` cómo está armada la lectura hoy (hilo propio + canal, según el resumen de M0) y decidir cómo escala a N — confirmar antes de prometer, documentar la decisión igual que se hizo con el overlay de menú en M0 Task 18.
+- [ ] Step 2: atajos de split/cerrar/navegar/zoom/tab nueva cableados a las funciones puras de Task 20.
+- [ ] Step 3: routing de mouse (click/scroll/drag-selección) al pane bajo el cursor usando el hit-testing de Task 21.
+- [ ] Step 4: broadcast (`Ctrl+Shift+G`) — toggle que manda el mismo input de teclado a todos los panes del tab activo (o a un grupo seleccionado — v1 puede ser "todos los panes del tab activo", sin selección fina de grupo, documentar el recorte).
+- [ ] Step 5: tests donde sea posible sin ventana real (ej. qué pane recibe un evento de teclado dado el estado de foco) — lo que de verdad necesita GPU/ventana queda para verificación manual de Nestor.
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 7: verificación manual (Nestor, pendiente): split horizontal/vertical, cerrar un pane sin matar los demás, navegar con Alt+flechas, zoom, tab nueva, broadcast.
+
+**Nota de secuencia:** depende de Task 20 y Task 21, en ese orden. No paraleliza con nada más de esta ronda.
+
+---
+
+### Task 23: Menú contextual — agregar split/tabs/preferencias
+
+**Contexto:** El menú contextual de M0 Task 18 hoy solo tiene Copiar/Pegar/Seleccionar todo/Limpiar scrollback. Con Task 22 y Task 24 reales, se agregan los ítems que Nestor pidió explícitamente: Split Horizontal, Split Vertical, Cerrar Pane, Tab Nueva, Preferencias.
+
+**Files:**
+- Modify: `monkeycode/src/main.rs` (`MenuAction` enum + `context_menu_actions()` — agregar las variantes nuevas con separador visual antes del grupo de paneles, llamar a las funciones reales de Task 22/24, no simular nada)
+
+**Steps:**
+- [ ] Step 1: extender `MenuAction` y su resolución a acción real.
+- [ ] Step 2: separador visual en el renderer del menú entre el grupo de edición (copiar/pegar/etc.) y el grupo de paneles/preferencias (línea delgada, mismo mecanismo que el divisor de panes de Task 21 si aplica, o un quad simple).
+- [ ] Step 3: tests de la lista de acciones (qué ítems aparecen y en qué orden, con/sin selección activa — mismo patrón que los tests ya existentes de `context_menu_actions`).
+- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 5: verificación manual (Nestor, pendiente): cada ítem nuevo del menú hace lo que dice.
+
+**Nota de secuencia:** depende de Task 22 (acciones de pane) y Task 24 (acción de preferencias) — va al final.
+
+---
+
+### Task 24: Overlay de preferencias — colores, fuente, opacidad, editable en caliente
+
+**Contexto:** Pedido explícito de Nestor tras ver el azul feo del color de selección (ya arreglado a gris neutro como parche, commit `f16c25f`, pero sigue hardcodeado). Esta task da una forma real de cambiarlo sin recompilar: overlay liviano (mismo mecanismo de quads+texto que el menú contextual de Task 18) con una lista de propiedades editables.
+
+**Files:**
+- Modify: `monkeycode_config/src/lib.rs` (extender `Theme` con `selection_background: Rgb`, `cursor_color: Rgb` — hoy el cursor se pinta por swap de inverse, confirmar si necesita color propio o reusa fg/bg antes de prometerlo; agregar `Config::save(&self, path: &Path) -> io::Result<()>` con write-to-temp-then-rename, nunca overwrite directo del archivo real)
+- Create: `monkeycode_renderer/src/lib.rs` → `PreferencesView` + su dibujo (overlay centrado, lista de filas "propiedad: valor actual", fila resaltada bajo el cursor, +/- o ciclo de swatch por fila)
+- Modify: `monkeycode/src/main.rs` (estado `preferences_open: Option<PreferencesOverlay>`, atajo para abrir — vía el nuevo ítem del menú contextual de Task 23 y/o un atajo directo — aplicar cambios en vivo al `Config` en memoria de `App` + persistir a disco en cada cambio o al cerrar el overlay, decidir y documentar cuál)
+
+**Steps:**
+- [ ] Step 1: extender `Theme`/`RawTheme`/parseo TOML con los campos nuevos, defaults sensatos (selection = el gris ya elegido, cursor = el comportamiento actual si no necesita campo propio).
+- [ ] Step 2: `Config::save()` — serializar a TOML (usar el mismo crate `toml` ya en el workspace) y escribir con patrón seguro (archivo temporal + rename atómico) para no corromper el TOML si la app muere a mitad de escritura.
+- [ ] Step 3: `PreferencesView` — estructura pura (filas, cuál está resaltada, valor actual de cada una) + su dibujo reusando quads/texto existentes.
+- [ ] Step 4: navegación del overlay (flechas arriba/abajo entre filas, flechas izq/der o Enter para ciclar el valor de la fila resaltada, Escape para cerrar) — análogo al hit-testing ya hecho para el menú contextual.
+- [ ] Step 5: aplicar en vivo — cambiar un valor debe reflejarse en el frame siguiente sin reiniciar la app (mismo path de invalidación de `resize()`/`reconfigure()` si el cambio afecta layout, ej. tamaño de fuente).
+- [ ] Step 6: tests — ciclo de valores por fila, serialización/deserialización TOML redondo (save → load_or_default → mismos valores), `save()` no corrompe un archivo existente si se interrumpe a mitad (simular con un path no escribible, confirmar que no se pierde el archivo original).
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 8: verificación manual (Nestor, pendiente): abrir preferencias, cambiar color de selección y de fondo, confirmar que persiste al reiniciar la app.
+
+**Nota de secuencia:** independiente de Task 20 en los hechos (no toca paneles/splits ni el árbol de `main.rs` layout) — se despacha en worktree aislado EN PARALELO con Task 20.
+
+## Self-Review
+
+1. **Cobertura:** cubre los 4 pedidos explícitos de Nestor en el mensaje que abrió este plan (splits, tabs, menú contextual más completo, preferencias/colores) — el color de selección puntual ya se arregló aparte (commit `f16c25f`), este plan lo vuelve configurable de verdad.
+2. **Fuera de alcance a propósito:** quick-terminal + hotkey global (línea 72 del design doc) y la capa de integración con Claude (línea 71) — no pedidos ahora, quedan para un plan M2 si Nestor los pide.
+3. **Riesgo más alto:** Task 22 (multiplexar N Ptys en el event loop sin bloquear) — es el punto donde "funciona con 1 pane" y "funciona con N paneles reales" pueden divergir; por eso tiene su propio step de investigación antes de prometer diseño.
+4. **Proporción:** 5 tasks, cada una con límite de archivo claro; las únicas 2 verdaderamente paralelizables desde el día 1 son Task 20 y Task 24 (no comparten ni un archivo); el resto es cadena por dependencia real de tipos, no por archivo compartido.

@@ -98,14 +98,21 @@ fn selection_kind_for_click(click_count: u8, alt_held: bool) -> SelectionKind {
     }
 }
 
-fn copy_to_clipboard(text: &str) {
-    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-        let _ = clipboard.set_text(text.to_owned());
+fn clipboard_handle(clipboard: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
+    if clipboard.is_none() {
+        *clipboard = arboard::Clipboard::new().ok();
+    }
+    clipboard.as_mut()
+}
+
+fn copy_to_clipboard(clipboard: &mut Option<arboard::Clipboard>, text: &str) {
+    if let Some(cb) = clipboard_handle(clipboard) {
+        let _ = cb.set_text(text.to_owned());
     }
 }
 
-fn read_clipboard() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get_text().ok()
+fn read_clipboard(clipboard: &mut Option<arboard::Clipboard>) -> Option<String> {
+    clipboard_handle(clipboard)?.get_text().ok()
 }
 
 const MENU_ITEM_HEIGHT_SCALE: f32 = 1.6;
@@ -285,6 +292,7 @@ struct App {
     last_click: Option<(Instant, f64, f64, u8)>,
     context_menu: Option<ContextMenu>,
     context_menu_dirty: bool,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 impl App {
@@ -322,6 +330,7 @@ impl App {
             last_click: None,
             context_menu: None,
             context_menu_dirty: false,
+            clipboard: None,
         }
     }
 
@@ -336,11 +345,11 @@ impl App {
         match action {
             MenuAction::Copy => {
                 if let Some(text) = self.vt.selected_text().filter(|t| !t.is_empty()) {
-                    copy_to_clipboard(&text);
+                    copy_to_clipboard(&mut self.clipboard, &text);
                 }
             }
             MenuAction::Paste => {
-                if let Some(text) = read_clipboard() {
+                if let Some(text) = read_clipboard(&mut self.clipboard) {
                     if self.vt.has_selection() {
                         self.vt.clear_selection();
                         self.selection_dirty = true;
@@ -583,7 +592,9 @@ impl ApplicationHandler for App {
                             }
                             self.mouse_button_down = false;
                             match self.vt.selected_text() {
-                                Some(text) if !text.is_empty() => copy_to_clipboard(&text),
+                                Some(text) if !text.is_empty() => {
+                                    copy_to_clipboard(&mut self.clipboard, &text)
+                                }
                                 _ => self.vt.clear_selection(),
                             }
                             self.selection_dirty = true;
@@ -627,12 +638,12 @@ impl ApplicationHandler for App {
                 {
                     if s.eq_ignore_ascii_case("c") {
                         if let Some(text) = self.vt.selected_text().filter(|t| !t.is_empty()) {
-                            copy_to_clipboard(&text);
+                            copy_to_clipboard(&mut self.clipboard, &text);
                         }
                         return;
                     }
                     if s.eq_ignore_ascii_case("v") {
-                        if let Some(text) = read_clipboard() {
+                        if let Some(text) = read_clipboard(&mut self.clipboard) {
                             if self.vt.has_selection() {
                                 self.vt.clear_selection();
                                 self.selection_dirty = true;
