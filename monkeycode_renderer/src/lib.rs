@@ -1521,6 +1521,10 @@ mod tests {
             metrics,
             &attrs,
         );
+        assert!(first.is_some());
+        let families_after_first_lookup = glyph_cache.nerd_font_families.clone();
+        assert!(families_after_first_lookup.is_some());
+
         let second = Renderer::glyph_id_for_char(
             &mut glyph_cache,
             NERD_FONT_GEAR_ICON,
@@ -1530,9 +1534,9 @@ mod tests {
             &attrs,
         );
 
-        assert!(first.is_some());
         assert_eq!(first, second);
         assert_eq!(glyph_cache.entries.len(), 1);
+        assert_eq!(glyph_cache.nerd_font_families, families_after_first_lookup);
     }
 
     #[test]
