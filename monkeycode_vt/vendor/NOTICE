@@ -1,0 +1,5 @@
+Upstream (alacritty_terminal 0.25.1, https://github.com/alacritty/alacritty,
+tag alacritty_terminal_v0.25.1) does not publish a NOTICE file. Verified
+2026-11-20 against the project's repository; no NOTICE file exists at that
+tag. This file is included to document that fact and satisfy Apache-2.0
+compliance record-keeping for this vendored dependency.

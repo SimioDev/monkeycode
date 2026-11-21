@@ -1,14 +1,201 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Minimal public API around a vendored copy of `alacritty_terminal` 0.25.1's
+//! VT100/xterm parsing engine (grid, cell model, ANSI state machine).
+//!
+//! The vendored sources live under `src/vendored/` (see `vendor/LICENSE` and
+//! `vendor/NOTICE` for the upstream Apache-2.0 attribution required for that
+//! vendoring). Everything in `vendored` is a private implementation detail;
+//! this file is the only public surface callers should depend on.
+
+// The vendored sources address the `vte` crate as `crate::vte` (matching
+// upstream alacritty_terminal's own `pub use vte;` at its crate root), so it
+// must be reachable under that path here too.
+#[allow(clippy::single_component_path_imports)]
+use vte;
+
+// The vendored engine carries more surface (selection, vi-mode cursor
+// motion, regex search) than this crate's minimal Vt/Cell/Rgb API exposes
+// today — it's kept rather than trimmed, matching the vendoring goal of
+// being able to grow into it later without re-fetching upstream. `dead_code`
+// is expected and allowed here rather than upstream code being pruned.
+#[allow(dead_code)]
+#[path = "vendored/event.rs"]
+mod event;
+#[allow(dead_code)]
+#[path = "vendored/grid/mod.rs"]
+mod grid;
+#[allow(dead_code)]
+#[path = "vendored/index.rs"]
+mod index;
+#[allow(dead_code)]
+#[path = "vendored/selection.rs"]
+mod selection;
+#[allow(dead_code)]
+#[path = "vendored/term/mod.rs"]
+mod term;
+#[allow(dead_code)]
+#[path = "vendored/vi_mode.rs"]
+mod vi_mode;
+
+use event::VoidListener;
+use grid::Dimensions;
+use index::{Column, Line, Point};
+use term::test::TermSize;
+use term::{Config, Term};
+use vte::ansi::{Color, NamedColor};
+
+/// Plain RGB color: publicly constructible, no alacritty-internal context
+/// needed to build one. Re-exported from the vendored engine's own `vte`
+/// dependency rather than redefined, so a later `Theme` type can reuse it
+/// directly without a conversion layer.
+pub use vte::ansi::Rgb;
+
+/// A single resolved terminal grid cell: character plus concrete colors.
+///
+/// Colors are always resolved to a concrete `Rgb` here (never left as a
+/// palette index or named color) so callers never need engine-internal
+/// context to render a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cell {
+    pub c: char,
+    pub fg: Rgb,
+    pub bg: Rgb,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Default for Cell {
+    fn default() -> Self {
+        Cell { c: ' ', fg: resolve_color(Color::Named(NamedColor::Foreground)), bg: resolve_color(Color::Named(NamedColor::Background)) }
+    }
+}
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+/// VT100/xterm engine instance: a grid of cells driven by an ANSI parser.
+pub struct Vt {
+    term: Term<VoidListener>,
+    parser: vte::ansi::Processor,
+}
+
+impl Vt {
+    /// Create a new terminal of the given size, blank and in default state.
+    pub fn new(rows: u16, cols: u16) -> Vt {
+        let size = TermSize::new(cols as usize, rows as usize);
+        let term = Term::new(Config::default(), &size, VoidListener);
+        Vt { term, parser: vte::ansi::Processor::new() }
+    }
+
+    /// Feed raw bytes from the PTY into the parser. Accepts partial UTF-8
+    /// sequences split across calls; the underlying parser carries decoder
+    /// state between calls.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut self.term, bytes);
+    }
+
+    /// Read the resolved cell at `(row, col)`. Out-of-range coordinates
+    /// never panic: they return a default blank cell with theme-neutral
+    /// colors instead.
+    pub fn cell(&self, row: u16, col: u16) -> Cell {
+        let grid = self.term.grid();
+        let (row, col) = (row as usize, col as usize);
+        if row >= grid.screen_lines() || col >= grid.columns() {
+            return Cell::default();
+        }
+
+        let point = Point::new(Line(row as i32), Column(col));
+        let cell = &grid[point];
+        Cell { c: cell.c, fg: resolve_color(cell.fg), bg: resolve_color(cell.bg) }
+    }
+
+    /// Resize the terminal grid in place.
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        let size = TermSize::new(cols as usize, rows as usize);
+        self.term.resize(size);
+    }
+}
+
+/// Resolve any `vte::ansi::Color` (named, indexed or true-color) to a
+/// concrete `Rgb`, using a fixed default palette.
+///
+/// This engine has no theme system yet (that lands with `monkeycode_config`'s
+/// `Theme`, which reuses this same `Rgb` type) so these defaults are a
+/// placeholder: plain, saturated ANSI colors, not tied to any real terminal
+/// theme.
+fn resolve_color(color: Color) -> Rgb {
+    match color {
+        Color::Spec(rgb) => rgb,
+        Color::Named(named) => named_color(named),
+        Color::Indexed(index) => indexed_color(index),
+    }
+}
+
+fn named_color(named: NamedColor) -> Rgb {
+    let rgb = |r: u8, g: u8, b: u8| Rgb { r, g, b };
+    match named {
+        NamedColor::Black => rgb(0, 0, 0),
+        NamedColor::Red => rgb(255, 0, 0),
+        NamedColor::Green => rgb(0, 255, 0),
+        NamedColor::Yellow => rgb(255, 255, 0),
+        NamedColor::Blue => rgb(0, 0, 255),
+        NamedColor::Magenta => rgb(255, 0, 255),
+        NamedColor::Cyan => rgb(0, 255, 255),
+        NamedColor::White => rgb(255, 255, 255),
+        NamedColor::BrightBlack => rgb(128, 128, 128),
+        NamedColor::BrightRed => rgb(255, 85, 85),
+        NamedColor::BrightGreen => rgb(85, 255, 85),
+        NamedColor::BrightYellow => rgb(255, 255, 85),
+        NamedColor::BrightBlue => rgb(85, 85, 255),
+        NamedColor::BrightMagenta => rgb(255, 85, 255),
+        NamedColor::BrightCyan => rgb(85, 255, 255),
+        NamedColor::BrightWhite => rgb(255, 255, 255),
+        NamedColor::Foreground | NamedColor::BrightForeground => rgb(255, 255, 255),
+        NamedColor::Background => rgb(0, 0, 0),
+        NamedColor::Cursor => rgb(255, 255, 255),
+        NamedColor::DimBlack => rgb(0, 0, 0),
+        NamedColor::DimRed => rgb(128, 0, 0),
+        NamedColor::DimGreen => rgb(0, 128, 0),
+        NamedColor::DimYellow => rgb(128, 128, 0),
+        NamedColor::DimBlue => rgb(0, 0, 128),
+        NamedColor::DimMagenta => rgb(128, 0, 128),
+        NamedColor::DimCyan => rgb(0, 128, 128),
+        NamedColor::DimWhite => rgb(128, 128, 128),
+        NamedColor::DimForeground => rgb(128, 128, 128),
+    }
+}
+
+/// Standard xterm 256-color cube/grayscale resolution for indices 16..=255;
+/// indices 0..16 fall back to the same table as the named ANSI colors.
+fn indexed_color(index: u8) -> Rgb {
+    match index {
+        0..=15 => named_color(named_color_for_index(index)),
+        16..=231 => {
+            let i = index - 16;
+            let r = i / 36;
+            let g = (i / 6) % 6;
+            let b = i % 6;
+            let level = |c: u8| if c == 0 { 0 } else { c * 40 + 55 };
+            Rgb { r: level(r), g: level(g), b: level(b) }
+        },
+        232..=255 => {
+            let level = (index - 232) * 10 + 8;
+            Rgb { r: level, g: level, b: level }
+        },
+    }
+}
+
+fn named_color_for_index(index: u8) -> NamedColor {
+    match index {
+        0 => NamedColor::Black,
+        1 => NamedColor::Red,
+        2 => NamedColor::Green,
+        3 => NamedColor::Yellow,
+        4 => NamedColor::Blue,
+        5 => NamedColor::Magenta,
+        6 => NamedColor::Cyan,
+        7 => NamedColor::White,
+        8 => NamedColor::BrightBlack,
+        9 => NamedColor::BrightRed,
+        10 => NamedColor::BrightGreen,
+        11 => NamedColor::BrightYellow,
+        12 => NamedColor::BrightBlue,
+        13 => NamedColor::BrightMagenta,
+        14 => NamedColor::BrightCyan,
+        _ => NamedColor::BrightWhite,
     }
 }
