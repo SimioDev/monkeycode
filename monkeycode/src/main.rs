@@ -368,15 +368,14 @@ impl ApplicationHandler for App {
                 let (x, y) = self.mouse_pos;
                 match state {
                     ElementState::Pressed => {
-                        let now = Instant::now();
-                        let count = next_click_count(self.last_click, now, x, y);
-                        self.last_click = Some((now, x, y, count));
-
                         let (row, col, edge) =
                             pixel_to_cell(x, y, self.cell_size, self.rows, self.cols);
                         if self.modifiers.shift_key() && self.vt.has_selection() {
                             self.vt.update_selection(row, col, edge);
                         } else {
+                            let now = Instant::now();
+                            let count = next_click_count(self.last_click, now, x, y);
+                            self.last_click = Some((now, x, y, count));
                             let kind = selection_kind_for_click(count, self.modifiers.alt_key());
                             self.vt.start_selection(kind, row, col, edge);
                         }
