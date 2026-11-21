@@ -41,7 +41,7 @@ use grid::Dimensions;
 use grid::Scroll as VendoredScroll;
 use index::{Column, Line, Point};
 use term::test::TermSize;
-use term::{Config, Term, TermDamage};
+use term::{Config, Term, TermDamage, TermMode};
 use vte::ansi::{Color, NamedColor};
 
 /// Plain RGB color: publicly constructible, no alacritty-internal context
@@ -167,9 +167,21 @@ impl Vt {
         self.term.resize(size);
     }
 
-    pub fn cursor_position(&self) -> (u16, u16) {
-        let point = self.term.grid().cursor.point;
-        (point.line.0.max(0) as u16, point.column.0 as u16)
+    pub fn cursor_position(&self) -> Option<(u16, u16)> {
+        let grid = self.term.grid();
+        let viewport_point = term::point_to_viewport(grid.display_offset(), grid.cursor.point)?;
+        if viewport_point.line >= grid.screen_lines() {
+            return None;
+        }
+        Some((viewport_point.line as u16, viewport_point.column.0 as u16))
+    }
+
+    pub fn cursor_visible(&self) -> bool {
+        self.term.mode().contains(TermMode::SHOW_CURSOR)
+    }
+
+    pub fn alt_screen_active(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
     pub fn damaged_lines(&mut self) -> Damage {

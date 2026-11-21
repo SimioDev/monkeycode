@@ -136,6 +136,22 @@ fn scrolled_back_state_survives_feed_until_reset() {
 }
 
 #[test]
+fn cursor_scrolls_off_screen_into_history_and_back() {
+    let mut vt = monkeycode_vt::Vt::new(2, 20, tango_default_fg(), tango_default_bg());
+    feed_numbered_lines(&mut vt, 0..8);
+    let bottom_position = vt.cursor_position();
+    assert!(bottom_position.is_some());
+
+    vt.scroll(monkeycode_vt::Scroll::Top);
+    assert!(vt.is_scrolled_back());
+    assert_eq!(vt.cursor_position(), None);
+
+    vt.scroll(monkeycode_vt::Scroll::Bottom);
+    assert!(!vt.is_scrolled_back());
+    assert_eq!(vt.cursor_position(), bottom_position);
+}
+
+#[test]
 fn cell_out_of_range_still_returns_default_while_scrolled_back() {
     let mut vt = monkeycode_vt::Vt::new(2, 2, tango_default_fg(), tango_default_bg());
     feed_numbered_lines(&mut vt, 0..8);

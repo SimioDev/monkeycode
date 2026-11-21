@@ -84,11 +84,11 @@ fn wide_char_marks_the_following_cell_as_a_spacer() {
 #[test]
 fn cursor_position_tracks_feed_and_newlines() {
     let mut vt = monkeycode_vt::Vt::new(3, 10, tango_default_fg(), tango_default_bg());
-    assert_eq!(vt.cursor_position(), (0, 0));
+    assert_eq!(vt.cursor_position(), Some((0, 0)));
     vt.feed(b"hi");
-    assert_eq!(vt.cursor_position(), (0, 2));
+    assert_eq!(vt.cursor_position(), Some((0, 2)));
     vt.feed(b"\r\nrow1");
-    assert_eq!(vt.cursor_position(), (1, 4));
+    assert_eq!(vt.cursor_position(), Some((1, 4)));
 }
 
 #[test]
