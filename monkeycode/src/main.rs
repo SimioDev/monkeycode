@@ -656,6 +656,10 @@ impl ApplicationHandler for App {
                         }
                         return;
                     }
+                    if s.eq_ignore_ascii_case("w") {
+                        event_loop.exit();
+                        return;
+                    }
                 }
                 if self.modifiers.shift_key()
                     && let Key::Named(named) = &event.logical_key

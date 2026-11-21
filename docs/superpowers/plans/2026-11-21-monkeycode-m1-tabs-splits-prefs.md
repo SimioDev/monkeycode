@@ -2,7 +2,17 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Nestor probó M0+Tasks16-19 en vivo (iconos ok, selección ok, menú contextual ok, bold/underline/dim ok) y pidió explícito lo que falta para reemplazar Terminator de verdad: splits horizontal/vertical, tabs, un menú contextual que ofrezca esas acciones (no solo copiar/pegar), y un panel de preferencias para personalizar colores (el color de selección salió feo — ya arreglado directo, commit `f16c25f` — pero no hay forma de cambiarlo sin recompilar).
+**Goal:** Nestor probó M0+Tasks16-19 en vivo (iconos ok, selección ok, menú contextual ok, bold/underline/dim ok) y pidió explícito lo que falta para reemplazar Terminator de verdad: splits horizontal/vertical, tabs (con botón "+" visible arriba a la izquierda, no solo atajo de teclado), un menú contextual que ofrezca esas acciones (no solo copiar/pegar), y un panel de preferencias para personalizar colores. Además pidió que el diseño/paleta de arranque se parezca al de Ghostty (dice que "se ve bastante bonito").
+
+**Hecho ya, fuera de este plan (parches directos, commits previos):**
+- Color de selección feo (azul `#3a5fcd`) → ahora inversión real de fg/bg por celda (commit `db8843d`), coincide con el comportamiento documentado de Ghostty ("selection color is just the inverted window background and foreground" — fuente: `src/config/Config.zig`, doc comment de `selection-background`/`selection-foreground`, leído del source real en GitHub).
+- Warning de arboard "Clipboard was dropped very quickly after writing" → el `Clipboard` ahora vive en `App` en vez de crearse y dropearse por cada copy/paste (commit `3b5a35b`).
+
+**Paleta/fuente de arranque tipo Ghostty (va en Task 24, no son valores inventados):** leídos del source real de Ghostty (`raw.githubusercontent.com/ghostty-org/ghostty/main/src/config/Config.zig` y `src/terminal/color.zig`, rama `main`, confirmado hoy 2026-11-21 — puede diferir de un release tag):
+- Background `#282C34`, foreground `#FFFFFF` (campos `background`/`foreground` de `Config.zig`).
+- Cursor y selección: Ghostty NO tiene un hex fijo para esto — su propio doc comment dice "a default will be chosen" (cursor) y que la selección es la inversión de fg/bg (ya adoptado arriba). No hay valor que copiar ahí más allá del algoritmo.
+- Paleta ANSI 0-15 (función `Name.default` en `color.zig`): negro `#1D1F21`, rojo `#CC6666`, verde `#B5BD68`, amarillo `#F0C674`, azul `#81A2BE`, magenta `#B294BB`, cian `#8ABEB7`, blanco `#C5C8C6`, y las 8 variantes "bright" (negro `#666666`, rojo `#D54E53`, verde `#B9CA4A`, amarillo `#E7C547`, azul `#7AA6DA`, magenta `#C397D8`, cian `#70C0B1`, blanco `#EAEAEA`).
+- Fuente: Ghostty embebe JetBrains Mono como default. Confirmado instalado en esta máquina como Nerd Font ya patcheado (`fc-list`: familia real `"JetBrainsMono Nerd Font Mono"`) — usar ESE nombre exacto de familia como default de `font_family` (no el genérico `"monospace"`), así los íconos de Task 16 resuelven directo sin pasar por el fallback de búsqueda.
 
 **Architecture:** Esto NO es una feature de un archivo — es el cambio arquitectónico más grande del proyecto hasta ahora: pasar de "1 Pty + 1 Vt" a un árbol de splits anidado por tab, cada hoja con su propio Pty+Vt independiente, más un overlay de preferencias que edita `monkeycode_config::Config` en caliente. El spec (`docs/2026-11-20-monkeycode-design.md` líneas 68-89) ya fija los atajos exactos calcados de los defaults reales de Terminator de Nestor (confirmado: su `~/.config/terminator/config` no tiene keybindings custom) — no se inventan atajos nuevos.
 
@@ -55,14 +65,14 @@
 **Contexto:** `Renderer::render()` hoy asume una sola grilla ocupando toda la superficie. Con Task 20 hecho, necesita dibujar N grillas en N rects distintos (uno por hoja del árbol), una línea divisoria entre paneles adyacentes, y una barra de tabs arriba (nombre de cada tab, resaltado el activo, click-target por tab).
 
 **Files:**
-- Modify: `monkeycode_renderer/src/lib.rs` (generalizar `render()`/`build_row` para aceptar una lista de `(PixelRect, &[Cell], cursor_pos)` en vez de una sola grilla; nueva función de dibujo de línea divisoria entre rects adyacentes — un quad delgado, mismo mecanismo que el subrayado; `TabBarView` análogo a `ContextMenuView` — lista de labels + rect de cada tab + cuál está activo)
+- Modify: `monkeycode_renderer/src/lib.rs` (generalizar `render()`/`build_row` para aceptar una lista de `(PixelRect, &[Cell], cursor_pos)` en vez de una sola grilla; nueva función de dibujo de línea divisoria entre rects adyacentes — un quad delgado, mismo mecanismo que el subrayado; `TabBarView` análogo a `ContextMenuView` — lista de labels + rect de cada tab + cuál está activo + un rect fijo de botón "+" al extremo izquierdo de la barra, pedido explícito de Nestor — mismo look que el resto de la barra, icono `+` simple vía `CustomGlyph` o un quad en forma de cruz si no hay glifo confiable)
 - Modify: `monkeycode/src/main.rs` (reservar la franja superior de la ventana para la barra de tabs al calcular el rect disponible para `compute_rects` de Task 20)
 
 **Steps:**
 - [ ] Step 1: generalizar la firma de render para N paneles — cada uno con su propio `cell_width`/`cell_height` derivados de su rect (el tamaño de fuente es el mismo en todos, pero filas/columnas por pane dependen de su rect — confirmar que esto no rompe el truco de NDC de M0 Task 12, que asumía una sola superficie completa).
 - [ ] Step 2: línea divisoria — quad de 1-2px entre dos rects adyacentes, color tomado de un nuevo campo de `Theme` (`divider_color` o similar, default gris sutil).
 - [ ] Step 3: `TabBarView` + su dibujo — franja superior, ancho de cada tab proporcional al label (reusar `glyph_id_for_char`/`CustomGlyph` ya existente), tab activo con fondo distinto.
-- [ ] Step 4: hit-testing de tab bar (dado un click en pixel (x,y), ¿qué tab index es? — análogo a `resolve_context_menu_action` de Task 18) y de qué pane cae bajo un punto dado (para rutear mouse al pane correcto) — funciones puras, testeables sin GPU.
+- [ ] Step 4: hit-testing de tab bar (dado un click en pixel (x,y), ¿qué tab index es, o es el botón "+" de la izquierda? — análogo a `resolve_context_menu_action` de Task 18) y de qué pane cae bajo un punto dado (para rutear mouse al pane correcto) — funciones puras, testeables sin GPU.
 - [ ] Step 5: tests — N rects no solapados se dibujan cada uno con su propia grilla sin interferir (verificar vía los `QuadInstance`/glyphs emitidos, mismo patrón que los tests existentes de `build_row`/menú), hit-testing de tabs y de panes con casos borde (click en el borde exacto, click fuera de todo).
 - [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
 
@@ -81,7 +91,7 @@
 **Steps:**
 - [ ] Step 1: investigar contra el código real de `monkeycode_pty::Pty` cómo está armada la lectura hoy (hilo propio + canal, según el resumen de M0) y decidir cómo escala a N — confirmar antes de prometer, documentar la decisión igual que se hizo con el overlay de menú en M0 Task 18.
 - [ ] Step 2: atajos de split/cerrar/navegar/zoom/tab nueva cableados a las funciones puras de Task 20.
-- [ ] Step 3: routing de mouse (click/scroll/drag-selección) al pane bajo el cursor usando el hit-testing de Task 21.
+- [ ] Step 3: routing de mouse (click/scroll/drag-selección) al pane bajo el cursor usando el hit-testing de Task 21; click en el botón "+" de la tab bar hace lo mismo que `Ctrl+Shift+T`; click en una tab existente la activa.
 - [ ] Step 4: broadcast (`Ctrl+Shift+G`) — toggle que manda el mismo input de teclado a todos los panes del tab activo (o a un grupo seleccionado — v1 puede ser "todos los panes del tab activo", sin selección fina de grupo, documentar el recorte).
 - [ ] Step 5: tests donde sea posible sin ventana real (ej. qué pane recibe un evento de teclado dado el estado de foco) — lo que de verdad necesita GPU/ventana queda para verificación manual de Nestor.
 - [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
@@ -116,6 +126,8 @@
 **Files:**
 - Modify: `monkeycode_config/src/lib.rs` (extender `Theme` con `selection_background: Rgb`, `cursor_color: Rgb` — hoy el cursor se pinta por swap de inverse, confirmar si necesita color propio o reusa fg/bg antes de prometerlo; agregar `Config::save(&self, path: &Path) -> io::Result<()>` con write-to-temp-then-rename, nunca overwrite directo del archivo real)
 - Create: `monkeycode_renderer/src/lib.rs` → `PreferencesView` + su dibujo (overlay centrado, lista de filas "propiedad: valor actual", fila resaltada bajo el cursor, +/- o ciclo de swatch por fila)
+- Modify: `monkeycode_vt/src/lib.rs` (reemplazar la paleta Tango hardcodeada de `named_color()` por la paleta real de Ghostty citada arriba — mismo mecanismo, solo cambian los 16 valores hex)
+- Modify: `monkeycode_config/src/lib.rs` (defaults de `Theme`/`RawTheme`: background `#282C34`, foreground `#FFFFFF`, `font_family` default `"JetBrainsMono Nerd Font Mono"` en vez de `"monospace"` — confirmar contra `resolve_family` en el renderer que si esa familia exacta no está instalada en otra máquina, sigue cayendo al fallback genérico ya existente, sin romper nada ahí)
 - Modify: `monkeycode/src/main.rs` (estado `preferences_open: Option<PreferencesOverlay>`, atajo para abrir — vía el nuevo ítem del menú contextual de Task 23 y/o un atajo directo — aplicar cambios en vivo al `Config` en memoria de `App` + persistir a disco en cada cambio o al cerrar el overlay, decidir y documentar cuál)
 
 **Steps:**
