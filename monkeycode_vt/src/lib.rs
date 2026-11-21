@@ -39,7 +39,8 @@ mod vi_mode;
 use event::VoidListener;
 use grid::Dimensions;
 use grid::Scroll as VendoredScroll;
-use index::{Column, Line, Point};
+use index::{Column, Line, Point, Side};
+use selection::{Selection as VendoredSelection, SelectionType as VendoredSelectionType};
 use term::test::TermSize;
 use term::{Config, Term, TermDamage, TermMode};
 use vte::ansi::{Color, NamedColor};
@@ -62,6 +63,7 @@ pub struct Cell {
     pub bg: Rgb,
     pub inverse: bool,
     pub wide_spacer: bool,
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +108,38 @@ impl Default for Cell {
             ),
             inverse: false,
             wide_spacer: false,
+            selected: false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionKind {
+    Simple,
+    Block,
+    Semantic,
+    Lines,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellEdge {
+    Left,
+    Right,
+}
+
+fn to_vendored_selection_type(kind: SelectionKind) -> VendoredSelectionType {
+    match kind {
+        SelectionKind::Simple => VendoredSelectionType::Simple,
+        SelectionKind::Block => VendoredSelectionType::Block,
+        SelectionKind::Semantic => VendoredSelectionType::Semantic,
+        SelectionKind::Lines => VendoredSelectionType::Lines,
+    }
+}
+
+fn to_vendored_side(edge: CellEdge) -> Side {
+    match edge {
+        CellEdge::Left => Side::Left,
+        CellEdge::Right => Side::Right,
     }
 }
 
@@ -116,6 +149,7 @@ pub struct Vt {
     parser: vte::ansi::Processor,
     default_fg: Rgb,
     default_bg: Rgb,
+    selection_damaged: bool,
 }
 
 impl Vt {
@@ -128,6 +162,7 @@ impl Vt {
             parser: vte::ansi::Processor::new(),
             default_fg,
             default_bg,
+            selection_damaged: false,
         }
     }
 
@@ -158,6 +193,7 @@ impl Vt {
             bg: resolve_color(cell.bg, self.default_fg, self.default_bg),
             inverse: cell.flags.contains(term::cell::Flags::INVERSE),
             wide_spacer: cell.flags.contains(term::cell::Flags::WIDE_CHAR_SPACER),
+            selected: self.point_selected(point),
         }
     }
 
@@ -165,6 +201,7 @@ impl Vt {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let size = TermSize::new(cols as usize, rows as usize);
         self.term.resize(size);
+        self.selection_damaged = true;
     }
 
     pub fn cursor_position(&self) -> Option<(u16, u16)> {
@@ -185,18 +222,24 @@ impl Vt {
     }
 
     pub fn damaged_lines(&mut self) -> Damage {
-        match self.term.damage() {
+        let damage = match self.term.damage() {
             TermDamage::Full => Damage::Full,
             TermDamage::Partial(lines) => Damage::Partial(
                 lines
                     .map(|bounds| (bounds.line as u16, bounds.left as u16, bounds.right as u16))
                     .collect(),
             ),
+        };
+        if self.selection_damaged {
+            Damage::Full
+        } else {
+            damage
         }
     }
 
     pub fn reset_damage(&mut self) {
         self.term.reset_damage();
+        self.selection_damaged = false;
     }
 
     pub fn scroll(&mut self, scroll: Scroll) {
@@ -217,6 +260,68 @@ impl Vt {
 
     pub fn is_scrolled_back(&self) -> bool {
         self.term.grid().display_offset() > 0
+    }
+
+    fn screen_point(&self, row: u16, col: u16) -> Option<Point> {
+        let grid = self.term.grid();
+        if grid.columns() == 0 || grid.screen_lines() == 0 {
+            return None;
+        }
+        let col = (col as usize).min(grid.columns() - 1);
+        let line = (row as i32 - grid.display_offset() as i32)
+            .clamp(grid.topmost_line().0, grid.bottommost_line().0);
+        Some(Point::new(Line(line), Column(col)))
+    }
+
+    fn point_selected(&self, point: Point) -> bool {
+        self.term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&self.term))
+            .is_some_and(|range| range.contains(point))
+    }
+
+    pub fn start_selection(&mut self, kind: SelectionKind, row: u16, col: u16, edge: CellEdge) {
+        let Some(point) = self.screen_point(row, col) else {
+            return;
+        };
+        self.term.selection = Some(VendoredSelection::new(
+            to_vendored_selection_type(kind),
+            point,
+            to_vendored_side(edge),
+        ));
+        self.selection_damaged = true;
+    }
+
+    pub fn update_selection(&mut self, row: u16, col: u16, edge: CellEdge) {
+        let Some(point) = self.screen_point(row, col) else {
+            return;
+        };
+        if let Some(selection) = self.term.selection.as_mut() {
+            selection.update(point, to_vendored_side(edge));
+            self.selection_damaged = true;
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        if self.term.selection.take().is_some() {
+            self.selection_damaged = true;
+        }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.term.selection.is_some()
+    }
+
+    pub fn is_cell_selected(&self, row: u16, col: u16) -> bool {
+        match self.screen_point(row, col) {
+            Some(point) => self.point_selected(point),
+            None => false,
+        }
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.selection_to_string()
     }
 }
 

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -11,7 +11,7 @@ use winit::window::{Window, WindowId};
 use monkeycode_config::Config;
 use monkeycode_pty::Pty;
 use monkeycode_renderer::Renderer;
-use monkeycode_vt::{Cell, Scroll, Vt};
+use monkeycode_vt::{Cell, CellEdge, Scroll, SelectionKind, Vt};
 
 /// Caps how many PTY read chunks we drain per frame tick. `Pty::read` is
 /// non-blocking, so without a cap a command that floods output (`yes`,
@@ -44,6 +44,68 @@ fn accumulate_scroll_lines(accumulator: &mut f64, delta: MouseScrollDelta, cell_
     let whole_lines = accumulator.trunc();
     *accumulator -= whole_lines;
     whole_lines as i32
+}
+
+const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(500);
+const MULTI_CLICK_DISTANCE_PX: f64 = 4.0;
+
+fn pixel_to_cell(x: f64, y: f64, cell_size: (f32, f32), rows: u16, cols: u16) -> (u16, u16, CellEdge) {
+    let (cell_w, cell_h) = cell_size;
+    let col_f = if cell_w > 0.0 {
+        (x / cell_w as f64).max(0.0)
+    } else {
+        0.0
+    };
+    let row_f = if cell_h > 0.0 {
+        (y / cell_h as f64).max(0.0)
+    } else {
+        0.0
+    };
+    let col_floor = col_f.floor();
+    let row = (row_f.floor() as u16).min(rows.saturating_sub(1));
+    let col = (col_floor as u16).min(cols.saturating_sub(1));
+    let edge = if col_f - col_floor >= 0.5 {
+        CellEdge::Right
+    } else {
+        CellEdge::Left
+    };
+    (row, col, edge)
+}
+
+fn next_click_count(previous: Option<(Instant, f64, f64, u8)>, now: Instant, x: f64, y: f64) -> u8 {
+    match previous {
+        Some((previous_time, previous_x, previous_y, previous_count)) => {
+            let within_time = now.saturating_duration_since(previous_time) <= MULTI_CLICK_WINDOW;
+            let distance = ((x - previous_x).powi(2) + (y - previous_y).powi(2)).sqrt();
+            if within_time && distance <= MULTI_CLICK_DISTANCE_PX {
+                if previous_count >= 3 { 1 } else { previous_count + 1 }
+            } else {
+                1
+            }
+        }
+        None => 1,
+    }
+}
+
+fn selection_kind_for_click(click_count: u8, alt_held: bool) -> SelectionKind {
+    if alt_held {
+        return SelectionKind::Block;
+    }
+    match click_count {
+        1 => SelectionKind::Simple,
+        2 => SelectionKind::Semantic,
+        _ => SelectionKind::Lines,
+    }
+}
+
+fn copy_to_clipboard(text: &str) {
+    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+        let _ = clipboard.set_text(text.to_owned());
+    }
+}
+
+fn read_clipboard() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
 fn shift_scroll_shortcut(named: &NamedKey) -> Option<Scroll> {
@@ -96,9 +158,13 @@ struct App {
     cell_size: (f32, f32),
     resize_dirty: bool,
     scroll_dirty: bool,
+    selection_dirty: bool,
     modifiers: ModifiersState,
     scroll_accumulator: f64,
     scale_factor: f64,
+    mouse_pos: (f64, f64),
+    mouse_button_down: bool,
+    last_click: Option<(Instant, f64, f64, u8)>,
 }
 
 impl App {
@@ -127,9 +193,13 @@ impl App {
             cell_size,
             resize_dirty: false,
             scroll_dirty: false,
+            selection_dirty: false,
             modifiers: ModifiersState::empty(),
             scroll_accumulator: 0.0,
             scale_factor: 1.0,
+            mouse_pos: (0.0, 0.0),
+            mouse_button_down: false,
+            last_click: None,
         }
     }
 
@@ -282,9 +352,78 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse_pos = (position.x, position.y);
+                if self.mouse_button_down {
+                    let (row, col, edge) =
+                        pixel_to_cell(position.x, position.y, self.cell_size, self.rows, self.cols);
+                    self.vt.update_selection(row, col, edge);
+                    self.selection_dirty = true;
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if button != MouseButton::Left {
+                    return;
+                }
+                let (x, y) = self.mouse_pos;
+                match state {
+                    ElementState::Pressed => {
+                        let now = Instant::now();
+                        let count = next_click_count(self.last_click, now, x, y);
+                        self.last_click = Some((now, x, y, count));
+
+                        let (row, col, edge) =
+                            pixel_to_cell(x, y, self.cell_size, self.rows, self.cols);
+                        if self.modifiers.shift_key() && self.vt.has_selection() {
+                            self.vt.update_selection(row, col, edge);
+                        } else {
+                            let kind = selection_kind_for_click(count, self.modifiers.alt_key());
+                            self.vt.start_selection(kind, row, col, edge);
+                        }
+                        self.mouse_button_down = true;
+                        self.selection_dirty = true;
+                    }
+                    ElementState::Released => {
+                        if !self.mouse_button_down {
+                            return;
+                        }
+                        self.mouse_button_down = false;
+                        match self.vt.selected_text() {
+                            Some(text) if !text.is_empty() => copy_to_clipboard(&text),
+                            _ => self.vt.clear_selection(),
+                        }
+                        self.selection_dirty = true;
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
                     return;
+                }
+                if self.modifiers.control_key()
+                    && self.modifiers.shift_key()
+                    && let Key::Character(ref s) = event.logical_key
+                {
+                    if s.eq_ignore_ascii_case("c") {
+                        if let Some(text) = self.vt.selected_text().filter(|t| !t.is_empty()) {
+                            copy_to_clipboard(&text);
+                        }
+                        return;
+                    }
+                    if s.eq_ignore_ascii_case("v") {
+                        if let Some(text) = read_clipboard() {
+                            if self.vt.has_selection() {
+                                self.vt.clear_selection();
+                                self.selection_dirty = true;
+                            }
+                            if self.vt.is_scrolled_back() {
+                                self.vt.scroll(Scroll::Bottom);
+                                self.scroll_dirty = true;
+                            }
+                            let _ = self.pty.write(text.as_bytes());
+                        }
+                        return;
+                    }
                 }
                 if self.modifiers.shift_key()
                     && let Key::Named(named) = &event.logical_key
@@ -295,6 +434,10 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(bytes) = key_event_to_bytes(&event) {
+                    if self.vt.has_selection() {
+                        self.vt.clear_selection();
+                        self.selection_dirty = true;
+                    }
                     if self.vt.is_scrolled_back() {
                         self.vt.scroll(Scroll::Bottom);
                         self.scroll_dirty = true;
@@ -316,7 +459,8 @@ impl ApplicationHandler for App {
         }
         let resize_dirty = std::mem::take(&mut self.resize_dirty);
         let scroll_dirty = std::mem::take(&mut self.scroll_dirty);
-        if (pty_dirty || resize_dirty || scroll_dirty)
+        let selection_dirty = std::mem::take(&mut self.selection_dirty);
+        if (pty_dirty || resize_dirty || scroll_dirty || selection_dirty)
             && let Some(window) = self.window.as_ref()
         {
             window.request_redraw();
@@ -442,5 +586,103 @@ mod key_event_tests {
             );
         }
         assert!(total_lines > 0);
+    }
+
+    #[test]
+    fn pixel_to_cell_maps_the_top_left_pixel_to_row_zero_col_zero_left_edge() {
+        let (row, col, edge) = pixel_to_cell(0.0, 0.0, (10.0, 20.0), 24, 80);
+        assert_eq!((row, col), (0, 0));
+        assert_eq!(edge, CellEdge::Left);
+    }
+
+    #[test]
+    fn pixel_to_cell_picks_the_right_edge_past_the_cell_midpoint() {
+        let (row, col, edge) = pixel_to_cell(7.0, 0.0, (10.0, 20.0), 24, 80);
+        assert_eq!((row, col), (0, 0));
+        assert_eq!(edge, CellEdge::Right);
+
+        let (row, col, edge) = pixel_to_cell(3.0, 0.0, (10.0, 20.0), 24, 80);
+        assert_eq!((row, col), (0, 0));
+        assert_eq!(edge, CellEdge::Left);
+    }
+
+    #[test]
+    fn pixel_to_cell_converts_a_later_row_and_column_correctly() {
+        let (row, col, _) = pixel_to_cell(105.0, 61.0, (10.0, 20.0), 24, 80);
+        assert_eq!((row, col), (3, 10));
+    }
+
+    #[test]
+    fn pixel_to_cell_clamps_to_the_grid_instead_of_panicking() {
+        let (row, col, _) = pixel_to_cell(100_000.0, 100_000.0, (10.0, 20.0), 24, 80);
+        assert_eq!((row, col), (23, 79));
+
+        let (row, col, _) = pixel_to_cell(-50.0, -50.0, (10.0, 20.0), 24, 80);
+        assert_eq!((row, col), (0, 0));
+    }
+
+    #[test]
+    fn pixel_to_cell_never_panics_on_a_zero_sized_grid_or_cell() {
+        let _ = pixel_to_cell(50.0, 50.0, (0.0, 0.0), 0, 0);
+        let _ = pixel_to_cell(f64::NAN, f64::INFINITY, (10.0, 20.0), 24, 80);
+    }
+
+    #[test]
+    fn next_click_count_starts_at_one_with_no_previous_click() {
+        assert_eq!(next_click_count(None, Instant::now(), 10.0, 10.0), 1);
+    }
+
+    #[test]
+    fn next_click_count_increments_within_time_and_distance_threshold() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(100);
+        let third = second + Duration::from_millis(100);
+
+        let count = next_click_count(None, first, 10.0, 10.0);
+        assert_eq!(count, 1);
+        let count = next_click_count(Some((first, 10.0, 10.0, count)), second, 11.0, 11.0);
+        assert_eq!(count, 2);
+        let count = next_click_count(Some((second, 11.0, 11.0, count)), third, 10.0, 12.0);
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn next_click_count_wraps_back_to_one_after_a_triple_click() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(50);
+
+        let count = next_click_count(Some((first, 0.0, 0.0, 3)), second, 0.0, 0.0);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn next_click_count_resets_after_the_time_window_elapses() {
+        let first = Instant::now();
+        let later = first + MULTI_CLICK_WINDOW + Duration::from_millis(1);
+        let count = next_click_count(Some((first, 0.0, 0.0, 2)), later, 0.0, 0.0);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn next_click_count_resets_after_moving_too_far() {
+        let first = Instant::now();
+        let soon = first + Duration::from_millis(50);
+        let count = next_click_count(Some((first, 0.0, 0.0, 1)), soon, 50.0, 50.0);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn selection_kind_for_click_cycles_simple_semantic_lines() {
+        assert_eq!(selection_kind_for_click(1, false), SelectionKind::Simple);
+        assert_eq!(selection_kind_for_click(2, false), SelectionKind::Semantic);
+        assert_eq!(selection_kind_for_click(3, false), SelectionKind::Lines);
+        assert_eq!(selection_kind_for_click(4, false), SelectionKind::Lines);
+    }
+
+    #[test]
+    fn selection_kind_for_click_prefers_block_when_alt_is_held() {
+        assert_eq!(selection_kind_for_click(1, true), SelectionKind::Block);
+        assert_eq!(selection_kind_for_click(2, true), SelectionKind::Block);
+        assert_eq!(selection_kind_for_click(3, true), SelectionKind::Block);
     }
 }
