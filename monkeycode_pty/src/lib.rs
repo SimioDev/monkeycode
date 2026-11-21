@@ -1,14 +1,16 @@
+use std::collections::BTreeMap;
 use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::pty::{ForkptyResult, Winsize, forkpty};
 use nix::sys::signal::{SigHandler, Signal, kill, signal};
-use nix::unistd::{Pid, execvp};
+use nix::unistd::{Pid, execvpe};
 
 pub struct Pty {
     master: File,
@@ -28,15 +30,14 @@ impl Pty {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        let terminator_keys = terminator_env_keys();
+        let child_envp = build_child_envp();
 
         match unsafe { forkpty(&winsize, None) }.map_err(io::Error::from)? {
             ForkptyResult::Child => {
                 unsafe {
                     let _ = signal(Signal::SIGPIPE, SigHandler::SigDfl);
                 }
-                reset_child_env(&terminator_keys);
-                let _ = execvp(&shell_cstring, &args);
+                let _ = execvpe(&shell_cstring, &args, &child_envp);
                 unsafe {
                     libc::_exit(127);
                 }
@@ -88,26 +89,39 @@ impl Pty {
     }
 }
 
-fn terminator_env_keys() -> Vec<OsString> {
-    terminator_keys_from(std::env::vars_os())
+const SCRUB_ENV_PREFIXES: [&str; 4] = ["TERMINATOR_", "KITTY_", "WEZTERM_", "ALACRITTY_"];
+const SCRUB_ENV_EXACT: [&str; 4] = ["VTE_VERSION", "TERM_PROGRAM", "WINDOWID", "COLORFGBG"];
+
+fn should_scrub_env_key(key: &OsString) -> bool {
+    let key = key.to_string_lossy();
+    SCRUB_ENV_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+        || SCRUB_ENV_EXACT.contains(&key.as_ref())
 }
 
-fn terminator_keys_from(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<OsString> {
+fn env_keys_to_scrub_from(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<OsString> {
     vars.into_iter()
         .map(|(key, _)| key)
-        .filter(|key| key.to_string_lossy().starts_with("TERMINATOR_"))
+        .filter(should_scrub_env_key)
         .collect()
 }
 
-fn reset_child_env(terminator_keys: &[OsString]) {
-    unsafe {
-        std::env::set_var("TERM", "xterm-256color");
-        std::env::set_var("COLORTERM", "truecolor");
-        std::env::remove_var("VTE_VERSION");
-        for key in terminator_keys {
-            std::env::remove_var(key);
-        }
-    }
+fn build_child_envp() -> Vec<CString> {
+    let scrub_keys = env_keys_to_scrub_from(std::env::vars_os());
+    let mut env: BTreeMap<OsString, OsString> = std::env::vars_os()
+        .filter(|(key, _)| !scrub_keys.contains(key))
+        .collect();
+    env.insert(OsString::from("TERM"), OsString::from("xterm-256color"));
+    env.insert(OsString::from("COLORTERM"), OsString::from("truecolor"));
+    env.into_iter()
+        .filter_map(|(key, value)| env_pair_to_cstring(&key, &value))
+        .collect()
+}
+
+fn env_pair_to_cstring(key: &OsString, value: &OsString) -> Option<CString> {
+    let mut bytes = key.as_bytes().to_vec();
+    bytes.push(b'=');
+    bytes.extend_from_slice(value.as_bytes());
+    CString::new(bytes).ok()
 }
 
 fn set_nonblocking(fd: impl AsFd) -> io::Result<()> {
@@ -124,31 +138,58 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     #[test]
-    fn terminator_keys_from_filters_by_prefix() {
+    fn env_keys_to_scrub_from_filters_by_prefix() {
         let vars = vec![
             (OsString::from("TERMINATOR_UUID"), OsString::from("1")),
+            (OsString::from("KITTY_WINDOW_ID"), OsString::from("1")),
+            (OsString::from("WEZTERM_PANE"), OsString::from("1")),
+            (OsString::from("ALACRITTY_SOCKET"), OsString::from("1")),
             (OsString::from("TERM"), OsString::from("xterm")),
             (OsString::from("TERMINATOR_DBUS_NAME"), OsString::from("x")),
             (OsString::from("PATH"), OsString::from("/bin")),
         ];
-        let keys = terminator_keys_from(vars);
+        let keys = env_keys_to_scrub_from(vars);
         assert_eq!(
             keys,
             vec![
                 OsString::from("TERMINATOR_UUID"),
+                OsString::from("KITTY_WINDOW_ID"),
+                OsString::from("WEZTERM_PANE"),
+                OsString::from("ALACRITTY_SOCKET"),
                 OsString::from("TERMINATOR_DBUS_NAME"),
             ]
         );
     }
 
     #[test]
-    fn terminator_keys_from_never_panics_on_non_utf8_keys() {
+    fn env_keys_to_scrub_from_filters_exact_keys() {
+        let vars = vec![
+            (OsString::from("VTE_VERSION"), OsString::from("1")),
+            (OsString::from("TERM_PROGRAM"), OsString::from("x")),
+            (OsString::from("WINDOWID"), OsString::from("1")),
+            (OsString::from("COLORFGBG"), OsString::from("1;0")),
+            (OsString::from("PATH"), OsString::from("/bin")),
+        ];
+        let keys = env_keys_to_scrub_from(vars);
+        assert_eq!(
+            keys,
+            vec![
+                OsString::from("VTE_VERSION"),
+                OsString::from("TERM_PROGRAM"),
+                OsString::from("WINDOWID"),
+                OsString::from("COLORFGBG"),
+            ]
+        );
+    }
+
+    #[test]
+    fn env_keys_to_scrub_from_never_panics_on_non_utf8_keys() {
         let invalid_key = OsString::from_vec(vec![0xFF, 0xFE, b'_']);
         let vars = vec![
             (invalid_key.clone(), OsString::from("value")),
             (OsString::from("TERMINATOR_PROFILE"), OsString::from("1")),
         ];
-        let keys = terminator_keys_from(vars);
+        let keys = env_keys_to_scrub_from(vars);
         assert_eq!(keys, vec![OsString::from("TERMINATOR_PROFILE")]);
     }
 }
