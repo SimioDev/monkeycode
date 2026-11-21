@@ -67,6 +67,7 @@ pub struct Cell {
     pub bold: bool,
     pub underline: bool,
     pub dim: bool,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +116,7 @@ impl Default for Cell {
             bold: false,
             underline: false,
             dim: false,
+            hidden: false,
         }
     }
 }
@@ -203,6 +205,7 @@ impl Vt {
             bold: cell.flags.contains(term::cell::Flags::BOLD),
             underline: cell.flags.intersects(term::cell::Flags::ALL_UNDERLINES),
             dim: cell.flags.contains(term::cell::Flags::DIM),
+            hidden: cell.flags.contains(term::cell::Flags::HIDDEN),
         }
     }
 

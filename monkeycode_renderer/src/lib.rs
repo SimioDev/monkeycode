@@ -573,8 +573,9 @@ impl<'window> Renderer<'window> {
             }
             if let Some(families) = glyph_cache.nerd_font_families.as_ref() {
                 for family_name in families {
-                    let fallback_attrs =
-                        glyphon::Attrs::new().family(glyphon::Family::Name(family_name.as_str()));
+                    let fallback_attrs = glyphon::Attrs::new()
+                        .family(glyphon::Family::Name(family_name.as_str()))
+                        .weight(attrs.weight);
                     rasterized =
                         Self::rasterize_char(c, font_system, swash_cache, metrics, &fallback_attrs);
                     if rasterized.is_some() {
@@ -640,17 +641,21 @@ impl<'window> Renderer<'window> {
             let idx = row * cols + col;
             let cell = cells.get(idx).copied().unwrap_or_default();
             let is_cursor = cursor_col == Some(col);
-            let (fg, bg) = if cell.inverse != is_cursor {
-                (cell.bg, cell.fg)
+            let source_fg = if cell.dim {
+                Self::dim_color(cell.fg)
             } else {
-                (cell.fg, cell.bg)
+                cell.fg
+            };
+            let (fg, bg) = if cell.inverse != is_cursor {
+                (cell.bg, source_fg)
+            } else {
+                (source_fg, cell.bg)
             };
             let bg = if cell.selected && !is_cursor {
                 SELECTION_BACKGROUND
             } else {
                 bg
             };
-            let fg = if cell.dim { Self::dim_color(fg) } else { fg };
 
             let x = col as f32 * cell_width;
             let y = row as f32 * cell_height;
@@ -689,7 +694,7 @@ impl<'window> Renderer<'window> {
                 });
             }
 
-            if cell.wide_spacer {
+            if cell.wide_spacer || cell.hidden {
                 continue;
             }
 
@@ -1754,6 +1759,54 @@ mod tests {
     }
 
     #[test]
+    fn build_row_skips_the_glyph_for_a_hidden_cell_but_still_draws_its_background() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let bg = monkeycode_vt::Rgb {
+            r: 10,
+            g: 20,
+            b: 30,
+        };
+        let hidden_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg,
+            hidden: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![hidden_cell];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert_eq!(row.glyphs.len(), 0);
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(bg, 1.0, false));
+    }
+
+    #[test]
     fn build_row_draws_a_thin_underline_quad_at_the_bottom_of_the_cell() {
         let mut font_system = glyphon::FontSystem::new();
         let metrics = glyphon::Metrics::new(16.0, 20.0);
@@ -1927,7 +1980,7 @@ mod tests {
             None,
         );
 
-        assert!(row.glyphs.len() <= 1);
+        assert_eq!(row.glyphs.len(), 1);
         for glyph in &row.glyphs {
             assert!(glyph_cache.entries[glyph.id as usize].is_some());
         }
@@ -1979,24 +2032,17 @@ mod tests {
             None,
         );
 
-        let dimmed_bg_as_fg = Renderer::dim_color(bg);
+        let dimmed_source_fg = Renderer::dim_color(fg);
         assert_eq!(row.bg.len(), 2);
         assert_eq!(
             row.bg[0].color,
-            Renderer::rgb_to_color(fg, 1.0, false)
+            Renderer::rgb_to_color(dimmed_source_fg, 1.0, false)
         );
         assert_eq!(
             row.glyphs[0].color,
-            Some(glyphon::Color::rgb(
-                dimmed_bg_as_fg.r,
-                dimmed_bg_as_fg.g,
-                dimmed_bg_as_fg.b
-            ))
+            Some(glyphon::Color::rgb(bg.r, bg.g, bg.b))
         );
-        assert_eq!(
-            row.bg[1].color,
-            Renderer::rgb_to_color(dimmed_bg_as_fg, 1.0, false)
-        );
+        assert_eq!(row.bg[1].color, Renderer::rgb_to_color(bg, 1.0, false));
     }
 
     #[test]
@@ -2172,6 +2218,34 @@ mod tests {
         );
 
         assert_eq!(id, None);
+    }
+
+    #[test]
+    fn glyph_id_for_char_still_resolves_the_nerd_font_fallback_at_a_non_default_weight() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let bold_attrs = attrs.clone().weight(glyphon::Weight::BOLD);
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            NERD_FONT_GEAR_ICON,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &bold_attrs,
+        );
+
+        let id = id.expect(
+            "a nerd-font fallback search carrying a bold weight should still resolve a real glyph",
+        );
+        let entry = glyph_cache.entries[id as usize]
+            .as_ref()
+            .expect("a resolved glyph id must have a cached entry");
+        assert!(entry.width > 0);
+        assert!(entry.height > 0);
     }
 
     #[test]
