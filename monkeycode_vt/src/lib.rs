@@ -59,6 +59,8 @@ pub struct Cell {
     pub c: char,
     pub fg: Rgb,
     pub bg: Rgb,
+    pub inverse: bool,
+    pub wide_spacer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +94,8 @@ impl Default for Cell {
                 FALLBACK_FOREGROUND,
                 FALLBACK_BACKGROUND,
             ),
+            inverse: false,
+            wide_spacer: false,
         }
     }
 }
@@ -140,6 +144,8 @@ impl Vt {
             c: cell.c,
             fg: resolve_color(cell.fg, self.default_fg, self.default_bg),
             bg: resolve_color(cell.bg, self.default_fg, self.default_bg),
+            inverse: cell.flags.contains(term::cell::Flags::INVERSE),
+            wide_spacer: cell.flags.contains(term::cell::Flags::WIDE_CHAR_SPACER),
         }
     }
 
@@ -147,6 +153,11 @@ impl Vt {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let size = TermSize::new(cols as usize, rows as usize);
         self.term.resize(size);
+    }
+
+    pub fn cursor_position(&self) -> (u16, u16) {
+        let point = self.term.grid().cursor.point;
+        (point.line.0.max(0) as u16, point.column.0 as u16)
     }
 
     pub fn damaged_lines(&mut self) -> Damage {

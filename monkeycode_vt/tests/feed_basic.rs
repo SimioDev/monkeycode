@@ -63,6 +63,35 @@ fn plain_text_resolves_to_the_configured_theme_colors() {
 }
 
 #[test]
+fn inverse_sgr_sets_the_inverse_flag_only_on_affected_cells() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[7mX\x1b[0mY");
+    assert!(vt.cell(0, 0).inverse);
+    assert!(!vt.cell(0, 1).inverse);
+}
+
+#[test]
+fn wide_char_marks_the_following_cell_as_a_spacer() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed("中A".as_bytes());
+    assert_eq!(vt.cell(0, 0).c, '中');
+    assert!(!vt.cell(0, 0).wide_spacer);
+    assert!(vt.cell(0, 1).wide_spacer);
+    assert_eq!(vt.cell(0, 2).c, 'A');
+    assert!(!vt.cell(0, 2).wide_spacer);
+}
+
+#[test]
+fn cursor_position_tracks_feed_and_newlines() {
+    let mut vt = monkeycode_vt::Vt::new(3, 10, tango_default_fg(), tango_default_bg());
+    assert_eq!(vt.cursor_position(), (0, 0));
+    vt.feed(b"hi");
+    assert_eq!(vt.cursor_position(), (0, 2));
+    vt.feed(b"\r\nrow1");
+    assert_eq!(vt.cursor_position(), (1, 4));
+}
+
+#[test]
 fn resize_changes_grid_dimensions() {
     let mut vt = monkeycode_vt::Vt::new(1, 2, tango_default_fg(), tango_default_bg());
     vt.feed(b"AB");
