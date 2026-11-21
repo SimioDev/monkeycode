@@ -38,6 +38,7 @@ mod vi_mode;
 
 use event::VoidListener;
 use grid::Dimensions;
+use grid::Scroll as VendoredScroll;
 use index::{Column, Line, Point};
 use term::test::TermSize;
 use term::{Config, Term, TermDamage};
@@ -67,6 +68,15 @@ pub struct Cell {
 pub enum Damage {
     Full,
     Partial(Vec<(u16, u16, u16)>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scroll {
+    Delta(i32),
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
 }
 
 const FALLBACK_FOREGROUND: Rgb = Rgb {
@@ -138,7 +148,9 @@ impl Vt {
             return Cell::default();
         }
 
-        let point = Point::new(Line(row as i32), Column(col));
+        let line = (row as i32 - grid.display_offset() as i32)
+            .clamp(grid.topmost_line().0, grid.bottommost_line().0);
+        let point = Point::new(Line(line), Column(col));
         let cell = &grid[point];
         Cell {
             c: cell.c,
@@ -173,6 +185,21 @@ impl Vt {
 
     pub fn reset_damage(&mut self) {
         self.term.reset_damage();
+    }
+
+    pub fn scroll(&mut self, scroll: Scroll) {
+        let scroll = match scroll {
+            Scroll::Delta(count) => VendoredScroll::Delta(count),
+            Scroll::PageUp => VendoredScroll::PageUp,
+            Scroll::PageDown => VendoredScroll::PageDown,
+            Scroll::Top => VendoredScroll::Top,
+            Scroll::Bottom => VendoredScroll::Bottom,
+        };
+        self.term.scroll_display(scroll);
+    }
+
+    pub fn is_scrolled_back(&self) -> bool {
+        self.term.grid().display_offset() > 0
     }
 }
 
