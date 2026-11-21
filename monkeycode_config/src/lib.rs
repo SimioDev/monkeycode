@@ -88,6 +88,14 @@ fn default_background_opacity() -> f32 {
     1.0
 }
 
+fn clamp_opacity(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        default_background_opacity()
+    }
+}
+
 impl Default for RawTheme {
     fn default() -> Self {
         RawTheme {
@@ -126,7 +134,7 @@ impl TryFrom<RawConfig> for Config {
             colors: Theme {
                 background: parse_hex_color(&raw.colors.background)?,
                 foreground: parse_hex_color(&raw.colors.foreground)?,
-                background_opacity: raw.colors.background_opacity.clamp(0.0, 1.0),
+                background_opacity: clamp_opacity(raw.colors.background_opacity),
             },
         })
     }

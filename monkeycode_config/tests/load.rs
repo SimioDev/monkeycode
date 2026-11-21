@@ -51,6 +51,24 @@ fn missing_background_opacity_key_defaults_to_fully_opaque() {
 }
 
 #[test]
+fn nan_background_opacity_falls_back_to_default_not_nan() {
+    let path = std::env::temp_dir().join("monkeycode_config_opacity_nan.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\nbackground_opacity = nan\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert!(
+        !cfg.colors.background_opacity.is_nan(),
+        "background_opacity must never be NaN, got {}",
+        cfg.colors.background_opacity
+    );
+    assert_eq!(cfg.colors.background_opacity, 1.0);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn out_of_range_background_opacity_is_clamped_not_panicking() {
     let cases = [(1.5_f32, 1.0_f32), (-0.2_f32, 0.0_f32)];
     for (i, (input, expected)) in cases.iter().enumerate() {
