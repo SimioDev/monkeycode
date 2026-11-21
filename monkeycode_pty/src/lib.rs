@@ -7,7 +7,7 @@ use std::process::ExitStatus;
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::pty::{ForkptyResult, Winsize, forkpty};
-use nix::sys::signal::{Signal, kill};
+use nix::sys::signal::{SigHandler, Signal, kill, signal};
 use nix::unistd::{Pid, execvp};
 
 pub struct Pty {
@@ -31,8 +31,13 @@ impl Pty {
 
         match unsafe { forkpty(&winsize, None) }.map_err(io::Error::from)? {
             ForkptyResult::Child => {
+                unsafe {
+                    let _ = signal(Signal::SIGPIPE, SigHandler::SigDfl);
+                }
                 let _ = execvp(&shell_cstring, &args);
-                std::process::exit(127);
+                unsafe {
+                    libc::_exit(127);
+                }
             }
             ForkptyResult::Parent { child, master } => {
                 set_nonblocking(&master)?;
