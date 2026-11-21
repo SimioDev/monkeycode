@@ -3,17 +3,16 @@ use std::collections::HashSet;
 use std::fmt;
 
 const GENERIC_MONOSPACE_FAMILY: &str = "monospace";
-const SELECTION_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0x5a,
-    g: 0x5a,
-    b: 0x5a,
-};
 const MENU_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     r: 0x22,
     g: 0x22,
     b: 0x22,
 };
-const MENU_HIGHLIGHT_BACKGROUND: monkeycode_vt::Rgb = SELECTION_BACKGROUND;
+const MENU_HIGHLIGHT_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x5a,
+    g: 0x5a,
+    b: 0x5a,
+};
 const MENU_TEXT: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     r: 0xee,
     g: 0xee,
@@ -651,10 +650,10 @@ impl<'window> Renderer<'window> {
             } else {
                 (source_fg, cell.bg)
             };
-            let bg = if cell.selected && !is_cursor {
-                SELECTION_BACKGROUND
+            let (fg, bg) = if cell.selected && !is_cursor {
+                (bg, fg)
             } else {
-                bg
+                (fg, bg)
             };
 
             let x = col as f32 * cell_width;
@@ -1652,7 +1651,7 @@ mod tests {
     }
 
     #[test]
-    fn build_row_paints_the_selection_background_for_a_selected_cell() {
+    fn build_row_inverts_fg_and_bg_for_a_selected_cell() {
         let mut font_system = glyphon::FontSystem::new();
         let metrics = glyphon::Metrics::new(16.0, 20.0);
         let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
@@ -1660,8 +1659,14 @@ mod tests {
         let mut glyph_cache = GlyphCache::default();
 
         let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cell_fg = monkeycode_vt::Rgb {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+        };
         let selected_cell = monkeycode_vt::Cell {
             c: 'A',
+            fg: cell_fg,
             bg: default_bg,
             selected: true,
             ..monkeycode_vt::Cell::default()
@@ -1690,10 +1695,7 @@ mod tests {
         );
 
         assert_eq!(row.bg.len(), 1);
-        assert_eq!(
-            row.bg[0].color,
-            Renderer::rgb_to_color(SELECTION_BACKGROUND, 1.0, false)
-        );
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(cell_fg, 1.0, false));
     }
 
     #[test]
@@ -2129,11 +2131,11 @@ mod tests {
         );
 
         assert_eq!(row.bg.len(), 2);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
         assert_eq!(
-            row.bg[0].color,
-            Renderer::rgb_to_color(SELECTION_BACKGROUND, 1.0, false)
+            row.bg[1].color,
+            Renderer::rgb_to_color(default_bg, 1.0, false)
         );
-        assert_eq!(row.bg[1].color, Renderer::rgb_to_color(fg, 1.0, false));
     }
 
     #[test]
