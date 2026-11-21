@@ -18,13 +18,9 @@ fn tango_default_bg() -> monkeycode_vt::Rgb {
 fn damaged_lines_reports_only_the_single_row_that_changed() {
     let mut vt = monkeycode_vt::Vt::new(3, 10, tango_default_fg(), tango_default_bg());
     vt.feed(b"row0\r\nrow1\r\nrow2");
-    // Consume the initial full damage so the engine's cursor tracking is
-    // primed, then clear state before the edit under test.
     let _ = vt.damaged_lines();
     vt.reset_damage();
 
-    // Move onto row 2 (where the cursor already was) and overwrite part of
-    // it; rows 0 and 1 are untouched.
     vt.feed(b"\x1b[3;1HXYZ");
 
     match vt.damaged_lines() {
@@ -43,10 +39,6 @@ fn damaged_lines_reports_only_the_single_row_that_changed() {
 
 #[test]
 fn reset_damage_clears_state_so_next_read_sees_only_the_cursor_line() {
-    // The engine always re-damages the cursor's own row on every read (so a
-    // blinking/moving cursor keeps getting redrawn); `reset_damage` clears
-    // everything else, so a read with no feed in between reports only that
-    // one row, not the whole grid.
     let mut vt = monkeycode_vt::Vt::new(2, 10, tango_default_fg(), tango_default_bg());
     vt.feed(b"hello");
     let _ = vt.damaged_lines();
