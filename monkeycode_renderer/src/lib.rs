@@ -107,7 +107,7 @@ impl<'window> Renderer<'window> {
                 r: bg.r as f64 / 255.0,
                 g: bg.g as f64 / 255.0,
                 b: bg.b as f64 / 255.0,
-                a: 1.0,
+                a: config.colors.background_opacity as f64,
             },
         })
     }

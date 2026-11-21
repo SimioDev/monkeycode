@@ -122,7 +122,9 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let window_attrs = Window::default_attributes().with_title("MonkeyCode");
+        let window_attrs = Window::default_attributes()
+            .with_title("MonkeyCode")
+            .with_transparent(true);
         let window = event_loop
             .create_window(window_attrs)
             .expect("failed to create window");

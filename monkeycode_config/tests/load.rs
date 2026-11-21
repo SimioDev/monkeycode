@@ -32,6 +32,46 @@ fn missing_file_returns_default() {
 }
 
 #[test]
+fn loads_valid_background_opacity_from_toml() {
+    let path = std::env::temp_dir().join("monkeycode_config_valid_opacity_test.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\nbackground_opacity = 0.85\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert_eq!(cfg.colors.background_opacity, 0.85);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn missing_background_opacity_key_defaults_to_fully_opaque() {
+    let cfg = monkeycode_config::Config::load_or_default(Path::new("tests/fixtures/sample.toml"));
+    assert_eq!(cfg.colors.background_opacity, 1.0);
+}
+
+#[test]
+fn out_of_range_background_opacity_is_clamped_not_panicking() {
+    let cases = [(1.5_f32, 1.0_f32), (-0.2_f32, 0.0_f32)];
+    for (i, (input, expected)) in cases.iter().enumerate() {
+        let path = std::env::temp_dir().join(format!("monkeycode_config_opacity_clamp_{i}.toml"));
+        std::fs::write(
+            &path,
+            format!(
+                "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\nbackground_opacity = {input}\n"
+            ),
+        )
+        .unwrap();
+        let cfg = monkeycode_config::Config::load_or_default(&path);
+        assert_eq!(
+            cfg.colors.background_opacity, *expected,
+            "case {i}: input {input} should clamp to {expected}"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+#[test]
 fn malformed_toml_returns_default_instead_of_panicking() {
     let path = std::env::temp_dir().join("monkeycode_config_malformed_test.toml");
     std::fs::write(&path, "this is not : valid toml [[[").unwrap();

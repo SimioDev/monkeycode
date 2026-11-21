@@ -7,6 +7,7 @@ use serde::Deserialize;
 pub struct Theme {
     pub background: Rgb,
     pub foreground: Rgb,
+    pub background_opacity: f32,
 }
 
 impl Default for Theme {
@@ -22,6 +23,7 @@ impl Default for Theme {
                 g: 0xd7,
                 b: 0xcf,
             },
+            background_opacity: 1.0,
         }
     }
 }
@@ -70,6 +72,8 @@ struct RawTheme {
     background: String,
     #[serde(default = "default_foreground")]
     foreground: String,
+    #[serde(default = "default_background_opacity")]
+    background_opacity: f32,
 }
 
 fn default_background() -> String {
@@ -80,11 +84,16 @@ fn default_foreground() -> String {
     "#d3d7cf".to_string()
 }
 
+fn default_background_opacity() -> f32 {
+    1.0
+}
+
 impl Default for RawTheme {
     fn default() -> Self {
         RawTheme {
             background: default_background(),
             foreground: default_foreground(),
+            background_opacity: default_background_opacity(),
         }
     }
 }
@@ -117,6 +126,7 @@ impl TryFrom<RawConfig> for Config {
             colors: Theme {
                 background: parse_hex_color(&raw.colors.background)?,
                 foreground: parse_hex_color(&raw.colors.foreground)?,
+                background_opacity: raw.colors.background_opacity.clamp(0.0, 1.0),
             },
         })
     }
