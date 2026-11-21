@@ -354,6 +354,76 @@ git commit -m "feat: wire vt, pty, config and renderer into a working terminal w
 
 ---
 
+---
+
+### Task 7: Test E2E del pipeline real (sin ventana gráfica)
+
+**Files:**
+- Create: `monkeycode/tests/e2e_shell_session.rs`
+
+**Interfaces:**
+- Consumes: `monkeycode_pty::Pty` (Task 3), `monkeycode_vt::Vt` (Task 2), `monkeycode_config::Config` (Task 4). No consume `monkeycode_renderer` — esta prueba valida el pipeline de datos (shell real → PTY → parser VT → grid con el contenido correcto), no el dibujo en pantalla (eso lo cubre la verificación manual de Task 6).
+
+- [ ] **Step 1: Escribir el test que falla primero**
+
+```rust
+// monkeycode/tests/e2e_shell_session.rs
+#[test]
+fn real_shell_roundtrip_lands_in_vt_grid() {
+    let mut pty = monkeycode_pty::Pty::spawn(24, 80).unwrap();
+    let mut vt = monkeycode_vt::Vt::new(24, 80);
+
+    pty.write(b"echo MONKEYCODE_E2E_OK\n").unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut buf = [0u8; 4096];
+    let mut seen = false;
+    while std::time::Instant::now() < deadline && !seen {
+        if let Ok(n) = pty.read(&mut buf) {
+            vt.feed(&buf[..n]);
+        }
+        // Buscar la palabra en cualquier celda de la grilla, no asumir fila exacta
+        // (el prompt de starship puede ocupar más de una línea antes del output).
+        seen = (0..24).any(|row| {
+            let line: String = (0..80).map(|col| vt.cell(row, col).c).collect();
+            line.contains("MONKEYCODE_E2E_OK")
+        });
+    }
+    assert!(seen, "el output del shell real nunca llegó al grid del VT");
+}
+
+#[test]
+fn resize_mid_session_reflects_in_vt_and_pty() {
+    let mut pty = monkeycode_pty::Pty::spawn(24, 80).unwrap();
+    let mut vt = monkeycode_vt::Vt::new(24, 80);
+    pty.resize(40, 120);
+    vt.resize(40, 120);
+    // No debe panicar al leer/escribir después del resize.
+    pty.write(b"echo resized\n").unwrap();
+    let mut buf = [0u8; 4096];
+    let _ = pty.read(&mut buf);
+    vt.feed(&buf);
+}
+```
+
+- [ ] **Step 2: Run test, verificar que falla (si `monkeycode_pty`/`monkeycode_vt` ya existen de Tasks 2/3, puede que falle solo en tiempo de ejecución la primera vez por timing — confirmar que el fallo es real, no un bug del test, antes de seguir)**
+
+Run: `cargo test -p monkeycode --test e2e_shell_session`
+
+- [ ] **Step 3: Si falla por algo que no sea "todavía no implementado" (p. ej. deadlock, pánico), es una señal real de bug de integración entre Task 2 y Task 3 — repórtalo, no lo parches silenciosamente aquí.**
+
+- [ ] **Step 4: Run test, verificar que pasa de forma estable (correrlo 3 veces seguidas, no solo una, por ser un test con timing real)**
+
+Run: `cargo test -p monkeycode --test e2e_shell_session -- --test-threads=1` (x3)
+Expected: PASS las 3 veces.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add monkeycode/tests/e2e_shell_session.rs
+git commit -m "test: add end-to-end real-shell roundtrip through pty and vt"
+```
+
 ## Self-Review
 
 1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
