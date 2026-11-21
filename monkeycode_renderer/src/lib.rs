@@ -110,6 +110,22 @@ impl<'window> Renderer<'window> {
         })
     }
 
+    /// Reconfigures the wgpu surface to a new pixel size. Must be called on
+    /// every window resize — without it, `render()` keeps presenting a
+    /// frame sized to the *old* dimensions, which the compositor then
+    /// stretches to fill the new window (visible as distorted/blurry text
+    /// when the window is resized or maximized).
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if self.surface_config.width == width && self.surface_config.height == height {
+            return;
+        }
+        self.surface_config.width = width;
+        self.surface_config.height = height;
+        self.surface.configure(&self.device, &self.surface_config);
+    }
+
     fn push_run(
         runs: &mut Vec<(usize, usize, monkeycode_vt::Rgb)>,
         start: usize,

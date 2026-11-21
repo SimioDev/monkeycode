@@ -903,6 +903,13 @@ dependencies = [
 [[package]]
 name = "monkeycode"
 version = "0.1.0"
+dependencies = [
+ "monkeycode_config",
+ "monkeycode_pty",
+ "monkeycode_renderer",
+ "monkeycode_vt",
+ "winit",
+]
 
 [[package]]
 name = "monkeycode_config"

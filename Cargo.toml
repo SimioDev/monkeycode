@@ -8,3 +8,13 @@ members = [
     "monkeycode_panel",
     "monkeycode",
 ]
+
+# Dev builds of this workspace's own crates stay unoptimized (fast
+# incremental compiles), but every dependency — wgpu, glyphon, cosmic-text,
+# rustybuzz, swash — builds at full optimization even under `cargo run`
+# without `--release`. Text shaping and GPU setup in those crates are
+# brutally slow at opt-level 0; this is the standard fix wgpu/bevy-style
+# graphics projects use so `cargo run` (not just `cargo run --release`)
+# is usable day to day.
+[profile.dev.package."*"]
+opt-level = 3

@@ -96,6 +96,14 @@ impl App {
     }
 
     fn handle_resize(&mut self, width: u32, height: u32) {
+        // Must happen on every resize regardless of whether the row/col
+        // count changed below — the GPU surface tracks pixels, not cells,
+        // and skipping this is what causes the maximize-distorts-the-font
+        // bug (surface keeps presenting at the old pixel size).
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.resize(width, height);
+        }
+
         let (rows, cols) = size_to_grid(width, height, self.config.font_size);
         if (rows, cols) != (self.rows, self.cols) {
             self.rows = rows;
