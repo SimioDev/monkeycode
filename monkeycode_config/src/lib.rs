@@ -94,7 +94,11 @@ struct HexColorError;
 
 fn parse_hex_color(s: &str) -> Result<Rgb, HexColorError> {
     let hex = s.strip_prefix('#').ok_or(HexColorError)?;
-    if hex.len() != 6 {
+    // `.is_ascii()` must be checked before byte-slicing below: a non-ASCII
+    // string can have `.len() == 6` in bytes while containing fewer than 6
+    // chars (e.g. "aébcd" is 5 chars / 6 bytes), which would slice through
+    // the middle of a multi-byte char and panic instead of erroring.
+    if hex.len() != 6 || !hex.is_ascii() {
         return Err(HexColorError);
     }
     let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| HexColorError)?;

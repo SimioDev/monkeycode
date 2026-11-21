@@ -39,3 +39,30 @@ fn malformed_toml_returns_default_instead_of_panicking() {
     assert_eq!(cfg.font_family, "monospace");
     std::fs::remove_file(&path).ok();
 }
+
+#[test]
+fn invalid_color_value_in_otherwise_valid_toml_returns_default_instead_of_panicking() {
+    let cases = [
+        // Wrong length.
+        "font_family = \"x\"\n[colors]\nbackground = \"#abc\"\nforeground = \"#cdd6f4\"\n",
+        // Non-hex digits, right length.
+        "font_family = \"x\"\n[colors]\nbackground = \"#gggggg\"\nforeground = \"#cdd6f4\"\n",
+        // Non-ASCII char: 6 bytes but 5 chars, would slice through the
+        // middle of 'é' if byte-length were trusted without an ASCII check.
+        "font_family = \"x\"\n[colors]\nbackground = \"#a\u{e9}bcd\"\nforeground = \"#cdd6f4\"\n",
+        // Missing '#' prefix.
+        "font_family = \"x\"\n[colors]\nbackground = \"1e1e2e\"\nforeground = \"#cdd6f4\"\n",
+    ];
+
+    for (i, toml) in cases.iter().enumerate() {
+        let path = std::env::temp_dir().join(format!("monkeycode_config_bad_color_{i}.toml"));
+        std::fs::write(&path, toml).unwrap();
+        let cfg = monkeycode_config::Config::load_or_default(&path);
+        assert_eq!(
+            cfg,
+            monkeycode_config::Config::default(),
+            "case {i} ({toml:?}) should fall back to Config::default(), not panic or partially apply"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+}
