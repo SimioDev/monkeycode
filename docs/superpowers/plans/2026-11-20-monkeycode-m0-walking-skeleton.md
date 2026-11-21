@@ -111,7 +111,7 @@ fn feed_ansi_color_and_utf8() {
     vt.feed(b"A\x1b[31mB\x1b[0mC\xc3\xb1"); // 'A', 'B' rojo, 'C', 'ñ'
     assert_eq!(vt.cell(0, 0).c, 'A');
     assert_eq!(vt.cell(0, 1).c, 'B');
-    assert_eq!(vt.cell(0, 1).fg, monkeycode_vt::Rgb { r: 255, g: 0, b: 0 }); // rojo ANSI estándar
+    assert_eq!(vt.cell(0, 1).fg, monkeycode_vt::Rgb { r: 0xcc, g: 0x00, b: 0x00 }); // rojo Tango/Terminator
     assert_eq!(vt.cell(0, 2).c, 'C');
     assert_eq!(vt.cell(0, 3).c, 'ñ');
 }
@@ -329,7 +329,7 @@ git commit -m "feat(renderer): wgpu+glyphon surface setup and glyph atlas"
 **Interfaces:**
 - Consumes: `monkeycode_vt::Vt` (Task 2), `monkeycode_pty::Pty` (Task 3), `monkeycode_config::Config` (Task 4), `monkeycode_renderer::Renderer` (Task 5).
 
-- [ ] **Step 1: Implementar `main()`:** crea ventana `winit`, carga `Config::load_or_default`, crea `Pty::spawn`, crea `Vt::new` del tamaño inicial de la ventana en celdas, crea `Renderer::new`. Hilo separado lee del `Pty` y manda los bytes al loop principal por canal (`std::sync::mpsc`, bounded, para backpressure — ver Review Focus). En el loop de eventos de winit: evento de teclado → bytes a `Pty::write`; evento de resize → recalcular filas/columnas → `Vt::resize` + `Pty::resize`; cada frame → drenar canal del PTY → `Vt::feed` → `Renderer::render`.
+- [ ] **Step 1: Implementar `main()`:** crea ventana `winit`, carga `Config::load_or_default`, crea `Pty::spawn`, crea `Vt::new` del tamaño inicial de la ventana en celdas, crea `Renderer::new`. `Pty::read` es no bloqueante y se llama directo desde el loop principal (sin hilo/canal aparte), con un tope de lecturas por tick para backpressure (ver Review Focus, cubierto en Task 9). En el loop de eventos de winit: evento de teclado → bytes a `Pty::write`; evento de resize → recalcular filas/columnas → `Vt::resize` + `Pty::resize`; cada frame → drenar el PTY (hasta el tope) → `Vt::feed` → `Renderer::render`.
 
 - [ ] **Step 2: Escribir `README.md` con la verificación manual:**
 
@@ -529,5 +529,5 @@ Investigación confirmó el camino concreto: `glyphon` (0.11/0.12) expone `TextR
 1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
 2. **Steps:** cada step de test/código tiene firma o aserciones concretas; ningún step dice "manejar casos borde" sin especificar cuáles.
 3. **Consistencia de tipos:** `Cell`/`Rgb` se definen en `monkeycode_vt` (Task 2) y se reusan tal cual en `monkeycode_config` (Task 4, Theme) y `monkeycode_renderer` (Task 5) — mismo nombre en los tres.
-4. **Review Focus:** los 5 puntos (UTF-8/ñ, resize+SIGWINCH, hijo terminado, backpressure, licencia Apache-2.0) tienen test o step dedicado: Task 2 Step 3 (ñ), Task 3 Steps 1 y 5 (resize vía Pty::resize — verificado en Task 6 Step 3.4; hijo terminado), Task 6 Step 1 (canal bounded = backpressure, verificado a mano en Task 6 Step 3.6), Task 2 Step 2 (LICENSE/NOTICE).
+4. **Review Focus:** los 5 puntos (UTF-8/ñ, resize+SIGWINCH, hijo terminado, backpressure, licencia Apache-2.0) tienen test o step dedicado: Task 2 Step 3 (ñ), Task 3 Steps 1 y 5 (resize vía Pty::resize — verificado en Task 6 Step 3.4; hijo terminado), Task 6 Step 1 (lectura no bloqueante con tope por tick = backpressure, verificado a mano en Task 6 Step 3.6, reforzado en Task 9), Task 2 Step 2 (LICENSE/NOTICE).
 5. **Proporción:** plan acotado a un milestone (6 tasks), no a todo el spec — el spec completo se cubre en planes futuros, uno por subsistema restante.

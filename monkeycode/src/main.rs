@@ -17,8 +17,8 @@ use monkeycode_vt::{Cell, Vt};
 /// non-blocking, so without a cap a command that floods output (`yes`,
 /// `cat` on a huge file) would pin this thread reading forever before a
 /// frame ever gets a chance to render — this bounds that without needing
-/// a channel/thread at all (see `docs/.../design.md`'s backpressure
-/// Review Focus item).
+/// a channel/thread at all (see the M0 plan's backpressure Review Focus
+/// item).
 const MAX_PTY_READS_PER_TICK: usize = 64;
 const PTY_READ_CHUNK_SIZE: usize = 4096;
 const WAIT_MS: u64 = 10;

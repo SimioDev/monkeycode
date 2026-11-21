@@ -62,7 +62,7 @@ Se evaluaron 4 caminos:
 
 ## Arquitectura (capas, de abajo hacia arriba)
 
-1. **PTY + motor VT** — `alacritty_terminal` vendoreado: maneja el pseudo-terminal, parsea secuencias de escape, mantiene el grid de celdas y el scrollback.
+1. **PTY + motor VT** — `monkeycode_pty` maneja el pseudo-terminal (spawn de shell vía `nix::pty::forkpty`), independiente de `alacritty_terminal`; `alacritty_terminal` vendoreado parsea secuencias de escape, mantiene el grid de celdas y el scrollback.
 2. **Capa de shell-integration** — escucha los marcadores OSC 133 que emite el prompt (inicio/fin de comando, exit code) para saber dónde empieza y termina cada "block".
 3. **Modelo de blocks** — agrupa (comando, output, exit code, timestamp) como unidad; permite navegar, copiar un block entero, limpiar scrollback por block.
 4. **Paneles (tabs + splits)** — una sola ventana. Cada tab (`Ctrl+Shift+T`) es la raíz de un árbol de splits horizontal/vertical anidado (`Ctrl+Shift+E`/`Ctrl+Shift+O`), igual que Terminator hoy. Sin multi-ventana — confirmado por Nestor. Modo broadcast (mandar el mismo input a varios paneles seleccionados); layouts guardados en disco.
