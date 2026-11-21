@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "monkeycode_vt",
+    "monkeycode_pty",
+    "monkeycode_renderer",
+    "monkeycode_config",
+    "monkeycode_panel",
+    "monkeycode",
+]

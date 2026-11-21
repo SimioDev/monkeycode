@@ -1,0 +1,363 @@
+# MonkeyCode M0 — Esqueleto que camina — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Una ventana nativa en Linux/GNOME/Wayland, renderizada por GPU, donde corre una sesión real de zsh — tipear, ver el prompt de starship, ejecutar comandos, ver su output — sin tabs, splits, Blocks, panel Claude ni quick-terminal todavía. Es la base sobre la que se construye todo lo demás.
+
+**Architecture:** Workspace Cargo con 6 crates separados por responsabilidad (núcleo VT vendoreado, PTY, renderer wgpu+glyphon, config TOML, panel — stub en M0 —, binario). El binario conecta: PTY produce bytes → núcleo VT los parsea a una grilla de celdas → renderer dibuja la grilla cada frame; el teclado de winit escribe bytes de vuelta al PTY.
+
+**Tech Stack:** Rust (edición 2021+), `alacritty_terminal` 0.25.1 vendoreado (Apache-2.0), `wgpu`, `glyphon`, `winit`, `toml` + `serde`.
+
+**Spec:** `/home/gopenux/Desktop/Projects/personal/monkeycode/docs/2026-11-20-monkeycode-design.md`
+
+## Global Constraints
+
+- Linux/Wayland (GNOME) únicamente — nada de código condicional para Windows/macOS en v1.
+- Sin sudo local — todo build/instalación vía `cargo`/`rustup` en user space.
+- Shell por defecto: `$SHELL` del entorno, fallback `/bin/zsh` si no está seteada.
+- Licencia del código vendoreado de Alacritty: **Apache-2.0**. Obligatorio en el repo: archivo `LICENSE` completo de Alacritty, archivo `NOTICE` propagado si Alacritty tiene uno, y cada archivo vendoreado que se modifique debe llevar un comentario visible al inicio indicando que fue modificado respecto al original.
+- No tocar `~/.zshrc`/`starship.toml` en este plan (M0 no necesita OSC 133 todavía — eso es un plan posterior, de Blocks).
+- Commits frecuentes, uno por step de "Commit" — mensaje en inglés, imperativo, sin firma ni atribución añadida por el agente.
+
+## Review Focus
+
+- **Input no-ASCII (acentos, ñ):** Nestor escribe en español. Si el parser VT o el renderer asumen 1 byte = 1 columna, "ñ"/tildes rompen el grid o el cursor se desalinea. Cubierto en Task 2 (feed de UTF-8 multibyte) y Task 6 (input de teclado con layout ES).
+- **Resize de ventana sin avisar al PTY:** si el usuario cambia el tamaño de la ventana y el PTY no recibe `SIGWINCH` con las nuevas filas/columnas, apps como `vim`/`htop` quedan dibujando con el tamaño viejo. Cubierto en Task 3 y Task 6.
+- **El shell hijo termina (usuario hace `exit` o mata el proceso):** la app no debe crashear ni quedar colgada esperando un PTY muerto. Cubierto en Task 3.
+- **Output del PTY más rápido que el render (`yes`, `cat archivo-grande`):** si no hay backpressure, el canal entre el hilo lector del PTY y el loop de render puede crecer sin límite. Cubierto en Task 3 y Task 6.
+- **Vendoring sin cumplir Apache-2.0:** si se copia el código de Alacritty sin LICENSE/NOTICE/marcado de archivos modificados, el repo queda en infracción de licencia desde el primer commit. Cubierto en Task 2.
+
+---
+
+### Task 1: Workspace scaffold
+
+**Files:**
+- Create: `Cargo.toml` (workspace root)
+- Create: `monkeycode_vt/Cargo.toml`, `monkeycode_vt/src/lib.rs` (stub)
+- Create: `monkeycode_pty/Cargo.toml`, `monkeycode_pty/src/lib.rs` (stub)
+- Create: `monkeycode_renderer/Cargo.toml`, `monkeycode_renderer/src/lib.rs` (stub)
+- Create: `monkeycode_config/Cargo.toml`, `monkeycode_config/src/lib.rs` (stub)
+- Create: `monkeycode_panel/Cargo.toml`, `monkeycode_panel/src/lib.rs` (stub, vacío — se implementa en un plan posterior)
+- Create: `monkeycode/Cargo.toml`, `monkeycode/src/main.rs` (stub `fn main() {}`)
+- Create: `.gitignore` (`/target`, `Cargo.lock` si se decide no versionarlo — versionar sí, es un binario final, así que NO ignorarlo)
+
+**Interfaces:**
+- Produces: workspace que compila; cada crate stub expone un `pub fn placeholder() {}` temporal, reemplazado en su propio task.
+
+- [ ] **Step 1: `git init` y commit vacío inicial**
+
+```bash
+cd /home/gopenux/Desktop/Projects/personal/monkeycode
+git init
+git commit --allow-empty -m "chore: init repository"
+```
+
+- [ ] **Step 2: Crear `.gitignore` con `/target`**
+
+- [ ] **Step 3: Crear `Cargo.toml` workspace raíz**
+
+```toml
+[workspace]
+resolver = "2"
+members = ["monkeycode_vt", "monkeycode_pty", "monkeycode_renderer", "monkeycode_config", "monkeycode_panel", "monkeycode"]
+```
+
+- [ ] **Step 4: Crear los 6 sub-crates con `cargo new --lib <nombre>` (los 5 libs) y `cargo new --bin monkeycode`**
+
+- [ ] **Step 5: Verificar que el workspace compila**
+
+Run: `cargo build --workspace`
+Expected: compila sin errores (6 crates, todos vacíos/stub).
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add -A
+git commit -m "chore: scaffold cargo workspace with 6 crates"
+```
+
+---
+
+### Task 2: `monkeycode_vt` — vendorear alacritty_terminal 0.25.1
+
+**Files:**
+- Create: `monkeycode_vt/vendor/LICENSE` (texto completo Apache-2.0 de Alacritty)
+- Create: `monkeycode_vt/vendor/NOTICE` (si Alacritty publica uno; si no existe upstream, documentar en el commit que no aplica)
+- Create: `monkeycode_vt/src/vendored/` (fuente copiada de `alacritty_terminal` 0.25.1: parser, grid, modos, etc.)
+- Create: `monkeycode_vt/src/lib.rs` (API pública envolvente)
+- Test: `monkeycode_vt/tests/feed_basic.rs`
+
+**Interfaces:**
+- Produces:
+  - `pub struct Vt` — instancia del motor VT.
+  - `pub fn Vt::new(rows: u16, cols: u16) -> Vt`
+  - `pub fn Vt::feed(&mut self, bytes: &[u8])` — alimenta bytes crudos (incluye UTF-8 multibyte) al parser.
+  - `pub fn Vt::cell(&self, row: u16, col: u16) -> Cell` donde `Cell { c: char, fg: Rgb, bg: Rgb }` (tipos mínimos, sin bold/italic todavía — eso lo exige un plan posterior si hace falta).
+  - `pub fn Vt::resize(&mut self, rows: u16, cols: u16)`
+
+- [ ] **Step 1: Copiar el código fuente de `alacritty_terminal` 0.25.1 a `monkeycode_vt/src/vendored/`**
+
+Descargar el tag `v0.25.1` del repo de Alacritty (`alacritty_terminal/src/`), copiar tal cual. Añadir al inicio de cada archivo copiado un comentario: `// Vendored from alacritty_terminal 0.25.1 (Apache-2.0), unmodified unless noted.` En los que sí se toquen (si hace falta algún ajuste de API para esta integración), cambiar el comentario a `..., modified: <qué y por qué>`.
+
+- [ ] **Step 2: Añadir `LICENSE` y `NOTICE` (si aplica) de Alacritty en `monkeycode_vt/vendor/`**
+
+- [ ] **Step 3: Escribir el test que falla primero**
+
+```rust
+// monkeycode_vt/tests/feed_basic.rs
+#[test]
+fn feed_ansi_color_and_utf8() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10);
+    vt.feed(b"A\x1b[31mB\x1b[0mC\xc3\xb1"); // 'A', 'B' rojo, 'C', 'ñ'
+    assert_eq!(vt.cell(0, 0).c, 'A');
+    assert_eq!(vt.cell(0, 1).c, 'B');
+    assert_eq!(vt.cell(0, 1).fg, monkeycode_vt::Rgb { r: 255, g: 0, b: 0 }); // rojo ANSI estándar
+    assert_eq!(vt.cell(0, 2).c, 'C');
+    assert_eq!(vt.cell(0, 3).c, 'ñ');
+}
+```
+
+- [ ] **Step 4: Run test, verificar que falla**
+
+Run: `cargo test -p monkeycode_vt feed_ansi_color_and_utf8`
+Expected: FAIL (API `Vt`/`Rgb`/`feed`/`cell` no existen todavía)
+
+- [ ] **Step 5: Implementar `lib.rs`** envolviendo el `Term`/`Grid` vendoreado para exponer exactamente `Vt::new`, `Vt::feed`, `Vt::cell`, `Vt::resize`, `Rgb`, `Cell` como arriba.
+
+- [ ] **Step 6: Run test, verificar que pasa**
+
+Run: `cargo test -p monkeycode_vt feed_ansi_color_and_utf8`
+Expected: PASS
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add monkeycode_vt
+git commit -m "feat(vt): vendor alacritty_terminal 0.25.1 and wrap minimal Vt API"
+```
+
+---
+
+### Task 3: `monkeycode_pty` — spawn de shell real
+
+**Files:**
+- Create: `monkeycode_pty/src/lib.rs`
+- Test: `monkeycode_pty/tests/spawn_echo.rs`
+
+**Interfaces:**
+- Consumes: nada de otros crates propios (usa una crate externa de PTY en Unix, p.ej. la que ya trae vendoreada `alacritty_terminal` para esto, o `rustix`/`nix` si el wrapper de Task 2 no la expone — decisión del implementador, documentar cuál se usó).
+- Produces:
+  - `pub struct Pty` — proceso hijo + file descriptors.
+  - `pub fn Pty::spawn(rows: u16, cols: u16) -> io::Result<Pty>` — lanza `$SHELL` (fallback `/bin/zsh`) en un PTY del tamaño dado.
+  - `pub fn Pty::read(&mut self, buf: &mut [u8]) -> io::Result<usize>` — lectura no bloqueante u ofrece un canal/hilo propio (decisión del implementador; documentar).
+  - `pub fn Pty::write(&mut self, bytes: &[u8]) -> io::Result<()>`
+  - `pub fn Pty::resize(&mut self, rows: u16, cols: u16)` — debe emitir `SIGWINCH` al proceso hijo.
+  - `pub fn Pty::try_wait(&mut self) -> Option<ExitStatus>` — para detectar que el hijo terminó sin bloquear.
+
+- [ ] **Step 1: Escribir el test que falla primero**
+
+```rust
+// monkeycode_pty/tests/spawn_echo.rs
+#[test]
+fn spawn_shell_and_run_command() {
+    let mut pty = monkeycode_pty::Pty::spawn(24, 80).unwrap();
+    pty.write(b"echo monkeycode-ok\n").unwrap();
+    let mut out = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut buf = [0u8; 4096];
+    while std::time::Instant::now() < deadline && !String::from_utf8_lossy(&out).contains("monkeycode-ok\n") {
+        if let Ok(n) = pty.read(&mut buf) {
+            out.extend_from_slice(&buf[..n]);
+        }
+    }
+    assert!(String::from_utf8_lossy(&out).contains("monkeycode-ok"));
+}
+```
+
+- [ ] **Step 2: Run test, verificar que falla**
+
+Run: `cargo test -p monkeycode_pty spawn_shell_and_run_command`
+Expected: FAIL (crate `Pty` no existe)
+
+- [ ] **Step 3: Implementar `Pty` con las firmas de arriba.** Resolución de shell: `std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())`.
+
+- [ ] **Step 4: Run test, verificar que pasa**
+
+Run: `cargo test -p monkeycode_pty spawn_shell_and_run_command`
+Expected: PASS
+
+- [ ] **Step 5: Escribir test de hijo terminado (no debe panicar)**
+
+```rust
+#[test]
+fn try_wait_after_exit_does_not_panic() {
+    let mut pty = monkeycode_pty::Pty::spawn(24, 80).unwrap();
+    pty.write(b"exit\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let _ = pty.try_wait(); // no debe panicar ni bloquear
+}
+```
+
+- [ ] **Step 6: Run test, verificar que pasa (o ajustar implementación hasta que pase)**
+
+Run: `cargo test -p monkeycode_pty try_wait_after_exit_does_not_panic`
+Expected: PASS
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add monkeycode_pty
+git commit -m "feat(pty): spawn user shell with resize and exit handling"
+```
+
+---
+
+### Task 4: `monkeycode_config` — carga de configuración mínima
+
+**Files:**
+- Create: `monkeycode_config/src/lib.rs`
+- Test: `monkeycode_config/tests/load.rs`
+- Test fixture: `monkeycode_config/tests/fixtures/sample.toml`
+
+**Interfaces:**
+- Produces:
+  - `pub struct Config { pub font_family: String, pub font_size: f32, pub colors: Theme }`
+  - `pub struct Theme { pub background: Rgb, pub foreground: Rgb }` (reusa `monkeycode_vt::Rgb` o define el suyo — documentar cuál).
+  - `pub fn Config::default() -> Config` — valores: `font_family = "monospace"`, `font_size = 13.0`, tema oscuro básico.
+  - `pub fn Config::load_or_default(path: &std::path::Path) -> Config` — si el archivo no existe o no parsea, devuelve `Config::default()` sin panicar.
+
+- [ ] **Step 1: Escribir fixture `sample.toml`**
+
+```toml
+font_family = "JetBrains Mono"
+font_size = 14.0
+
+[colors]
+background = "#1e1e2e"
+foreground = "#cdd6f4"
+```
+
+- [ ] **Step 2: Escribir el test que falla primero**
+
+```rust
+#[test]
+fn loads_valid_toml() {
+    let cfg = monkeycode_config::Config::load_or_default(std::path::Path::new("tests/fixtures/sample.toml"));
+    assert_eq!(cfg.font_family, "JetBrains Mono");
+    assert_eq!(cfg.font_size, 14.0);
+}
+
+#[test]
+fn missing_file_returns_default() {
+    let cfg = monkeycode_config::Config::load_or_default(std::path::Path::new("tests/fixtures/does-not-exist.toml"));
+    assert_eq!(cfg.font_family, "monospace");
+}
+```
+
+- [ ] **Step 3: Run tests, verificar que fallan**
+
+Run: `cargo test -p monkeycode_config`
+Expected: FAIL
+
+- [ ] **Step 4: Implementar `Config`/`Theme` con `serde`+`toml`, parseo de color hex `"#rrggbb"` a `Rgb`.**
+
+- [ ] **Step 5: Run tests, verificar que pasan**
+
+Run: `cargo test -p monkeycode_config`
+Expected: PASS
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add monkeycode_config
+git commit -m "feat(config): load font/theme from TOML with safe defaults"
+```
+
+---
+
+### Task 5: `monkeycode_renderer` — atlas de glifos con glyphon
+
+**Files:**
+- Create: `monkeycode_renderer/src/lib.rs`
+- Test: `monkeycode_renderer/tests/atlas.rs`
+
+**Interfaces:**
+- Consumes: `monkeycode_vt::Cell` (Task 2), `monkeycode_config::Config` (Task 4) para fuente/tamaño/colores.
+- Produces:
+  - `pub struct Renderer` — wrapper sobre `wgpu::Surface` + `glyphon` (`TextAtlas`, `TextRenderer`, `FontSystem`).
+  - `pub fn Renderer::new(window: &winit::window::Window, config: &monkeycode_config::Config) -> Renderer`
+  - `pub fn Renderer::render(&mut self, cells: &[monkeycode_vt::Cell], rows: u16, cols: u16)` — dibuja un frame.
+  - `pub fn Renderer::glyph_count_for_ascii(&self) -> usize` — función auxiliar testeable sin ventana real: construye el atlas para el rango ASCII imprimible (32..127) y devuelve cuántos glifos únicos cachea.
+
+- [ ] **Step 1: Escribir el test que falla primero (parte testeable sin GPU real headless)**
+
+```rust
+#[test]
+fn ascii_atlas_has_95_printable_glyphs() {
+    let r = monkeycode_renderer::Renderer::glyph_count_for_ascii_standalone("monospace", 13.0);
+    assert_eq!(r, 95); // 0x20..=0x7E inclusive
+}
+```
+
+- [ ] **Step 2: Run test, verificar que falla**
+
+Run: `cargo test -p monkeycode_renderer`
+Expected: FAIL
+
+- [ ] **Step 3: Implementar `glyph_count_for_ascii_standalone` usando `glyphon::FontSystem` sin requerir `wgpu::Surface` (shaping puro).** Luego implementar `Renderer::new`/`Renderer::render` (estos dos no llevan test automatizado — requieren ventana real; se verifican manualmente en Task 6).
+
+- [ ] **Step 4: Run test, verificar que pasa**
+
+Run: `cargo test -p monkeycode_renderer`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add monkeycode_renderer
+git commit -m "feat(renderer): wgpu+glyphon surface setup and glyph atlas"
+```
+
+---
+
+### Task 6: `monkeycode` binario — ensamblado + verificación manual
+
+**Files:**
+- Modify: `monkeycode/src/main.rs`
+- Create: `monkeycode/README.md` (cómo correrlo y qué verificar a mano)
+
+**Interfaces:**
+- Consumes: `monkeycode_vt::Vt` (Task 2), `monkeycode_pty::Pty` (Task 3), `monkeycode_config::Config` (Task 4), `monkeycode_renderer::Renderer` (Task 5).
+
+- [ ] **Step 1: Implementar `main()`:** crea ventana `winit`, carga `Config::load_or_default`, crea `Pty::spawn`, crea `Vt::new` del tamaño inicial de la ventana en celdas, crea `Renderer::new`. Hilo separado lee del `Pty` y manda los bytes al loop principal por canal (`std::sync::mpsc`, bounded, para backpressure — ver Review Focus). En el loop de eventos de winit: evento de teclado → bytes a `Pty::write`; evento de resize → recalcular filas/columnas → `Vt::resize` + `Pty::resize`; cada frame → drenar canal del PTY → `Vt::feed` → `Renderer::render`.
+
+- [ ] **Step 2: Escribir `README.md` con la verificación manual:**
+
+```markdown
+## Verificar M0 a mano
+1. `cargo run -p monkeycode`
+2. Debe abrir una ventana y verse el prompt de zsh/starship.
+3. Escribir `echo hola ñ` + Enter → debe verse "hola ñ" en el output, sin desalinear el cursor.
+4. Redimensionar la ventana → correr `htop` o `vim` → debe redibujar al tamaño nuevo, no al viejo.
+5. Escribir `exit` → la ventana no debe crashear (puede cerrarse o quedar en blanco, pero sin panic en la terminal donde se lanzó `cargo run`).
+6. Correr `yes | head -100000` → no debe trabarse ni crecer memoria sin límite.
+```
+
+- [ ] **Step 3: Ejecutar la verificación manual completa (los 6 puntos de arriba) y confirmar cada uno.**
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add monkeycode
+git commit -m "feat: wire vt, pty, config and renderer into a working terminal window"
+```
+
+---
+
+## Self-Review
+
+1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
+2. **Steps:** cada step de test/código tiene firma o aserciones concretas; ningún step dice "manejar casos borde" sin especificar cuáles.
+3. **Consistencia de tipos:** `Cell`/`Rgb` se definen en `monkeycode_vt` (Task 2) y se reusan tal cual en `monkeycode_config` (Task 4, Theme) y `monkeycode_renderer` (Task 5) — mismo nombre en los tres.
+4. **Review Focus:** los 5 puntos (UTF-8/ñ, resize+SIGWINCH, hijo terminado, backpressure, licencia Apache-2.0) tienen test o step dedicado: Task 2 Step 3 (ñ), Task 3 Steps 1 y 5 (resize vía Pty::resize — verificado en Task 6 Step 3.4; hijo terminado), Task 6 Step 1 (canal bounded = backpressure, verificado a mano en Task 6 Step 3.6), Task 2 Step 2 (LICENSE/NOTICE).
+5. **Proporción:** plan acotado a un milestone (6 tasks), no a todo el spec — el spec completo se cubre en planes futuros, uno por subsistema restante.

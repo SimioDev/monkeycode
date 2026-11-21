@@ -1,0 +1,97 @@
+# MonkeyCode — diseño
+
+## Intención y por qué
+
+Nestor usa Terminator a diario (Ubuntu 24.04, GNOME, Wayland, zsh+oh-my-zsh+starship). MonkeyCode lo reemplaza como terminal diario: mismo hábito de splits/atajos que ya domina, pero con render GPU moderno, diseño personalizable y una integración directa con Claude Code que ningún terminal actual tiene nativa (Warp la tiene con su propia IA, no con Claude).
+
+Uso: 100% personal, un solo usuario, una sola máquina. No es producto para terceros (si eso cambia más adelante, es una decisión nueva, no asumida aquí).
+
+## Objetivos
+
+- Reemplazar Terminator sin perder: splits en grid anidado, broadcast de input a varios paneles, atajos musculares ya aprendidos.
+- Extremadamente rápido: render GPU, sin Electron/webview, sin intérprete pesado en el camino crítico de dibujar texto.
+- Diseño moderno: temas con transparencia/blur, tipografía con ligatures, fácil de cambiar sin recompilar.
+- Blocks estilo Warp: agrupar cada comando+output como unidad navegable (copiar, saltar entre bloques, limpiar scrollback por bloque).
+- Integración nativa con Claude: atajo que toma el bloque actual (comando+salida) y lo manda a Claude Code (`cc`/`claude` ya instalado) — explicar error, sugerir el próximo comando — sin salir del terminal.
+- Quick-terminal estilo Ghostty: overlay global con hotkey, para consultas rápidas sin levantar ventana nueva.
+
+## No-objetivos (v1)
+
+- Cross-platform. Solo Linux/Wayland (GNOME), la única plataforma real de Nestor.
+- Multiplexor remoto tipo WezTerm (sesiones que sobreviven a cierre de red/SSH persistente). Si hace falta, sigue usando `tmux` por ahora.
+- Graphics protocol (imágenes inline tipo Kitty/Sixel). Deseable, pero v2.
+- Sistema de plugins WASM tipo Zellij. v1 es código fijo; extensibilidad real queda para cuando el core esté probado en uso diario.
+- IA propia. MonkeyCode no habla con ningún modelo directo — invoca el `claude` CLI que ya existe en el equipo.
+
+## Anti-objetivos (que esto fallaría si pasa)
+
+- Que termine más lento o más pesado que Terminator (benchmarks públicos muestran que un GPU terminal mal hecho puede ser más lento que uno sin GPU — Kitty es el ejemplo citado).
+- Que rompa flujo real: si un atajo de Terminator no tiene equivalente directo, Nestor vuelve a Terminator y el proyecto muere de abandono.
+- Que dependa de una crate que cambie de API cada dos releases sin aviso (riesgo real detectado en `alacritty_terminal`: pasó de 0.10 a 0.25 con cambios de dependencias en cada salto).
+
+## Restricciones
+
+- Sin sudo local → todo via `cargo`/`rustup` en user space, nada que pida root para compilar o instalar.
+- Wayland nativo (GNOME) — usar `winit` con backend wayland, evitar forzar XWayland.
+- MonkeyCode es solo el emulador; el shell y el prompt (zsh+oh-my-zsh+starship) siguen siendo los mismos, sin tocar su comportamiento. **Investigado:** starship no emite OSC 133 por defecto ni tiene opción para activarlo. Hace falta un snippet chico en `.zshrc` (hooks `precmd`/`preexec` vía `add-zsh-hook`, registrado DESPUÉS de `eval "$(starship init zsh)"`, no toca `starship.toml` ni pisa sus hooks). Sin esto, Blocks se degrada a heurística sin exit code fiable. **Pendiente de Nestor:** autorizar esa adición a `.zshrc` (ver "Preguntas abiertas").
+
+## Approaches (ya decidido en conversación)
+
+Se evaluaron 4 caminos:
+
+1. **Elegido** — núcleo VT de `alacritty_terminal` + renderer propio en `wgpu` + UI/chrome propio.
+2. Núcleo `rio-vt` + renderer `Sugarloaf` (de Rio) — plan B si (1) da problemas de API.
+3. Mismo que (1)/(2) + runtime de plugins WASM tipo Zellij — descartado para v1, demasiado trabajo antes de validar el core.
+4. Forkear/skinnear WezTerm o Ghostty y meter la capa de IA/diseño vía su sistema de plugins — descartado: ninguno de los dos deja controlar el pixel para dibujar Blocks propios ni UI de IA embebida.
+
+### Por qué (1) cumple lo pedido por Nestor (100% modificable, reusable, sin líos de licencia, gratis, que valga la pena)
+
+- **Licencia:** `alacritty_terminal` y Alacritty son **Apache-2.0** (no MIT como se dijo en la conversación — corrijo acá). Apache-2.0 es permisiva: se puede modificar, redistribuir, usar en cualquier proyecto propio sin copyleft, sin pagar nada, sin pedir permiso. Única obligación real: mantener el aviso de licencia/autoría de las partes que vienen de Alacritty. Cero fricción legal para uso 100% personal.
+- **Modificable al 100%:** es código Rust normal, vendoreado (copiado al repo, no solo linkeado como dependencia externa) para poder tocar lo que haga falta sin esperar upstream.
+- **Reusable y que valga la pena:** es el núcleo VT en Rust más maduro que existe — varios terminales nuevos (no solo MonkeyCode) nacieron reusando exactamente esta pieza porque reescribir un parser VT100/xterm correcto desde cero son meses de trabajo solo en corregir casos raros (vim, tmux, htop, unicode, bidi).
+- **Riesgo real y cómo se cubre:** la API de la crate cambia fuerte entre versiones (0.10→0.25 con churn de dependencias). Por eso se vendorea una versión fija en vez de depender de crates.io con `^0.x` — así ningún `cargo update` externo rompe el build sin que Nestor decida actualizar.
+
+## Arquitectura (capas, de abajo hacia arriba)
+
+1. **PTY + motor VT** — `alacritty_terminal` vendoreado: maneja el pseudo-terminal, parsea secuencias de escape, mantiene el grid de celdas y el scrollback.
+2. **Capa de shell-integration** — escucha los marcadores OSC 133 que emite el prompt (inicio/fin de comando, exit code) para saber dónde empieza y termina cada "block".
+3. **Modelo de blocks** — agrupa (comando, output, exit code, timestamp) como unidad; permite navegar, copiar un block entero, limpiar scrollback por block.
+4. **Paneles (tabs + splits)** — una sola ventana. Cada tab (`Ctrl+Shift+T`) es la raíz de un árbol de splits horizontal/vertical anidado (`Ctrl+Shift+E`/`Ctrl+Shift+O`), igual que Terminator hoy. Sin multi-ventana — confirmado por Nestor. Modo broadcast (mandar el mismo input a varios paneles seleccionados); layouts guardados en disco.
+5. **Renderer** — `wgpu` (Vulkan en Linux), atlas de glifos para texto, un shader por tema para efectos (transparencia, blur, cursor animado). Librería de texto: a decidir entre `cosmic-text` y `glyphon` (ver "Queda para el builder").
+6. **Ventana/eventos** — `winit`, backend Wayland. **Riesgo investigado:** winit en Wayland es funcional (lo usan Alacritty/Rio en producción) pero su punto débil real es teclado/IME — dead keys y layouts no-US (tu caso: acentos/ñ) tienen issues abiertos y vigentes (Zed #9207, winit #1497). Decisión: arrancar con winit para salir rápido, pero la capa de input de teclado se diseña desacoplada desde el día uno, para poder caer a `smithay-client-toolkit`/`wayland-client` directo (como hizo Rio con su fork `rio-window`) si los acentos/ñ fallan en la práctica. No se audita CSD/decoraciones nativas en v1 — las de winit por defecto alcanzan.
+7. **Capa Claude** — atajo (`Ctrl+Shift+A` o similar, remapeable) que toma el block activo (o el seleccionado) y lo pasa como contexto a una llamada `claude -p "<prompt>"` con el bloque adjunto; muestra la respuesta en un panel lateral dentro de la misma ventana, no en un panel de SO aparte.
+8. **Quick-terminal** — ventana overlay separada (misma engine/binario, estado compartido — ver "Mi llamada" abajo). Hotkey global: doble vía, igual que resuelven Guake/Tilix/el propio Ghostty en GNOME — (a) intento nativo vía portal `GlobalShortcuts` de xdg-desktop-portal (crate `ashpd`, GNOME lo soporta desde 2025); (b) fallback obligatorio: comando `monkeycode --toggle-quick-terminal` que habla por D-Bus/socket con la instancia ya corriendo, para que lo bindees vos mismo en GNOME Settings → Atajos personalizados si el portal falla o no está disponible en tu sesión.
+9. **Config** — TOML con hot-reload (igual de legible que su config actual de zsh/starship), keybindings por defecto calcados de Terminator, temas como archivos TOML separados intercambiables sin recompilar.
+
+## Decisiones cerradas tras investigación (2026-11-20)
+
+- **Texto/renderer:** `glyphon` (capa de texto sobre wgpu, mantenida por el autor de wgpu). Hereda shaping con ligatures (rustybuzz) y emoji a color (swash) de `cosmic-text`, se integra directo en el render pass de wgpu sin pases extra. Se descarta `swash+fontdue` a mano (fontdue no shapea ni da emoji color, sería reimplementar lo que glyphon ya resuelve).
+- **Versión de `alacritty_terminal` a vendorear:** 0.25.1 (última estable confirmada, no release-candidate). Patrón de vendoring/fork confirmado como práctica habitual — lo hacen Zed, egui_term, iced_term, Rio. Gotcha conocido en esa serie: `Options::hold` reemplazado por `Options::drain_on_exit` (cambia semántica de PTY al salir el proceso hijo).
+- **Obligaciones Apache-2.0 al vendorear** (verificadas, no genéricas): (1) incluir el archivo LICENSE completo, (2) mantener intactos los avisos de copyright/patente/marca ya presentes en los archivos originales, (3) marcar visiblemente dentro de cada archivo modificado que fue modificado, (4) propagar el archivo NOTICE de Alacritty si existe. No obliga a relicenciar MonkeyCode — puede quedar privado o bajo otra licencia.
+- **OSC 133 / Blocks:** snippet de `.zshrc` con `add-zsh-hook` (visto arriba, en Restricciones) — A+C+D (prompt_start, command_start, command_finished con exit code) alcanza para agrupar comando+output; el marcador B (fin de prompt) se deja fuera por ahora, depende de cómo arma el PROMPT starship en cada ciclo y no hace falta para el caso de uso.
+- **Blur de fondo en GNOME/Wayland:** GNOME no composita blur de ventanas de terceros — se hace "blur falso" (captura del fondo + shader propio), igual que Kitty/Alacritty. Mi llamada, no requiere confirmación.
+- **Llamada a Claude:** streaming, no bloqueante — corre en thread/task aparte, manda tokens a la UI por canal, el loop de render de wgpu nunca espera la respuesta completa. Mi llamada.
+- **Quick-terminal:** mismo binario, ventana nueva, estado (PTYs) compartido con la instancia principal — no proceso aparte con IPC, para no duplicar complejidad en v1. Mi llamada.
+- **Atajos por defecto:** se calcan de los defaults reales de Terminator (confirmé que tu `~/.config/terminator/config` no tiene keybindings custom — usás los de fábrica): `Ctrl+Shift+E` split vertical, `Ctrl+Shift+O` split horizontal, `Ctrl+Shift+W` cerrar, `Alt+flechas` moverse entre paneles, `Ctrl+Shift+X` zoom de pane, `Super+G`/`Ctrl+Shift+G` broadcast (todos/grupo), `Ctrl+Shift+T` tab nueva. Todos remapeables en el TOML.
+
+## Preguntas resueltas por Nestor (2026-11-20)
+
+1. **Snippet en `.zshrc` para OSC 133:** autorizado.
+2. **Arquitectura de paneles:** una sola ventana, tabs (`Ctrl+Shift+T`) + splits anidados (`Ctrl+Shift+E`/`Ctrl+Shift+O`) dentro de cada tab, como Terminator. Sin multi-ventana.
+
+## Estructura del workspace Rust (decidida, investigada contra Alacritty/Rio/Zed)
+
+Patrón: núcleo VT vendoreado aislado en su propio crate (mínimos parches vs upstream, para poder diffear contra `alacritty_terminal` 0.25.1 al actualizar), nunca mezclado con renderer ni config — Alacritty ya separa núcleo/config así, Rio lleva el patrón al extremo con ~15 crates.
+
+1. `monkeycode_vt` — núcleo VT vendoreado de `alacritty_terminal` 0.25.1, parches locales documentados.
+2. `monkeycode_config` — parseo/schema TOML + validación, hot-reload.
+3. `monkeycode_renderer` — wgpu + glyphon, grid→glifos.
+4. `monkeycode_pty` — spawn de shell/PTY.
+5. `monkeycode_panel` — integración panel lateral con Claude Code CLI (proceso externo, streaming).
+6. `monkeycode` (binario) — winit + ensamblado de todo lo anterior, modelo de tabs/splits, quick-terminal, hotkeys.
+
+## Queda para el builder (detalle menor, no cambia el diseño)
+
+- Esquema TOML final (nombres de claves) — mientras sea coherente y documentado.
+- Atajo exacto para "mandar block a Claude" — cualquier combinación libre que no choque con las ya usadas por GNOME/zsh sirve.
+- Punto exacto de corte para decidir si hace falta caer a `smithay-client-toolkit` por temas de teclado/IME (criterio: si acentos/ñ/dead-keys fallan en pruebas reales con winit).
