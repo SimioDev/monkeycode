@@ -40,7 +40,7 @@ use event::VoidListener;
 use grid::Dimensions;
 use index::{Column, Line, Point};
 use term::test::TermSize;
-use term::{Config, Term};
+use term::{Config, Term, TermDamage};
 use vte::ansi::{Color, NamedColor};
 
 /// Plain RGB color: publicly constructible, no alacritty-internal context
@@ -59,6 +59,17 @@ pub struct Cell {
     pub c: char,
     pub fg: Rgb,
     pub bg: Rgb,
+}
+
+/// Which grid lines changed since the last `Vt::reset_damage` call.
+///
+/// `Full` means every line must be considered changed (e.g. after a resize
+/// or scroll); `Partial` lists each changed line as `(row, left_col,
+/// right_col)`, both columns inclusive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Damage {
+    Full,
+    Partial(Vec<(u16, u16, u16)>),
 }
 
 const FALLBACK_FOREGROUND: Rgb = Rgb {
@@ -144,6 +155,27 @@ impl Vt {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let size = TermSize::new(cols as usize, rows as usize);
         self.term.resize(size);
+    }
+
+    /// Which lines changed since the last call to `reset_damage` (or since
+    /// construction, if never called). Requires `&mut self`: the underlying
+    /// engine updates its own cursor-tracking state as part of computing
+    /// this.
+    pub fn damaged_lines(&mut self) -> Damage {
+        match self.term.damage() {
+            TermDamage::Full => Damage::Full,
+            TermDamage::Partial(lines) => Damage::Partial(
+                lines
+                    .map(|bounds| (bounds.line as u16, bounds.left as u16, bounds.right as u16))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Clear the damage state tracked since the last call (or construction),
+    /// so the next `damaged_lines` call reports only what changes from here.
+    pub fn reset_damage(&mut self) {
+        self.term.reset_damage();
     }
 }
 
