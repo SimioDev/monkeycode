@@ -20,16 +20,8 @@ use monkeycode_vt::{Cell, Vt};
 const MAX_PTY_READS_PER_TICK: usize = 64;
 const PTY_READ_CHUNK_SIZE: usize = 4096;
 
-/// Rough monospace cell metrics used only to turn a window's pixel size
-/// into a terminal row/column count. Not tied to the renderer's actual
-/// glyph metrics yet — good enough for M0, revisited once real font
-/// metrics are threaded through.
-fn cell_size_px(font_size: f32) -> (f32, f32) {
-    (font_size * 0.6, font_size * 1.25)
-}
-
-fn size_to_grid(width: u32, height: u32, font_size: f32) -> (u16, u16) {
-    let (cell_w, cell_h) = cell_size_px(font_size);
+fn size_to_grid(width: u32, height: u32, cell_size: (f32, f32)) -> (u16, u16) {
+    let (cell_w, cell_h) = cell_size;
     let cols = ((width as f32 / cell_w).floor() as u16).max(1);
     let rows = ((height as f32 / cell_h).floor() as u16).max(1);
     (rows, cols)
@@ -43,10 +35,13 @@ struct App {
     pty: Pty,
     rows: u16,
     cols: u16,
+    cell_size: (f32, f32),
 }
 
 impl App {
     fn new(config: Config) -> App {
+        let cell_size = Renderer::measure_cell_size(&config.font_family, config.font_size);
+
         // Default starting grid before we have a real window size; the
         // first Resized event (always delivered before first draw on
         // winit/Wayland) corrects this to the window's actual size.
@@ -61,6 +56,7 @@ impl App {
             pty,
             rows,
             cols,
+            cell_size,
         }
     }
 
@@ -104,7 +100,7 @@ impl App {
             renderer.resize(width, height);
         }
 
-        let (rows, cols) = size_to_grid(width, height, self.config.font_size);
+        let (rows, cols) = size_to_grid(width, height, self.cell_size);
         if (rows, cols) != (self.rows, self.cols) {
             self.rows = rows;
             self.cols = cols;

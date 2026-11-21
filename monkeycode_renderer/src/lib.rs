@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::fmt;
 
+const GENERIC_MONOSPACE_FAMILY: &str = "monospace";
+
 #[derive(Debug)]
 pub enum RendererInitError {
     Surface(wgpu::CreateSurfaceError),
@@ -169,7 +171,7 @@ impl<'window> Renderer<'window> {
         }
 
         let base_attrs =
-            glyphon::Attrs::new().family(glyphon::Family::Name(self.font_family.as_str()));
+            glyphon::Attrs::new().family(Self::resolve_family(self.font_family.as_str()));
         let spans: Vec<(&str, glyphon::Attrs)> = runs
             .iter()
             .map(|(start, end, fg)| {
@@ -183,7 +185,7 @@ impl<'window> Renderer<'window> {
             .collect();
 
         self.text_buffer
-            .set_rich_text(spans, &base_attrs, glyphon::Shaping::Advanced, None);
+            .set_rich_text(spans, &base_attrs, glyphon::Shaping::Basic, None);
         self.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
 
@@ -267,8 +269,8 @@ impl<'window> Renderer<'window> {
         let mut buffer = glyphon::Buffer::new(&mut font_system, metrics);
 
         let text: String = (0x20u8..=0x7E).map(|b| b as char).collect();
-        let attrs = glyphon::Attrs::new().family(glyphon::Family::Name(font_family));
-        buffer.set_text(&text, &attrs, glyphon::Shaping::Advanced, None);
+        let attrs = glyphon::Attrs::new().family(Self::resolve_family(font_family));
+        buffer.set_text(&text, &attrs, glyphon::Shaping::Basic, None);
         buffer.shape_until_scroll(&mut font_system, false);
 
         let mut glyphs = HashSet::new();
@@ -279,5 +281,42 @@ impl<'window> Renderer<'window> {
             }
         }
         glyphs.len()
+    }
+
+    fn resolve_family(font_family: &str) -> glyphon::Family<'_> {
+        if font_family == GENERIC_MONOSPACE_FAMILY {
+            glyphon::Family::Monospace
+        } else {
+            glyphon::Family::Name(font_family)
+        }
+    }
+
+    pub fn measured_glyph_widths(font_family: &str, font_size: f32, text: &str) -> Vec<f32> {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(font_size, font_size * 1.25);
+        let mut buffer = glyphon::Buffer::new(&mut font_system, metrics);
+
+        let attrs = glyphon::Attrs::new().family(Self::resolve_family(font_family));
+        buffer.set_text(text, &attrs, glyphon::Shaping::Basic, None);
+        buffer.shape_until_scroll(&mut font_system, false);
+
+        let mut widths = Vec::new();
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs {
+                widths.push(glyph.w);
+            }
+        }
+        widths
+    }
+
+    pub fn measure_cell_size(font_family: &str, font_size: f32) -> (f32, f32) {
+        let line_height = font_size * 1.25;
+        let widths = Self::measured_glyph_widths(font_family, font_size, "M");
+        let cell_width = widths
+            .first()
+            .copied()
+            .filter(|w| *w > 0.0)
+            .unwrap_or(font_size * 0.6);
+        (cell_width, line_height)
     }
 }
