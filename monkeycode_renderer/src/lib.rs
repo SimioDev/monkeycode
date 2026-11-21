@@ -1,4 +1,26 @@
 use std::collections::HashSet;
+use std::fmt;
+
+#[derive(Debug)]
+pub enum RendererInitError {
+    Surface(wgpu::CreateSurfaceError),
+    Adapter(wgpu::RequestAdapterError),
+    Device(wgpu::RequestDeviceError),
+    UnsupportedSurface,
+}
+
+impl fmt::Display for RendererInitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Surface(err) => write!(f, "failed to create wgpu surface: {err}"),
+            Self::Adapter(err) => write!(f, "no compatible wgpu adapter found: {err}"),
+            Self::Device(err) => write!(f, "failed to create wgpu device: {err}"),
+            Self::UnsupportedSurface => write!(f, "wgpu adapter cannot present to this surface"),
+        }
+    }
+}
+
+impl std::error::Error for RendererInitError {}
 
 pub struct Renderer<'window> {
     surface: wgpu::Surface<'window>,
@@ -11,6 +33,7 @@ pub struct Renderer<'window> {
     atlas: glyphon::TextAtlas,
     text_renderer: glyphon::TextRenderer,
     text_buffer: glyphon::Buffer,
+    font_family: String,
     font_color: glyphon::Color,
     clear_color: wgpu::Color,
 }
@@ -19,7 +42,7 @@ impl<'window> Renderer<'window> {
     pub fn new(
         window: &'window winit::window::Window,
         config: &monkeycode_config::Config,
-    ) -> Renderer<'window> {
+    ) -> Result<Renderer<'window>, RendererInitError> {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -27,23 +50,23 @@ impl<'window> Renderer<'window> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(window)
-            .expect("failed to create wgpu surface");
+            .map_err(RendererInitError::Surface)?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
         }))
-        .expect("no compatible wgpu adapter found");
+        .map_err(RendererInitError::Adapter)?;
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("monkeycode_renderer device"),
             ..Default::default()
         }))
-        .expect("failed to create wgpu device");
+        .map_err(RendererInitError::Device)?;
 
         let surface_config = surface
             .get_default_config(&adapter, width, height)
-            .expect("surface not supported by adapter");
+            .ok_or(RendererInitError::UnsupportedSurface)?;
         surface.configure(&device, &surface_config);
 
         let mut font_system = glyphon::FontSystem::new();
@@ -65,7 +88,7 @@ impl<'window> Renderer<'window> {
         let fg = config.colors.foreground;
         let bg = config.colors.background;
 
-        Renderer {
+        Ok(Renderer {
             surface,
             device,
             queue,
@@ -76,6 +99,7 @@ impl<'window> Renderer<'window> {
             atlas,
             text_renderer,
             text_buffer,
+            font_family: config.font_family.clone(),
             font_color: glyphon::Color::rgb(fg.r, fg.g, fg.b),
             clear_color: wgpu::Color {
                 r: bg.r as f64 / 255.0,
@@ -83,7 +107,23 @@ impl<'window> Renderer<'window> {
                 b: bg.b as f64 / 255.0,
                 a: 1.0,
             },
+        })
+    }
+
+    fn push_run(
+        runs: &mut Vec<(usize, usize, monkeycode_vt::Rgb)>,
+        start: usize,
+        end: usize,
+        fg: monkeycode_vt::Rgb,
+    ) {
+        if let Some(last) = runs.last_mut()
+            && last.2 == fg
+            && last.1 == start
+        {
+            last.1 = end;
+            return;
         }
+        runs.push((start, end, fg));
     }
 
     pub fn render(&mut self, cells: &[monkeycode_vt::Cell], rows: u16, cols: u16) {
@@ -91,20 +131,43 @@ impl<'window> Renderer<'window> {
         let cols = cols as usize;
 
         let mut text = String::with_capacity(rows * (cols + 1));
+        let mut runs: Vec<(usize, usize, monkeycode_vt::Rgb)> = Vec::new();
+
         for row in 0..rows {
-            if row > 0 {
-                text.push('\n');
-            }
+            let mut row_fg = monkeycode_vt::Rgb::default();
             for col in 0..cols {
                 let idx = row * cols + col;
-                let c = cells.get(idx).map(|cell| cell.c).unwrap_or(' ');
-                text.push(c);
+                let cell = cells.get(idx).copied().unwrap_or_default();
+                let byte_start = text.len();
+                text.push(cell.c);
+                let byte_end = text.len();
+                row_fg = cell.fg;
+                Self::push_run(&mut runs, byte_start, byte_end, cell.fg);
+            }
+            if row + 1 < rows {
+                let byte_start = text.len();
+                text.push('\n');
+                let byte_end = text.len();
+                Self::push_run(&mut runs, byte_start, byte_end, row_fg);
             }
         }
 
-        let attrs = glyphon::Attrs::new().color(self.font_color);
+        let base_attrs =
+            glyphon::Attrs::new().family(glyphon::Family::Name(self.font_family.as_str()));
+        let spans: Vec<(&str, glyphon::Attrs)> = runs
+            .iter()
+            .map(|(start, end, fg)| {
+                (
+                    &text[*start..*end],
+                    base_attrs
+                        .clone()
+                        .color(glyphon::Color::rgb(fg.r, fg.g, fg.b)),
+                )
+            })
+            .collect();
+
         self.text_buffer
-            .set_text(&text, &attrs, glyphon::Shaping::Advanced, None);
+            .set_rich_text(spans, &base_attrs, glyphon::Shaping::Advanced, None);
         self.text_buffer
             .shape_until_scroll(&mut self.font_system, false);
 
