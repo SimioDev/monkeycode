@@ -189,7 +189,12 @@ impl Vt {
 
     pub fn scroll(&mut self, scroll: Scroll) {
         let scroll = match scroll {
-            Scroll::Delta(count) => VendoredScroll::Delta(count),
+            Scroll::Delta(count) => {
+                let offset = self.term.grid().display_offset() as i32;
+                let target = offset.saturating_add(count);
+                let safe_count = target.saturating_sub(offset);
+                VendoredScroll::Delta(safe_count)
+            }
             Scroll::PageUp => VendoredScroll::PageUp,
             Scroll::PageDown => VendoredScroll::PageDown,
             Scroll::Top => VendoredScroll::Top,

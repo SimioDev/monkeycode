@@ -85,6 +85,36 @@ fn scroll_clamps_at_history_size_without_panicking() {
 }
 
 #[test]
+fn scroll_delta_max_from_nonzero_offset_clamps_without_overflow() {
+    let mut vt = monkeycode_vt::Vt::new(2, 20, tango_default_fg(), tango_default_bg());
+    feed_numbered_lines(&mut vt, 0..8);
+
+    vt.scroll(monkeycode_vt::Scroll::PageUp);
+    assert!(vt.is_scrolled_back());
+
+    vt.scroll(monkeycode_vt::Scroll::Delta(i32::MAX));
+    assert!(vt.is_scrolled_back());
+
+    let after_delta_max: Vec<String> = (0..2).map(|row| row_text(&vt, row, 20)).collect();
+    vt.scroll(monkeycode_vt::Scroll::Top);
+    let top: Vec<String> = (0..2).map(|row| row_text(&vt, row, 20)).collect();
+    assert_eq!(after_delta_max, top);
+}
+
+#[test]
+fn scroll_delta_min_from_nonzero_offset_clamps_without_overflow() {
+    let mut vt = monkeycode_vt::Vt::new(2, 20, tango_default_fg(), tango_default_bg());
+    feed_numbered_lines(&mut vt, 0..8);
+
+    vt.scroll(monkeycode_vt::Scroll::PageUp);
+    assert!(vt.is_scrolled_back());
+
+    vt.scroll(monkeycode_vt::Scroll::Delta(i32::MIN));
+    assert!(!vt.is_scrolled_back());
+    assert!(viewport_contains(&vt, 2, 20, "line7"));
+}
+
+#[test]
 fn scrolled_back_state_survives_feed_until_reset() {
     let mut vt = monkeycode_vt::Vt::new(2, 20, tango_default_fg(), tango_default_bg());
     feed_numbered_lines(&mut vt, 0..8);
