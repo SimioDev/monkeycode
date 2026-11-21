@@ -4,3 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+monkeycode_vt = { path = "../monkeycode_vt" }
+monkeycode_pty = { path = "../monkeycode_pty" }
+monkeycode_config = { path = "../monkeycode_config" }
+monkeycode_renderer = { path = "../monkeycode_renderer" }
+winit = "0.30.13"
