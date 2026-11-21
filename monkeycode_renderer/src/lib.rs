@@ -67,9 +67,21 @@ impl<'window> Renderer<'window> {
         }))
         .map_err(RendererInitError::Device)?;
 
-        let surface_config = surface
+        let mut surface_config = surface
             .get_default_config(&adapter, width, height)
             .ok_or(RendererInitError::UnsupportedSurface)?;
+
+        let background_opacity = config.colors.background_opacity;
+        let mut premultiplied_alpha = false;
+        if background_opacity < 1.0 {
+            let alpha_modes = surface.get_capabilities(&adapter).alpha_modes;
+            if alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+                surface_config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+                premultiplied_alpha = true;
+            } else if alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+                surface_config.alpha_mode = wgpu::CompositeAlphaMode::PostMultiplied;
+            }
+        }
         surface.configure(&device, &surface_config);
 
         let mut font_system = glyphon::FontSystem::new();
@@ -104,11 +116,18 @@ impl<'window> Renderer<'window> {
             text_buffer,
             font_family: config.font_family.clone(),
             font_color: glyphon::Color::rgb(fg.r, fg.g, fg.b),
-            clear_color: wgpu::Color {
-                r: bg.r as f64 / 255.0,
-                g: bg.g as f64 / 255.0,
-                b: bg.b as f64 / 255.0,
-                a: config.colors.background_opacity as f64,
+            clear_color: {
+                let color_scale = if premultiplied_alpha {
+                    background_opacity as f64
+                } else {
+                    1.0
+                };
+                wgpu::Color {
+                    r: bg.r as f64 / 255.0 * color_scale,
+                    g: bg.g as f64 / 255.0 * color_scale,
+                    b: bg.b as f64 / 255.0 * color_scale,
+                    a: background_opacity as f64,
+                }
             },
         })
     }
