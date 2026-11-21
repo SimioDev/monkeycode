@@ -3,6 +3,11 @@ use std::collections::HashSet;
 use std::fmt;
 
 const GENERIC_MONOSPACE_FAMILY: &str = "monospace";
+const SELECTION_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x3a,
+    g: 0x5f,
+    b: 0xcd,
+};
 
 #[derive(Debug)]
 pub enum RendererInitError {
@@ -569,8 +574,13 @@ impl<'window> Renderer<'window> {
             } else {
                 (cell.fg, cell.bg)
             };
+            let bg = if cell.selected && !is_cursor {
+                SELECTION_BACKGROUND
+            } else {
+                bg
+            };
 
-            if is_cursor || bg != default_bg {
+            if is_cursor || cell.selected || bg != default_bg {
                 let x = col as f32 * cell_width;
                 let y = row as f32 * cell_height;
                 let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
@@ -1398,6 +1408,99 @@ mod tests {
                 assert!(glyph_cache.entries[id as usize].is_some());
             }
         }
+    }
+
+    #[test]
+    fn build_row_paints_the_selection_background_for_a_selected_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let selected_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            selected: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![selected_cell];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(
+            row.bg[0].color,
+            Renderer::rgb_to_color(SELECTION_BACKGROUND, 1.0, false)
+        );
+    }
+
+    #[test]
+    fn build_row_lets_the_cursor_take_priority_over_a_selected_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let selected_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            selected: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![selected_cell];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            Some(0),
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
     }
 
     #[test]

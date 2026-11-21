@@ -9,3 +9,4 @@ monkeycode_pty = { path = "../monkeycode_pty" }
 monkeycode_config = { path = "../monkeycode_config" }
 monkeycode_renderer = { path = "../monkeycode_renderer" }
 winit = "0.30.13"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
