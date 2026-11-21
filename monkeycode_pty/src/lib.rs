@@ -34,6 +34,7 @@ impl Pty {
                 unsafe {
                     let _ = signal(Signal::SIGPIPE, SigHandler::SigDfl);
                 }
+                reset_child_env();
                 let _ = execvp(&shell_cstring, &args);
                 unsafe {
                     libc::_exit(127);
@@ -82,6 +83,23 @@ impl Pty {
             Some(ExitStatus::from_raw(status))
         } else {
             None
+        }
+    }
+}
+
+fn reset_child_env() {
+    unsafe {
+        std::env::set_var("TERM", "xterm-256color");
+        std::env::set_var("COLORTERM", "truecolor");
+        std::env::remove_var("VTE_VERSION");
+    }
+    let terminator_keys: Vec<String> = std::env::vars()
+        .map(|(key, _)| key)
+        .filter(|key| key.starts_with("TERMINATOR_"))
+        .collect();
+    for key in terminator_keys {
+        unsafe {
+            std::env::remove_var(key);
         }
     }
 }
