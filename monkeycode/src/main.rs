@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
@@ -19,6 +20,7 @@ use monkeycode_vt::{Cell, Vt};
 /// Review Focus item).
 const MAX_PTY_READS_PER_TICK: usize = 64;
 const PTY_READ_CHUNK_SIZE: usize = 4096;
+const WAIT_MS: u64 = 10;
 
 fn size_to_grid(width: u32, height: u32, cell_size: (f32, f32)) -> (u16, u16) {
     let (cell_w, cell_h) = cell_size;
@@ -36,6 +38,7 @@ struct App {
     rows: u16,
     cols: u16,
     cell_size: (f32, f32),
+    resize_dirty: bool,
 }
 
 impl App {
@@ -57,18 +60,24 @@ impl App {
             rows,
             cols,
             cell_size,
+            resize_dirty: false,
         }
     }
 
-    fn pump_pty(&mut self) {
+    fn pump_pty(&mut self) -> bool {
         let mut buf = [0u8; PTY_READ_CHUNK_SIZE];
+        let mut dirty = false;
         for _ in 0..MAX_PTY_READS_PER_TICK {
             match self.pty.read(&mut buf) {
                 Ok(0) => break, // child exited; nothing more to read right now
-                Ok(n) => self.vt.feed(&buf[..n]),
+                Ok(n) => {
+                    self.vt.feed(&buf[..n]);
+                    dirty = true;
+                }
                 Err(_) => break, // WouldBlock (no data yet) or a real I/O error either way
             }
         }
+        dirty
     }
 
     fn redraw(&mut self) {
@@ -85,10 +94,6 @@ impl App {
             }
         }
         renderer.render(&cells, self.rows, self.cols);
-
-        if let Some(window) = self.window.as_ref() {
-            window.request_redraw();
-        }
     }
 
     fn handle_resize(&mut self, width: u32, height: u32) {
@@ -99,6 +104,7 @@ impl App {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.resize(width, height);
         }
+        self.resize_dirty = true;
 
         let (rows, cols) = size_to_grid(width, height, self.cell_size);
         if (rows, cols) != (self.rows, self.cols) {
@@ -179,13 +185,19 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Pump the PTY even when no window event arrived this tick, so
         // shell output shows up continuously rather than only on input.
-        self.pump_pty();
-        if let Some(window) = self.window.as_ref() {
+        let pty_dirty = self.pump_pty();
+        let resize_dirty = std::mem::take(&mut self.resize_dirty);
+        if (pty_dirty || resize_dirty)
+            && let Some(window) = self.window.as_ref()
+        {
             window.request_redraw();
         }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + Duration::from_millis(WAIT_MS),
+        ));
     }
 }
 
@@ -196,7 +208,7 @@ fn main() {
     let config = Config::load_or_default(&config_path);
 
     let event_loop = EventLoop::new().expect("failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now()));
 
     let mut app = App::new(config);
     event_loop.run_app(&mut app).expect("event loop failed");
