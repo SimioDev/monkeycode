@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -28,13 +28,14 @@ impl Pty {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
+        let terminator_keys = terminator_env_keys();
 
         match unsafe { forkpty(&winsize, None) }.map_err(io::Error::from)? {
             ForkptyResult::Child => {
                 unsafe {
                     let _ = signal(Signal::SIGPIPE, SigHandler::SigDfl);
                 }
-                reset_child_env();
+                reset_child_env(&terminator_keys);
                 let _ = execvp(&shell_cstring, &args);
                 unsafe {
                     libc::_exit(127);
@@ -87,18 +88,23 @@ impl Pty {
     }
 }
 
-fn reset_child_env() {
+fn terminator_env_keys() -> Vec<OsString> {
+    terminator_keys_from(std::env::vars_os())
+}
+
+fn terminator_keys_from(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<OsString> {
+    vars.into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| key.to_string_lossy().starts_with("TERMINATOR_"))
+        .collect()
+}
+
+fn reset_child_env(terminator_keys: &[OsString]) {
     unsafe {
         std::env::set_var("TERM", "xterm-256color");
         std::env::set_var("COLORTERM", "truecolor");
         std::env::remove_var("VTE_VERSION");
-    }
-    let terminator_keys: Vec<String> = std::env::vars()
-        .map(|(key, _)| key)
-        .filter(|key| key.starts_with("TERMINATOR_"))
-        .collect();
-    for key in terminator_keys {
-        unsafe {
+        for key in terminator_keys {
             std::env::remove_var(key);
         }
     }
@@ -110,4 +116,39 @@ fn set_nonblocking(fd: impl AsFd) -> io::Result<()> {
     oflags.insert(OFlag::O_NONBLOCK);
     fcntl(fd.as_fd(), FcntlArg::F_SETFL(oflags)).map_err(io::Error::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn terminator_keys_from_filters_by_prefix() {
+        let vars = vec![
+            (OsString::from("TERMINATOR_UUID"), OsString::from("1")),
+            (OsString::from("TERM"), OsString::from("xterm")),
+            (OsString::from("TERMINATOR_DBUS_NAME"), OsString::from("x")),
+            (OsString::from("PATH"), OsString::from("/bin")),
+        ];
+        let keys = terminator_keys_from(vars);
+        assert_eq!(
+            keys,
+            vec![
+                OsString::from("TERMINATOR_UUID"),
+                OsString::from("TERMINATOR_DBUS_NAME"),
+            ]
+        );
+    }
+
+    #[test]
+    fn terminator_keys_from_never_panics_on_non_utf8_keys() {
+        let invalid_key = OsString::from_vec(vec![0xFF, 0xFE, b'_']);
+        let vars = vec![
+            (invalid_key.clone(), OsString::from("value")),
+            (OsString::from("TERMINATOR_PROFILE"), OsString::from("1")),
+        ];
+        let keys = terminator_keys_from(vars);
+        assert_eq!(keys, vec![OsString::from("TERMINATOR_PROFILE")]);
+    }
 }
