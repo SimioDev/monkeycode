@@ -811,6 +811,44 @@ impl<'window> Renderer<'window> {
         (bg, glyphs)
     }
 
+    fn menu_pixel_rect(menu: &ContextMenuView<'_>) -> Option<(f32, f32, f32, f32)> {
+        if menu.items.is_empty() || menu.item_height <= 0.0 || menu.width <= 0.0 {
+            return None;
+        }
+        let total_height = menu.item_height * menu.items.len() as f32;
+        Some((menu.x, menu.y, menu.width, total_height))
+    }
+
+    fn rects_intersect(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+        let (ax, ay, aw, ah) = a;
+        let (bx, by, bw, bh) = b;
+        ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+    }
+
+    fn glyph_pixel_rect(glyph: &glyphon::CustomGlyph) -> (f32, f32, f32, f32) {
+        (glyph.left, glyph.top, glyph.width, glyph.height)
+    }
+
+    fn collect_frame_glyphs(
+        row_cache: &[RowRender],
+        menu_rect: Option<(f32, f32, f32, f32)>,
+    ) -> Vec<glyphon::CustomGlyph> {
+        let mut custom_glyphs = Vec::new();
+        for row_render in row_cache {
+            match menu_rect {
+                Some(rect) => custom_glyphs.extend(
+                    row_render
+                        .glyphs
+                        .iter()
+                        .filter(|glyph| !Self::rects_intersect(Self::glyph_pixel_rect(glyph), rect))
+                        .cloned(),
+                ),
+                None => custom_glyphs.extend_from_slice(&row_render.glyphs),
+            }
+        }
+        custom_glyphs
+    }
+
     pub fn render(
         &mut self,
         cells: &[monkeycode_vt::Cell],
@@ -911,12 +949,13 @@ impl<'window> Renderer<'window> {
             );
         }
 
+        let menu_rect = context_menu.as_ref().and_then(Self::menu_pixel_rect);
+
         let mut bg_instances: Vec<QuadInstance> = Vec::new();
-        let mut custom_glyphs: Vec<glyphon::CustomGlyph> = Vec::new();
         for row_render in &self.row_cache {
             bg_instances.extend_from_slice(&row_render.bg);
-            custom_glyphs.extend_from_slice(&row_render.glyphs);
         }
+        let mut custom_glyphs = Self::collect_frame_glyphs(&self.row_cache, menu_rect);
 
         if let Some(menu) = context_menu.as_ref() {
             let (menu_bg, menu_glyphs) = Self::build_context_menu_render(
@@ -2256,5 +2295,115 @@ mod tests {
 
         assert!((scaled_width - base_width * 2.0).abs() < 0.5);
         assert!((scaled_height - base_height * 2.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn rects_intersect_detects_overlap_and_touching_edges_as_not_overlapping() {
+        assert!(Renderer::rects_intersect((0.0, 0.0, 10.0, 10.0), (5.0, 5.0, 10.0, 10.0)));
+        assert!(!Renderer::rects_intersect((0.0, 0.0, 10.0, 10.0), (10.0, 0.0, 10.0, 10.0)));
+        assert!(!Renderer::rects_intersect((0.0, 0.0, 10.0, 10.0), (0.0, 10.0, 10.0, 10.0)));
+    }
+
+    #[test]
+    fn menu_pixel_rect_is_none_for_a_zero_size_or_empty_menu() {
+        let items = ["Copy"];
+        assert!(Renderer::menu_pixel_rect(&ContextMenuView {
+            x: 10.0,
+            y: 10.0,
+            width: 0.0,
+            item_height: 20.0,
+            items: &items,
+            highlighted: None,
+        })
+        .is_none());
+        assert!(Renderer::menu_pixel_rect(&ContextMenuView {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            item_height: 0.0,
+            items: &items,
+            highlighted: None,
+        })
+        .is_none());
+        let no_items: [&str; 0] = [];
+        assert!(Renderer::menu_pixel_rect(&ContextMenuView {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            item_height: 20.0,
+            items: &no_items,
+            highlighted: None,
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn render_excludes_only_the_glyphs_whose_cell_falls_under_an_open_context_menu() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells: Vec<monkeycode_vt::Cell> = "ABCD"
+            .chars()
+            .map(|c| monkeycode_vt::Cell {
+                c,
+                bg: default_bg,
+                ..monkeycode_vt::Cell::default()
+            })
+            .collect();
+        let cell_width = 20.0;
+        let cell_height = 30.0;
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            4,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert_eq!(row.glyphs.len(), 4);
+
+        let covered_left = &row.glyphs[1];
+        let covered_right = &row.glyphs[2];
+        let menu_x = covered_left.left;
+        let menu_width = (covered_right.left + covered_right.width) - menu_x;
+        let items = ["item"];
+        let menu = ContextMenuView {
+            x: menu_x,
+            y: 0.0,
+            width: menu_width,
+            item_height: cell_height,
+            items: &items,
+            highlighted: None,
+        };
+        let menu_rect = Renderer::menu_pixel_rect(&menu).expect("menu rect should be computed");
+
+        let row_cache = vec![row.clone()];
+        let filtered = Renderer::collect_frame_glyphs(&row_cache, Some(menu_rect));
+
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].id, row.glyphs[0].id);
+        assert_eq!(filtered[0].left, row.glyphs[0].left);
+        assert_eq!(filtered[1].id, row.glyphs[3].id);
+        assert_eq!(filtered[1].left, row.glyphs[3].left);
+
+        let unfiltered = Renderer::collect_frame_glyphs(&row_cache, None);
+        assert_eq!(unfiltered.len(), 4);
     }
 }
