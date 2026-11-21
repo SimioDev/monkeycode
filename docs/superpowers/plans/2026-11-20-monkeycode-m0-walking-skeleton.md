@@ -543,6 +543,111 @@ Investigación confirmó el camino concreto: `glyphon` (0.11/0.12) expone `TextR
 
 **Gotcha a vigilar:** el renderer (Task 12) lee celdas vía `Vt::cell(row,col)` sobre `grid[point]` con `Point::new(Line(row),...)` — hay que confirmar que el índice de `Grid` ya resuelve `display_offset` internamente (así es en upstream alacritty, vía su impl de `Index<Point>` para `Grid`) y que no hace falta tocar `Vt::cell` para que el renderer "simplemente funcione" una vez el display_offset cambia. Si no fuera así, sería un hallazgo real a documentar, no asumir.
 
+### Task 14: endurecer el entorno del proceso hijo del PTY (execve con envp del padre)
+
+**Contexto (hallazgo de la revisión final #2):** `monkeycode_pty::Pty::spawn` ya calcula qué variables de entorno scrubear en el PADRE (`terminator_env_keys()`, antes del `forkpty`, usando `vars_os()` que nunca panica con UTF-8 inválido), pero `reset_child_env()` todavía ejecuta `std::env::set_var`/`remove_var` en el HIJO después del fork — esas llamadas envuelven `setenv`/`unsetenv` de glibc, que no son async-signal-safe por POSIX (asignan memoria para el array `environ`). Es un riesgo teórico, no un bug observado, pero el arreglo completo es mecánico: no mutar el entorno en el hijo en absoluto. La revisión también encontró que el filtro de scrub de hoy (`TERMINATOR_*`, `VTE_VERSION`) deja pasar otras variables que delatan al terminal anfitrión o confunden a programas TUI: `TERM_PROGRAM`, `KITTY_*`, `WEZTERM_*`, `ALACRITTY_*`, `WINDOWID`, `COLORFGBG`.
+
+**Files:**
+- Modify: `monkeycode_pty/src/lib.rs`
+
+**Steps:**
+- [ ] Step 1: construir el `envp` completo en el padre, antes de `forkpty` — partir de `std::env::vars_os()`, filtrar las claves a scrubear (ampliar el filtro: prefijos `TERMINATOR_`, `KITTY_`, `WEZTERM_`, `ALACRITTY_`, más las claves exactas `VTE_VERSION`, `TERM_PROGRAM`, `WINDOWID`, `COLORFGBG`), y sobreescribir/agregar `TERM=xterm-256color`, `COLORTERM=truecolor`.
+- [ ] Step 2: en el hijo, reemplazar `execvp` + `reset_child_env()` por una variante que reciba el `envp` ya armado (`nix::unistd::execvpe` si existe en la versión de `nix` vendoreada en este workspace — confirmarlo antes de asumir; si no existe, resolver el path del shell contra `$PATH` en el padre y usar `execve` con el path absoluto, documentando la decisión en el report). El hijo no debe llamar nada que toque `std::env` después del fork.
+- [ ] Step 3: tests — extender `terminator_keys_from`-style (o la función que haga el filtro ahora) para cubrir los nuevos prefijos/claves exactas, sin romper los 2 tests existentes (`terminator_keys_from_filters_by_prefix`, `terminator_keys_from_never_panics_on_non_utf8_keys`). El spawn real ya se verifica end-to-end vía `monkeycode_pty/tests/spawn_echo.rs` y `monkeycode/tests/e2e_shell_session.rs` (no hace falta GPU/ventana) — correrlos y confirmar que el shell real sigue arrancando con el nuevo mecanismo.
+- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+
+### Task 15: soporte HiDPI (respetar `scale_factor` de la ventana)
+
+**Contexto (I9 de la revisión final #2, no detectado por ninguna revisión por-task anterior):** `monkeycode_renderer` trata `font_size` como píxeles físicos directos y `monkeycode/src/main.rs` nunca lee `window.scale_factor()` ni maneja `WindowEvent::ScaleFactorChanged`. En una pantalla con escala fraccional (portátiles modernos, monitores 4K a 150%/200%) el texto sale proporcionalmente más chico que en una pantalla a escala 1.0, porque winit entrega tamaños lógicos pero el renderer asume que `font_size` ya está en píxeles físicos reales de la superficie.
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs` (medición de celda, tamaño de fuente efectivo)
+- Modify: `monkeycode/src/main.rs` (leer `scale_factor` inicial y en `WindowEvent::ScaleFactorChanged`, recalcular grilla)
+
+**Steps:**
+- [ ] Step 1: investigar el patrón real usado por Alacritty/Kitty/WezTerm para esto (multiplicar `font_size` configurado por `scale_factor` antes de pasarlo a cosmic-text/glyphon, manteniendo el tamaño *lógico* configurado por el usuario constante) — no asumir, confirmar contra su código o documentación antes de implementar.
+- [ ] Step 2: `Renderer` necesita conocer el `scale_factor` actual (constructor o método `set_scale_factor`) y recalcular el tamaño de fuente efectivo/medidas de celda cuando cambia — mismo mecanismo de invalidación de caché que ya existe para resize (Task 12/13 lo dejaron con un `row_cache` invalidable).
+- [ ] Step 3: `main.rs` — leer `window.scale_factor()` al crear la ventana, pasarlo al `Renderer`; manejar `WindowEvent::ScaleFactorChanged` (recibe el nuevo factor, recalcula grilla `rows`/`cols` igual que un resize, y marca dirty).
+- [ ] Step 4: tests — función pura que calcule "tamaño de fuente efectivo en píxeles físicos dado `font_size` lógico + `scale_factor`" (p.ej. `1.0`, `1.5`, `2.0`, un factor fraccional atípico) con aserciones concretas; si existe una medida real de celda (`measure_cell_size`/`measured_glyph_widths` de Task 8), confirmar que también escala.
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 6: verificación manual (Nestor, pendiente — no se puede confirmar sin ventana real): en una pantalla/monitor con escala ≠100%, el texto debe verse del mismo tamaño físico percibido que a escala 100%, no más chico.
+
+### Task 16: fallback de fuente para iconos nerd-font (bug real encontrado en vivo por Nestor)
+
+**Contexto (causa raíz ya confirmada en vivo, no hipótesis):** Nestor probó la terminal por primera vez — mucho más fluida, pero los iconos nerd-font de su prompt (starship, etc.) no se ven. Sin `monkeycode.toml`, `font_family` usa el default `"monospace"` (genérico), que fontconfig resuelve a `DejaVu Sans Mono` (`fc-match monospace` confirmado en la máquina real) — esa fuente no tiene los iconos. El sistema SÍ tiene instalado el fallback correcto a nivel fontconfig (`/etc/fonts/conf.d/10-nerd-font-symbols.conf` hace que "Symbols Nerd Font Mono" sea fallback de cualquier monospace — por eso Terminator/GNOME Terminal, que usan Pango y sí respetan esas reglas `<match>`, muestran los iconos bien). El problema real es que `cosmic-text` (la librería de shaping que usa `monkeycode_renderer`) NO consulta las reglas de fontconfig para fallback — tiene su propia tabla interna basada en "script" Unicode, y los iconos nerd-font viven en el rango Private Use Area, que no tiene script asignado, así que su fallback nunca los encuentra. El código ya hecho a prueba de esto (fix C1, revisión final #2) simplemente no dibuja el glifo cuando no lo encuentra, en vez de crashear — por eso el síntoma es "invisible", no "se ve mal" ni crash.
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs` (el punto donde se rasteriza/cachea un glifo por celda — la ruta de `CustomGlyph`/glyph cache de Task 12)
+
+**Steps:**
+- [ ] Step 1: confirmar con un test real (no asumir) que shapear un codepoint real de icono nerd-font (buscar uno real en el cmap de la fuente instalada `Symbols Nerd Font Mono` — no inventar un codepoint al azar) con la familia `"monospace"` genérica no produce un glifo usable hoy.
+- [ ] Step 2: cuando el shaping con la familia primaria no produce un glifo real (outline vacío/notdef) para un char, reintentar buscando en `font_system.db()` (`fontdb::Database`, confirmar la API real de la versión vendoreada, no asumir de memoria) cualquier fuente instalada cuyo nombre de familia contenga `"Nerd Font"` (case-insensitive) — en orden determinístico (p.ej. alfabético), probando cada una hasta encontrar una con el glifo real. Esto generaliza a cualquier variante de Nerd Font instalada en cualquier máquina, no solo la de Nestor (requisito de portabilidad de hardware del proyecto).
+- [ ] Step 3: si ninguna fuente (ni la primaria ni ningún fallback "Nerd Font") tiene el glifo, mantener el comportamiento actual (no dibujar nada, nunca panic) — no regresar el fix de C1.
+- [ ] Step 4: test con el codepoint real confirmado en Step 1: antes del fix no resuelve glifo, después sí. Sin ventana/GPU real — esto es shaping puro de `cosmic-text`, ya se prueba así en el resto del proyecto (`measure_cell_size`, etc.).
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 6: verificación manual (Nestor, pendiente): abrir un prompt con iconos (starship, eza, etc.) y confirmar que se ven.
+
+### Task 17: selección de texto con mouse + copiar/pegar al portapapeles del sistema (feature nueva, encontrada en vivo por Nestor)
+
+**Contexto:** Nestor probó la terminal y no puede seleccionar texto con el mouse ni copiarlo — nunca se implementó, fuera del scope de M0. El motor vendoreado (`alacritty_terminal`) ya trae TODO lo necesario sin tocar `vendored/`: `monkeycode_vt/src/vendored/selection.rs` expone `Selection`/`SelectionRange`/`SelectionType` (`Simple`=drag normal carácter a carácter, `Semantic`=doble-click expande a límites de palabra, `Lines`=triple-click selecciona la línea completa, `Block`=selección rectangular con Alt+drag — mismas convenciones que Alacritty/Kitty/WezTerm/Terminator), y `Term::selection_to_string(&self) -> Option<String>` (vendored/term/mod.rs:536) ya extrae el texto seleccionado resuelto correctamente (maneja scroll y resize). `SelectionRange::contains_cell` permite saber si una celda dada está dentro de la selección actual, para pintar el highlight.
+
+**Decisión de UI (delegada, criterio propio — convención estándar de todos los terminales modernos):**
+- Click + arrastre con botón izquierdo: selección `Simple` (carácter a carácter).
+- Doble-click + arrastre: `Semantic` (por palabra).
+- Triple-click + arrastre: `Lines` (por línea completa).
+- Alt + click/arrastre: `Block` (selección rectangular).
+- Shift+click extiende la selección actual al punto clickeado (igual que shift+flechas en editores).
+- Copiar: automático al soltar el mouse con selección activa (convención X11/xterm clásica, "copy on select") Y también `Ctrl+Shift+C` explícito (convención GNOME/Terminator moderna) — las dos, no una sola, porque Nestor viene de Terminator que usa la segunda pero el copy-on-select es gratis de dar y lo esperan muchos flujos de trabajo de terminal clásicos.
+- Pegar: `Ctrl+Shift+V` (igual que Terminator) y click central del mouse (convención X11 "primary selection paste" — opcional, usar criterio si el crate de portapapeles elegido soporta selección primaria en Wayland sin complicarse; si no, omitir y documentar como no soportado, no bloquea nada).
+- Click simple sin arrastre: limpia la selección activa (comportamiento estándar).
+- Crate de portapapeles: `arboard` (soporte real de Wayland vía `wl-clipboard-rs`, activamente mantenido, es la elección natural para el entorno real de Nestor — GNOME/Wayland).
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (exponer un wrapper mínimo sobre `Selection`/`SelectionRange` — empezar/actualizar/limpiar selección, consultar si una celda está seleccionada, extraer el texto seleccionado vía `Term::selection_to_string`)
+- Modify: `monkeycode_renderer/src/lib.rs` (pintar highlight de fondo en las celdas seleccionadas — mismo mecanismo de quads de fondo que ya existe para `Cell.bg`/cursor/inverse)
+- Modify: `monkeycode/src/main.rs` (eventos de mouse: `WindowEvent::MouseInput`/`CursorMoved` para press/drag/release, detectar doble/triple click por tiempo+posición, `Ctrl+Shift+C`/`Ctrl+Shift+V`, llamar a `arboard` para portapapeles del sistema)
+- Modify: `Cargo.toml` (workspace) y `monkeycode/Cargo.toml` — agregar dependencia `arboard`
+
+**Steps:**
+- [ ] Step 1: wrapper de selección en `Vt` — API mínima (nombres a criterio del implementador, consistente con el resto del wrapper: nunca exponer tipos vendoreados directo, mismo patrón que `Damage`/`Cell`).
+- [ ] Step 2: wiring de mouse en `main.rs` — conversión de posición de píxel a `(row, col)`/`Point` (reusar la lógica de medición de celda ya existente, y tener en cuenta `display_offset` si está scrolleado, mismo cuidado que Task 13 tuvo con `Vt::cell`), detección de doble/triple click (umbral de tiempo+distancia estándar, p.ej. 500ms), máquina de estados simple de press→drag→release.
+- [ ] Step 3: highlight visual en el renderer — reusar el mecanismo de quads de fondo existente, con un color de selección razonable (no necesariamente configurable todavía, puede quedar fijo o derivado del tema).
+- [ ] Step 4: copiar — al soltar con selección no vacía Y en `Ctrl+Shift+C`, llamar `Term::selection_to_string()` y escribirlo al portapapeles del sistema vía `arboard`.
+- [ ] Step 5: pegar — `Ctrl+Shift+V` lee del portapapeles del sistema y lo escribe al pty como si fuera input de teclado (cuidado: si el texto pegado tiene bytes especiales/control, no hace falta escapar nada raro, se manda tal cual al pty como bytes UTF-8, igual que cualquier otro input).
+- [ ] Step 6: tests — selección simple/semantic/lines produce el texto esperado vía `selection_to_string` sobre un `Vt` real con contenido conocido; conversión pixel→celda correcta con y sin scroll; no panics con selección fuera de rango o grid vacío.
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 8: verificación manual (Nestor, pendiente): seleccionar texto con click-drag, doble-click, triple-click, copiar y pegar en otra app, Alt+drag para selección de bloque.
+
+**Nota de secuencia:** Task 16 y Task 17 ambas tocan `monkeycode_renderer/src/lib.rs` — se despachan EN SECUENCIA (no en paralelo), sin worktree, para no pisarse.
+
+### Task 18: menú contextual con click derecho (pedido explícito de Nestor, estilo Terminator)
+
+**Investigación hecha antes de diseñar esto (no asumido):** `winit` 0.30 no implementa `xdg_popup` en su backend de Wayland — cualquier intento de abrir una ventana "hija"/popup posicionada cae a un `xdg_toplevel` normal, mal posicionado (confirmado por el propio código del crate `saudade`, que documenta este hueco exacto y por eso bypassa `winit` en Wayland usando `smithay-client-toolkit` directo). La alternativa obvia, el crate `muda` (menús nativos), en Linux depende de GTK completo (`show_context_menu_for_gtk_window`) — meter GTK entero solo para un menú contextual contradice el espíritu del proyecto (liviano, sin frameworks pesados tipo Electron/GTK, elegido así desde el inicio al vendorear `alacritty_terminal` en vez de usar un toolkit completo).
+
+**Decisión (delegada, criterio propio):** menú contextual dibujado por la propia aplicación, como un overlay más dentro de la misma ventana wgpu — mismo mecanismo de quads de fondo + texto que ya existe (Task 12/17), sin crear ninguna ventana/popup nueva del sistema. Esto evita el bug de Wayland del todo (no hay superficie nueva que posicionar, son solo píxeles dentro de la ventana que ya tenemos) y no agrega ninguna dependencia pesada.
+
+**Alcance v1 (lo que de verdad hay hoy para ofrecer — no inventar funciones que no existen):**
+- Copiar (si hay selección activa — Task 17)
+- Pegar
+- Seleccionar todo (si es razonable de implementar sobre `Selection`/`SelectionType` vendoreado — confirmar antes de prometerlo)
+- Limpiar scrollback / limpiar pantalla (si hay una forma razonable de pedírselo al motor vendoreado — investigar, no asumir que existe)
+
+Nada de splits/tabs/preferencias en el menú todavía — no existen esas features, no se inventan ítems de menú para cosas que no hacen nada.
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs` (dibujar el overlay del menú: fondo + lista de ítems + resaltado del ítem bajo el cursor)
+- Modify: `monkeycode/src/main.rs` (abrir con click derecho en la posición del cursor, cerrar con click fuera/Escape/al ejecutar una acción, hit-testing de qué ítem está bajo el mouse)
+
+**Steps:**
+- [ ] Step 1: confirmar contra el motor vendoreado qué acciones de "Seleccionar todo"/"Limpiar" son realmente posibles hoy sin tocar `vendored/`, y recortar la lista de ítems de v1 a lo que es real.
+- [ ] Step 2: estado del menú en `main.rs` (abierto/cerrado, posición, ítem bajo el cursor) y su dibujado en el renderer.
+- [ ] Step 3: click derecho abre el menú en la posición del cursor; click fuera, Escape, o click en un ítem lo cierra y ejecuta la acción si corresponde.
+- [ ] Step 4: tests de la lógica pura (hit-testing de qué ítem cae bajo una posición dada, por ejemplo) — lo visual queda para Nestor.
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 6: verificación manual (Nestor, pendiente): click derecho abre el menú, cada ítem hace lo que dice, se cierra bien.
+
+**Nota de secuencia:** depende de Task 17 (usa su selección/copiar/pegar) — va después, mismo archivo, sin paralelo.
+
 ## Self-Review
 
 1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
