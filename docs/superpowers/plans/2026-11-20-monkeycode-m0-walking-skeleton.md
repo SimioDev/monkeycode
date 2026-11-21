@@ -450,6 +450,37 @@ git commit -m "test: add end-to-end real-shell roundtrip through pty and vt"
 - [ ] **Step 6: `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit.**
 - [ ] **Step 7: Verificación manual (para Nestor): correr `btop` dentro de MonkeyCode y confirmar que los bordes/tablas se ven alineados como en Terminator.**
 
+---
+
+### Task 9: Dirty-tracking + no busy-loop (fix de lentitud persistente)
+
+**Contexto (bug real reportado por Nestor, persiste después del fix de `opt-level`):** `App::about_to_wait` llama `pump_pty()` + rebuild completo de texto + `render()` en cada iteración del loop, con `ControlFlow::Poll` (el modo más agresivo, sin esperar nada) — así que la app re-shapea las ~filas×columnas celdas y vuelve a dibujar 60 veces por segundo **aunque no haya cambiado absolutamente nada en pantalla** (parado en el prompt). Eso es CPU desperdiciada compitiendo justo con la respuesta a lo que el usuario tipea.
+
+**Files:**
+- Modify: `monkeycode/src/main.rs`
+
+- [ ] **Step 1:** Cambiar `event_loop.set_control_flow(ControlFlow::Poll)` por `ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(8..16))` en `about_to_wait` — sigue consultando el PTY seguido (sigue sin haber mecanismo de wakeup basado en epoll/evento para M0) pero sin busy-loop real: el hilo duerme entre chequeos en vez de spinear.
+- [ ] **Step 2:** Agregar seguimiento de "hubo cambios reales" — `pump_pty` ya sabe si leyó bytes nuevos (`Ok(n) if n > 0`) o si hubo un resize; solo si alguna de esas dos cosas pasó se reconstruye el texto/se re-shapea/se llama `renderer.render()` y se pide `request_redraw()`. Si no hubo cambios, no se hace nada ese tick (el compositor sigue mostrando el último frame ya presentado, que es el comportamiento correcto de winit).
+- [ ] **Step 3:** `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit.
+- [ ] **Step 4:** Verificación manual (Nestor): confirmar que tipear se siente fluido y que la app no consume una CPU entera parada sin hacer nada (`top`/`btop` sobre el proceso `monkeycode` en reposo).
+
+---
+
+### Task 10: Transparencia configurable (alpha de fondo)
+
+**Contexto (pedido explícito de Nestor):** quiere poder configurar transparencia como en Terminator. Transparencia simple (ver el escritorio detrás de la ventana) es alcanzable ya — GNOME/Mutter sí composita alpha de ventanas de terceros vía Wayland. **Blur** (desenfocar lo de atrás) NO — Mutter no lo soporta para apps que no son del propio shell, quedaría para un "blur falso" con shader propio en un milestone futuro, no acá.
+
+**Files:**
+- Modify: `monkeycode_config/src/lib.rs` (agregar `alpha`/`opacity` al `Theme`, 0.0–1.0, default 1.0 = opaco, sin romper configs existentes)
+- Modify: `monkeycode_renderer/src/lib.rs` (`clear_color.a` usa ese valor en vez de `1.0` fijo)
+- Modify: `monkeycode/src/main.rs` (la ventana de winit debe pedirse con soporte de transparencia — `Window::default_attributes().with_transparent(true)` — si no, el canal alpha se ignora aunque el shader lo mande)
+
+- [ ] **Step 1:** Agregar `background_opacity: f32` (o nombre equivalente) a `Theme`/TOML, default `1.0`, clamped a `[0.0, 1.0]` al parsear (nunca panicar con un valor fuera de rango — mismo criterio que el resto de `monkeycode_config`).
+- [ ] **Step 2:** Test: TOML con `background_opacity = 0.85` carga ese valor; TOML sin la clave usa `1.0`; valor fuera de rango (`1.5`, `-0.2`) se clampea, no panica.
+- [ ] **Step 3:** Pasar ese valor al canal alpha del `clear_color` del renderer y a `with_transparent(true)` en la creación de ventana.
+- [ ] **Step 4:** `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit.
+- [ ] **Step 5:** Verificación manual (Nestor): bajar `background_opacity` en el TOML y confirmar que se ve el escritorio detrás.
+
 ## Self-Review
 
 1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
