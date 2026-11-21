@@ -288,6 +288,10 @@ impl ApplicationHandler for App {
         // Pump the PTY even when no window event arrived this tick, so
         // shell output shows up continuously rather than only on input.
         let pty_dirty = self.pump_pty();
+        if self.pty.try_wait().is_some() {
+            event_loop.exit();
+            return;
+        }
         let resize_dirty = std::mem::take(&mut self.resize_dirty);
         let scroll_dirty = std::mem::take(&mut self.scroll_dirty);
         if (pty_dirty || resize_dirty || scroll_dirty)
