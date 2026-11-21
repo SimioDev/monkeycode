@@ -648,6 +648,26 @@ Nada de splits/tabs/preferencias en el menú todavía — no existen esas featur
 
 **Nota de secuencia:** depende de Task 17 (usa su selección/copiar/pegar) — va después, mismo archivo, sin paralelo.
 
+### Task 19: atributos de texto — negrita, subrayado, dim (gap real, pesa para uso diario)
+
+**Contexto (hallazgo de la revisión final #2, Minor, no agendado hasta ahora):** `monkeycode_vt::Cell` no expone negrita/subrayado/dim, así que `monkeycode_renderer` nunca los pinta. Páginas de `man` pierden todo el énfasis (títulos en negrita, términos subrayados), y cualquier programa que use esos atributos para resaltar (muchos: `git diff` coloreado ya funciona por color, pero negrita de headers no; linters, ayuda de comandos, etc.) se ve plano. El motor vendoreado ya trackea estos flags por celda (`Flags::BOLD`, `Flags::ITALIC`, `Flags::UNDERLINE`, `Flags::DIM`, etc. en `monkeycode_vt/src/vendored/term/cell.rs` — confirmar el set exacto antes de prometerlo) — es exponer y pintar, no inventar tracking nuevo.
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (agregar los flags relevantes a `Cell`)
+- Modify: `monkeycode_renderer/src/lib.rs` (pintar: negrita — variante de fuente si está disponible vía `fontdb`/`cosmic-text`, si no hay variante bold instalada considerar oscurecer o fallback razonable, no fallar; subrayado — línea extra por debajo de la celda, mismo mecanismo de quad que fondo/selección/cursor; dim — atenuar el color fg, no una fuente distinta)
+
+**Steps:**
+- [ ] Step 1: confirmar el set real de flags vendoreados relevantes (bold/italic/underline/dim/strikethrough si existe) y cuáles vale la pena pintar en esta task vs dejar para después (criterio: lo que realmente aparece en uso diario — man pages, git, linters — no inventar soporte para algo que nunca se usa).
+- [ ] Step 2: exponer en `Cell` (mismo patrón que `inverse`/`wide_spacer`).
+- [ ] Step 3: pintar negrita — investigar si `cosmic-text`/`fontdb` resuelve una variante bold de la familia activa (`Attrs::weight`) de forma real antes de prometerlo; si no hay variante bold instalada, degradar con criterio (nunca crashear, nunca texto invisible).
+- [ ] Step 4: pintar subrayado — quad delgado en la parte inferior de la celda, mismo color que el fg resuelto de esa celda.
+- [ ] Step 5: pintar dim — atenuar fg (mismo mecanismo de color que ya existe, no una ruta nueva).
+- [ ] Step 6: tests — celda con cada flag produce el atributo esperado en `build_row` (color atenuado, quad de subrayado presente, weight correcto si bold resuelve), sin romper inverse/selección/cursor que ya componen sobre la misma celda.
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 8: verificación manual (Nestor, pendiente): `man ls` o similar, confirmar que títulos/términos destacados se ven con negrita/subrayado reales.
+
+**Nota de secuencia:** independiente de Task 18 en los hechos (ambas tocan renderer pero en zonas distintas: Task 18 dibuja un overlay de menú aparte, Task 19 toca la composición de color/atributo por celda dentro de `build_row`) — se despachan EN PARALELO vía worktree aislado para no pisarse en el working tree principal.
+
 ## Self-Review
 
 1. **Cobertura del spec (solo la parte de M0):** núcleo VT vendoreado (Task 2) ✓, PTY con shell real (Task 3) ✓, config TOML (Task 4) ✓, renderer wgpu+glyphon (Task 5) ✓, ventana winit ensamblando todo (Task 6) ✓. Blocks/OSC133, tabs/splits, panel Claude, quick-terminal y hotkey global quedan fuera de M0 a propósito — son planes siguientes.
