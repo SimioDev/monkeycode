@@ -45,6 +45,7 @@ struct GlyphCache {
     last_used: Vec<u64>,
     tick: u64,
     evicted_this_pass: bool,
+    nerd_font_families: Option<Vec<String>>,
 }
 
 #[repr(C)]
@@ -462,6 +463,9 @@ impl<'window> Renderer<'window> {
         let cache_key = {
             let run = buffer.layout_runs().next()?;
             let glyph = run.glyphs.first()?;
+            if glyph.glyph_id == 0 {
+                return None;
+            }
             glyph.physical((0.0, 0.0), 1.0).cache_key
         };
 
@@ -487,6 +491,21 @@ impl<'window> Renderer<'window> {
         })
     }
 
+    fn find_nerd_font_fallback_families(db: &glyphon::fontdb::Database) -> Vec<String> {
+        let mut names: Vec<String> = db
+            .faces()
+            .filter_map(|face| {
+                face.families
+                    .iter()
+                    .find(|(name, _)| name.to_lowercase().contains("nerd font"))
+                    .map(|(name, _)| name.clone())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     fn glyph_id_for_char(
         glyph_cache: &mut GlyphCache,
         c: char,
@@ -507,7 +526,26 @@ impl<'window> Renderer<'window> {
                 .map(|_| id);
         }
 
-        let rasterized = Self::rasterize_char(c, font_system, swash_cache, metrics, attrs);
+        let mut rasterized = Self::rasterize_char(c, font_system, swash_cache, metrics, attrs);
+
+        if rasterized.is_none() {
+            if glyph_cache.nerd_font_families.is_none() {
+                let families = Self::find_nerd_font_fallback_families(font_system.db());
+                glyph_cache.nerd_font_families = Some(families);
+            }
+            if let Some(families) = glyph_cache.nerd_font_families.as_ref() {
+                for family_name in families {
+                    let fallback_attrs =
+                        glyphon::Attrs::new().family(glyphon::Family::Name(family_name.as_str()));
+                    rasterized =
+                        Self::rasterize_char(c, font_system, swash_cache, metrics, &fallback_attrs);
+                    if rasterized.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+
         let has_glyph = rasterized.is_some();
 
         let id = if glyph_cache.entries.len() < GLYPH_CACHE_CAPACITY {
@@ -1420,6 +1458,104 @@ mod tests {
         assert_eq!(Renderer::physical_font_size(13.0, -1.0), 13.0);
         assert_eq!(Renderer::physical_font_size(13.0, f64::NAN), 13.0);
         assert_eq!(Renderer::physical_font_size(13.0, f64::INFINITY), 13.0);
+    }
+
+    const NERD_FONT_GEAR_ICON: char = '\u{F013}';
+
+    #[test]
+    fn rasterize_char_produces_no_glyph_for_a_nerd_font_icon_in_generic_monospace() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+
+        let rasterized = Renderer::rasterize_char(
+            NERD_FONT_GEAR_ICON,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        assert!(rasterized.is_none());
+    }
+
+    #[test]
+    fn glyph_id_for_char_falls_back_to_a_nerd_font_for_a_private_use_area_icon() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            NERD_FONT_GEAR_ICON,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        let id = id.expect("a nerd-font fallback should resolve a real glyph for this icon");
+        let entry = glyph_cache.entries[id as usize]
+            .as_ref()
+            .expect("a resolved glyph id must have a cached entry");
+        assert!(entry.width > 0);
+        assert!(entry.height > 0);
+    }
+
+    #[test]
+    fn glyph_id_for_char_caches_a_nerd_font_fallback_lookup_so_it_is_not_repeated() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let first = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            NERD_FONT_GEAR_ICON,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+        let second = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            NERD_FONT_GEAR_ICON,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        assert!(first.is_some());
+        assert_eq!(first, second);
+        assert_eq!(glyph_cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn glyph_id_for_char_degrades_gracefully_with_no_nerd_font_installed() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache {
+            nerd_font_families: Some(Vec::new()),
+            ..GlyphCache::default()
+        };
+
+        let id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            NERD_FONT_GEAR_ICON,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        assert_eq!(id, None);
     }
 
     #[test]
