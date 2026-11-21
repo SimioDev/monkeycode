@@ -2,16 +2,16 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Window, WindowId};
 
 use monkeycode_config::Config;
 use monkeycode_pty::Pty;
 use monkeycode_renderer::Renderer;
-use monkeycode_vt::{Cell, Vt};
+use monkeycode_vt::{Cell, Scroll, Vt};
 
 /// Caps how many PTY read chunks we drain per frame tick. `Pty::read` is
 /// non-blocking, so without a cap a command that floods output (`yes`,
@@ -28,6 +28,28 @@ fn size_to_grid(width: u32, height: u32, cell_size: (f32, f32)) -> (u16, u16) {
     let cols = ((width as f32 / cell_w).floor() as u16).max(1);
     let rows = ((height as f32 / cell_h).floor() as u16).max(1);
     (rows, cols)
+}
+
+const LINES_PER_WHEEL_NOTCH: f32 = 3.0;
+
+fn scroll_delta_lines(delta: MouseScrollDelta, cell_height: f32) -> i32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => (y * LINES_PER_WHEEL_NOTCH).round() as i32,
+        MouseScrollDelta::PixelDelta(position) if cell_height > 0.0 => {
+            (position.y as f32 / cell_height).round() as i32
+        }
+        MouseScrollDelta::PixelDelta(_) => 0,
+    }
+}
+
+fn shift_scroll_shortcut(named: &NamedKey) -> Option<Scroll> {
+    match named {
+        NamedKey::PageUp => Some(Scroll::PageUp),
+        NamedKey::PageDown => Some(Scroll::PageDown),
+        NamedKey::Home => Some(Scroll::Top),
+        NamedKey::End => Some(Scroll::Bottom),
+        _ => None,
+    }
 }
 
 fn named_key_bytes(key: &NamedKey) -> Option<&'static [u8]> {
@@ -69,6 +91,8 @@ struct App {
     cols: u16,
     cell_size: (f32, f32),
     resize_dirty: bool,
+    scroll_dirty: bool,
+    modifiers: ModifiersState,
 }
 
 impl App {
@@ -96,6 +120,8 @@ impl App {
             cols,
             cell_size,
             resize_dirty: false,
+            scroll_dirty: false,
+            modifiers: ModifiersState::empty(),
         }
     }
 
@@ -201,11 +227,33 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.handle_resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = scroll_delta_lines(delta, self.cell_size.1);
+                if lines != 0 {
+                    self.vt.scroll(Scroll::Delta(lines));
+                    self.scroll_dirty = true;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
                     return;
                 }
+                if self.modifiers.shift_key()
+                    && let Key::Named(named) = &event.logical_key
+                    && let Some(scroll) = shift_scroll_shortcut(named)
+                {
+                    self.vt.scroll(scroll);
+                    self.scroll_dirty = true;
+                    return;
+                }
                 if let Some(bytes) = key_event_to_bytes(&event) {
+                    if self.vt.is_scrolled_back() {
+                        self.vt.scroll(Scroll::Bottom);
+                        self.scroll_dirty = true;
+                    }
                     let _ = self.pty.write(&bytes);
                 }
             }
@@ -218,7 +266,8 @@ impl ApplicationHandler for App {
         // shell output shows up continuously rather than only on input.
         let pty_dirty = self.pump_pty();
         let resize_dirty = std::mem::take(&mut self.resize_dirty);
-        if (pty_dirty || resize_dirty)
+        let scroll_dirty = std::mem::take(&mut self.scroll_dirty);
+        if (pty_dirty || resize_dirty || scroll_dirty)
             && let Some(window) = self.window.as_ref()
         {
             window.request_redraw();
@@ -271,5 +320,44 @@ mod key_event_tests {
     fn unmapped_named_keys_return_none() {
         assert_eq!(named_key_bytes(&NamedKey::F1), None);
         assert_eq!(named_key_bytes(&NamedKey::Escape), None);
+    }
+
+    #[test]
+    fn shift_scroll_shortcut_maps_the_four_navigation_keys() {
+        assert_eq!(shift_scroll_shortcut(&NamedKey::PageUp), Some(Scroll::PageUp));
+        assert_eq!(shift_scroll_shortcut(&NamedKey::PageDown), Some(Scroll::PageDown));
+        assert_eq!(shift_scroll_shortcut(&NamedKey::Home), Some(Scroll::Top));
+        assert_eq!(shift_scroll_shortcut(&NamedKey::End), Some(Scroll::Bottom));
+        assert_eq!(shift_scroll_shortcut(&NamedKey::ArrowUp), None);
+    }
+
+    #[test]
+    fn line_delta_scrolls_three_lines_per_notch_in_either_direction() {
+        assert_eq!(
+            scroll_delta_lines(MouseScrollDelta::LineDelta(0.0, 1.0), 20.0),
+            3
+        );
+        assert_eq!(
+            scroll_delta_lines(MouseScrollDelta::LineDelta(0.0, -1.0), 20.0),
+            -3
+        );
+    }
+
+    #[test]
+    fn pixel_delta_scrolls_proportionally_to_cell_height() {
+        assert_eq!(
+            scroll_delta_lines(
+                MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 40.0)),
+                20.0
+            ),
+            2
+        );
+        assert_eq!(
+            scroll_delta_lines(
+                MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 40.0)),
+                0.0
+            ),
+            0
+        );
     }
 }
