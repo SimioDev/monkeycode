@@ -483,21 +483,46 @@ git commit -m "test: add end-to-end real-shell roundtrip through pty and vt"
 
 ---
 
-### Task 11: Renderer v2 — fondo por celda, video inverso, cursor, posicionamiento fijo
+### Task 11: Exponer damage tracking por línea del motor vendoreado
 
-**Contexto (encontrado en la revisión final de toda la rama, con Opus):** el renderer actual maqueta toda la pantalla como un único bloque de texto que fluye (`glyphon::Buffer::set_rich_text` sobre todo el contenido), confiando en que cada glifo avance exactamente el ancho de una celda. Eso funciona para ASCII puro en la fuente monoespaciada resuelta (Task 8 lo arregló para ese caso), pero se rompe en cuanto aparece cualquier glifo que caiga a una fuente de fallback: iconos Nerd Font del prompt de starship, emoji, CJK, o cualquier carácter de box-drawing que falte en la fuente principal — cada uno de esos desalinea el resto de la línea. Es la próxima fuente real de quejas tipo "btop desalineado", ahora en otros programas. Además: `Cell.bg` nunca se dibuja (solo existe el clear global de fondo), no hay flag `INVERSE` aplicado, y no hay cursor visible — barras de estado de vim/less/htop, selección de btop, y saber dónde estás escribiendo, todos dependen de esto.
+**Contexto (investigación post-revisión-final, confirmada contra el código real de Alacritty):** `alacritty_terminal`'s `Term` YA trackea internamente qué líneas cambiaron desde el último frame (`TermDamageState`: un flag de "todo dañado" + rangos `(left, right)` de columnas por línea, vía `damage()`/`reset_damage()`) — lo vendoreamos en Task 2, pero el wrapper mínimo de `Vt` (`new`/`feed`/`cell`/`resize`) lo descarta por completo. Hoy, Task 9 solo sabe "¿cambió algo en el grid, sí/no?" (binario, todo-o-nada); con esto puede saber "¿qué filas exactas cambiaron?" — gratis, ya calculado por el motor. Esto hace falta ANTES de Task 12 (ahí el redibujado por celda es más caro que el `set_rich_text` actual, y redibujar solo las filas dañadas es lo que lo mantiene barato).
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs`
+
+- [ ] **Step 1:** Exponer un método en `Vt` (p. ej. `Vt::damaged_lines(&self) -> impl Iterator<Item = (u16, u16, u16)>` — fila, columna izquierda, columna derecha — o la forma que mejor encaje con la API real de `TermDamageState`) que delegue en `self.term.damage()` del motor vendoreado.
+- [ ] **Step 2:** Exponer cómo limpiar el estado de daño tras consumirlo (`Vt::reset_damage(&mut self)`, delegando en `self.term.reset_damage()`), para que quien lo consuma (Task 12) sepa cuándo ya leyó los cambios.
+- [ ] **Step 3:** Test: alimentar un `Vt` con contenido inicial, llamar `reset_damage`, alimentar un cambio en una sola fila, confirmar que `damaged_lines()` reporta exactamente esa fila (y ninguna otra).
+- [ ] **Step 4:** `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit.
+
+---
+
+### Task 12: Renderer v2 — posicionamiento fijo por celda, fondo, video inverso, cursor
+
+**Contexto (encontrado en la revisión final de toda la rama con Opus, investigación posterior confirmó el cómo):** el renderer actual maqueta toda la pantalla como un único bloque de texto que fluye (`glyphon::Buffer::set_rich_text` sobre todo el contenido), confiando en que cada glifo avance exactamente el ancho de una celda. Eso funciona para ASCII puro en la fuente monoespaciada resuelta (Task 8 lo arregló para ese caso), pero se rompe en cuanto aparece cualquier glifo que caiga a una fuente de fallback: iconos Nerd Font del prompt de starship, emoji, CJK, o cualquier carácter de box-drawing que falte en la fuente principal — cada uno de esos desalinea el resto de la línea. Es la próxima fuente real de quejas tipo "btop desalineado", ahora en otros programas. Además: `Cell.bg` nunca se dibuja (solo existe el clear global de fondo), no hay flag `INVERSE` aplicado, y no hay cursor visible — barras de estado de vim/less/htop, selección de btop, y saber dónde estás escribiendo, todos dependen de esto.
+
+Investigación confirmó el camino concreto: `glyphon` (0.11/0.12) expone `TextRenderer::prepare_with_custom` + `glyphon::CustomGlyph` — toma un closure que rasteriza/posiciona un glifo en un rect de píxeles explícito (`left`, `top`, `width`, `height`), sin pasar por el layout de línea de `cosmic-text`. Es el reemplazo directo de `set_rich_text` para esto: caché propio de glifos (char + fuente resuelta + estilo → glifo rasterizado), un `CustomGlyph` por celda visible en `x = col*cell_w, y = row*cell_h`, saltando celdas `WIDE_CHAR_SPACER`. Mismo patrón que usan Alacritty/Kitty/WezTerm/Ghostty/Rio (atlas de glifos pre-shapeados + posición fija de grilla, nunca layout de párrafo). No cambia de stack (sigue siendo wgpu+glyphon+cosmic-text).
 
 **Files:**
 - Modify: `monkeycode_renderer/src/lib.rs`
-- Modify: `monkeycode_vt/src/lib.rs` (si hace falta exponer el flag INVERSE de la celda — confirmar si `Cell` ya lo expone o hay que agregarlo)
+- Modify: `monkeycode_vt/src/lib.rs` (si hace falta exponer el flag INVERSE de la celda y la posición del cursor — confirmar si `Cell`/`Vt` ya lo exponen o hay que agregarlo)
 
-- [ ] **Step 1:** Investigar cómo exponer `INVERSE`/posición de cursor desde el motor vendoreado de `alacritty_terminal` (`Term` ya trackea el cursor y los flags de celda — ver si el wrapper actual de `Vt`/`Cell` ya los descarta y hay que agregarlos a la API pública mínima).
-- [ ] **Step 2:** Cambiar el modelo de render de "un texto fluido por toda la pantalla" a posicionamiento fijo por celda: cada carácter se dibuja en `x = col * cell_width, y = row * cell_height` (glifo por celda, o línea con avances forzados al ancho real medido en Task 8), sin depender de que el shaper acumule el avance correctamente a través de glifos de fallback. Saltar las celdas `WIDE_CHAR_SPACER` (carácteres anchos tipo CJK) en vez de dibujarlas.
-- [ ] **Step 3:** Dibujar el fondo por celda (`Cell.bg`) como quads/rects antes del texto, no solo el clear global.
-- [ ] **Step 4:** Aplicar `INVERSE` (intercambiar fg/bg al dibujar esa celda).
-- [ ] **Step 5:** Dibujar el cursor (posición expuesta por `Term`) — bloque sólido o outline, criterio del implementador.
-- [ ] **Step 6:** `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit(s).
-- [ ] **Step 7:** Verificación manual (Nestor): `vim`, `less`, `btop` — barra de estado visible, selección visible, cursor visible, emoji/iconos nerd font no desalinean el resto de la línea.
+- [ ] **Step 1:** Investigar/exponer `INVERSE` y posición de cursor desde el motor vendoreado (`Term` ya los trackea; confirmar si el wrapper actual los descarta).
+- [ ] **Step 2:** Reemplazar `set_rich_text` por `prepare_with_custom`/`CustomGlyph`: caché de glifos propio, un `CustomGlyph` por celda en posición fija (`x = col*cell_w, y = row*cell_h`), saltando `WIDE_CHAR_SPACER`.
+- [ ] **Step 3:** Consumir `Vt::damaged_lines()` (Task 11) para reconstruir/redibujar solo las filas dañadas en vez de la grilla entera en cada frame sucio — no es obligatorio para que Task 12 funcione, pero es gratis tenerlo ahí y es lo que mantiene esto barato a medida que el render por celda se vuelve más caro que el `set_rich_text` actual.
+- [ ] **Step 4:** Dibujar el fondo por celda (`Cell.bg`) como quads/rects instanciados — una malla de quad compartida + buffer de instancias (posición+color) reconstruido desde el grid en cada frame sucio. Orden de dibujado: fondo → texto → cursor (el cursor SIEMPRE al final, o un cursor de barra/subrayado queda tapado por el texto).
+- [ ] **Step 5:** Aplicar `INVERSE` (intercambiar fg/bg al dibujar esa celda).
+- [ ] **Step 6:** Dibujar el cursor (posición expuesta por `Term`) — bloque sólido por defecto, criterio del implementador para bar/underline. Si se agrega parpadeo: NO reiniciar la fase de parpadeo en cada redraw disparado por output del PTY (bug real confirmado en Ghostty y WezTerm — el parpadeo se vuelve errático o se queda fijo) — reiniciar la fase SOLO con input real de teclado. El deadline de parpadeo se mete en el mismo `ControlFlow::WaitUntil` que ya calcula Task 9 (`min(próximo-chequeo-pty, próximo-toggle-de-parpadeo)`), para no romper el ahorro de CPU en reposo.
+- [ ] **Step 7:** `cargo test --workspace`, `cargo clippy`, `cargo fmt`, commit(s).
+- [ ] **Step 8:** Verificación manual (Nestor): `vim`, `less`, `btop` — barra de estado visible, selección visible, cursor visible, emoji/iconos nerd font no desalinean el resto de la línea. Si se implementó parpadeo: confirmar que no queda errático ni fijo con output continuo (`yes`, `htop`).
+
+**Gotcha a vigilar una vez este redraw esté en vivo (no bloquea la task, solo monitorear):** un issue real de wgpu+winit 0.30+Wayland reporta que `pre_present_notify` puede dejar los redraws trabados indefinidamente si el compositor nunca entrega el callback de frame — se vería igual que el bug de lentitud que ya arreglamos en Task 9 pero por otra causa. Si vuelve a sentirse lento específicamente después de esta task, mirar ahí primero.
+
+---
+
+### Task 13 (documentado, no planificado todavía): exponer scrollback
+
+**Hallazgo de la investigación, no una task lista para ejecutar:** `alacritty_terminal`'s `Grid` ya trackea scrollback completo (`history_size()`, `display_offset`, `max_scroll_limit`, variantes de `Scroll`) — lo vendoreamos, pero el wrapper de `Vt` no expone ninguna forma de desplazarse ni leer el historial. Hoy no hay manera de hacer scroll-up ni con rueda del mouse ni con teclado. Es un hueco real, documentado acá para no perderlo, pero sin diseñar todavía (haría falta decidir UI: rueda de mouse, atajo, barra de scroll) — no se agenda hasta que se diseñe esa parte.
 
 ## Self-Review
 
