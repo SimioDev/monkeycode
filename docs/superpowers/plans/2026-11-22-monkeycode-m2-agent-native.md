@@ -341,6 +341,32 @@
 
 **Nota de secuencia:** independiente de Task 43/44/45 en zona de código, pero construye sobre el socket de control (Task 35) y el bell flash (Task 28) ya existentes — bajo riesgo, alto valor de confianza/transparencia.
 
+### Task 47: interruptores de funcionalidad en preferencias (pedido explícito de Nestor)
+
+**Contexto:** confirmado leyendo el código real antes de prometer nada: hoy el panel de preferencias solo tiene UN checkbox ("Custom selection color", de Task 24) — ninguna de las features agregadas en M2 (indicador de agente, flash de input externo, notificaciones de escritorio, URLs clickeables, socket de control) tiene forma de desactivarse. Nestor pidió explícito poder prender/apagar funcionalidades desde el panel.
+
+**Qué se vuelve togglable (todas por defecto `true` excepto donde se indica, para no romper comportamiento ya verificado en vivo):**
+- Indicador visual de estado de agente (Task 33)
+- Flash de input externo (Task 46)
+- Bell visual (Task 28)
+- Notificaciones de escritorio por cambio de estado de agente (Task 44)
+- URLs clickeables (Task 36)
+- **Socket de control (Task 35) — caso especial, pensarlo con más criterio:** es la pieza de mayor superficie de seguridad de todo el proyecto (otro proceso puede leer/escribir paneles). Evaluar con criterio si el default debería seguir siendo `true` (como está hoy, local-UID-only) o pasar a `false` por defecto ahora que es opt-out real — documentar la decisión tomada y por qué, no solo implementarla sin más. Si se apaga, el servidor no debe ni siquiera bindear el socket (no solo ignorar mensajes).
+
+**Files:**
+- Modify: `monkeycode_config/src/lib.rs` (nueva estructura de flags en `Config`, ej. `Features { agent_status_indicator: bool, external_input_flash: bool, bell_flash: bool, agent_notifications: bool, clickable_urls: bool, control_socket: bool }` o el nombre que tenga más sentido, defaults según arriba)
+- Modify: `monkeycode/src/main.rs` (sección de preferencias nueva o dentro de Global — con criterio; cada feature gatea su propio código ya existente detrás del flag correspondiente, sin duplicar lógica — apagar un flag debe ser literalmente "no ejecutar ese camino", no un camino paralelo)
+
+**Steps:**
+- [ ] Step 1: diseñar la estructura `Features`/dónde vive en `Config`, con el caso especial del socket de control decidido y documentado (default `true` u `false`, con la razón).
+- [ ] Step 2: gatear cada feature existente detrás de su flag, en el punto exacto donde ya se ejecuta hoy (no inventar un camino nuevo).
+- [ ] Step 3: UI de preferencias — checkboxes por feature, aplicar en vivo donde sea razonable (ej. apagar notificaciones corta inmediatamente; apagar el socket de control probablemente necesita reiniciar la app para cerrarlo limpio — decidir con criterio y documentarlo si no se puede en caliente).
+- [ ] Step 4: tests — cada flag en `false` realmente impide que su efecto ocurra (ej. con `agent_notifications=false`, `should_notify_agent_status_transition` nunca se llega a invocar o su resultado se ignora — confirmar el punto exacto donde se gatea); defaults correctos al cargar un config viejo sin estos campos (`#[serde(default)]`, nunca romper un config existente).
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 6: verificación manual (Nestor, pendiente).
+
+**Nota de secuencia:** toca muchas zonas ya existentes (una por feature) pero cada gate es chico y aislado — bajo riesgo real pese a tocar varios archivos.
+
 ## Self-Review
 
 1. **Cobertura:** las 3 piezas que Nestor aprobó explícitamente, en el orden que pidió.
