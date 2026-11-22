@@ -44,6 +44,8 @@ Ver la sección correspondiente en `docs/2026-11-20-monkeycode-design.md` y `doc
 
 `monkeycode_pty/tests/spawn_echo.rs::spawn_shell_and_run_command` tiene un deadline ajustado (2s) esperando que un shell real (zsh+starship) arranque y haga echo de un marker. Falla intermitente bajo carga de CPU alta (ej. varios `cargo build`/agentes en paralelo corriendo al mismo tiempo) porque el prompt de starship (con `git status`) puede tardar más que el deadline. Si falla, reintentar en aislamiento (`cargo test -p monkeycode_pty --test spawn_echo`) antes de asumir que es una regresión real.
 
+Mismo patrón, mismo deadline de 2s, en `monkeycode/src/session.rs::tests::spawn_in_starts_the_pane_in_the_requested_directory` (Task 39) — también falla bajo carga alta esperando un shell real. Reintentar con `cargo test -p monkeycode --bin monkeycode session::tests::spawn_in_starts_the_pane_in_the_requested_directory` cuando la carga baje.
+
 ## Modelo
 
 Sonnet por defecto. Escalar a Opus solo con aviso explícito previo (ej. revisión de rama completa).
