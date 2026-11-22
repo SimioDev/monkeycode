@@ -110,12 +110,12 @@
 - Modify: `monkeycode_renderer/src/lib.rs` (opcional, con criterio: subrayado visual de la URL bajo el cursor mientras se mantiene Ctrl — mismo mecanismo de quad que el subrayado de texto ya existente — para que el usuario sepa que ahí hay algo clickeable antes de hacer click)
 
 **Steps:**
-- [ ] Step 1: función pura de detección de URL en un string (celdas de una fila convertidas a texto) — tests con URLs al principio/medio/final de la línea, con texto antes y después, URLs incompletas/malformadas no deben crashear ni matchear basura.
-- [ ] Step 2: `Vt::url_at(row, col)` usando esa función sobre el contenido real de la grilla en esa fila.
-- [ ] Step 3: Ctrl+click en `main.rs` → `xdg-open` del esquema http/https únicamente, vía `std::process::Command::new("xdg-open").arg(url).spawn()` (nunca por shell), ignorando silenciosamente cualquier otro esquema (sin abrir nada, sin crashear).
-- [ ] Step 4 (opcional): subrayado visual con Ctrl sostenido sobre una URL.
-- [ ] Step 5: tests — detección de URL con casos borde (URL pegada a texto, URL con query string/fragmentos `?`/`#`, URL truncada por el ancho de la terminal que sigue en la fila siguiente — decidir con criterio si se soporta cruce de línea o se deja para después, documentarlo), Ctrl+click en texto que no es URL no hace nada, esquema no-http/https nunca dispara `xdg-open`.
-- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: función pura de detección de URL en un string (celdas de una fila convertidas a texto) — tests con URLs al principio/medio/final de la línea, con texto antes y después, URLs incompletas/malformadas no deben crashear ni matchear basura.
+- [x] Step 2: `Vt::url_at(row, col)` usando esa función sobre el contenido real de la grilla en esa fila.
+- [x] Step 3: Ctrl+click en `main.rs` → `xdg-open` del esquema http/https únicamente, vía `std::process::Command::new("xdg-open").arg(url).spawn()` (nunca por shell), ignorando silenciosamente cualquier otro esquema (sin abrir nada, sin crashear).
+- [ ] Step 4 (opcional): subrayado visual con Ctrl sostenido sobre una URL — dejado para después, ver reporte de la task: requiere estado de hover nuevo (dirty-flag en `ModifiersChanged`/`CursorMoved` + variante de `url_at` con rango de columnas), desproporcionado para esta task aunque el mecanismo de quad de subrayado ya existente no necesitaría cambios.
+- [x] Step 5: tests — detección de URL con casos borde (URL pegada a texto, URL con query string/fragmentos `?`/`#`; cruce de línea NO soportado, decisión documentada en el reporte de la task), Ctrl+click en texto que no es URL no hace nada, esquema no-http/https nunca dispara `xdg-open`.
+- [x] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 7: verificación manual (Nestor, pendiente): `echo https://ejemplo.com` en un pane, Ctrl+click, confirmar que abre el navegador.
 
 **Nota de secuencia:** independiente de Task 35 (socket) — zona de código distinta en su mayoría (detección de URL + click handling vs IPC), bajo riesgo de colisión real.
