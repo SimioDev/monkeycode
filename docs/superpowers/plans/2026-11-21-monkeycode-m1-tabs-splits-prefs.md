@@ -273,6 +273,49 @@
 
 **Nota de secuencia:** independiente en los hechos de Task 23 (menú)/25 (título)/28 (bell) salvo que las 3 tocan zonas de `main.rs`/renderer que pueden solaparse en el merge — despachar después de que esas 3 cierren para no multiplicar conflictos de 4 agentes simultáneos sobre el mismo archivo.
 
+### Task 31: tabs se superponen/ilegibles con muchas tabs abiertas (bug real reportado en vivo)
+
+**Contexto:** Nestor abrió varias tabs y el texto de unas se sobreescribe con el de otras — ilegible. Causa real: `distribute_tab_widths` (Task 30) tiene un piso (`min_tab_width`) pero NADA impide que la suma de pisos de N tabs supere el ancho real de la barra — y ni el cálculo de ancho ni el dibujo de glifos de cada tab clampean el texto a su propio rect. Con pocas tabs nunca se nota (sobra espacio), con muchas sí.
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs` (dibujo de la barra de tabs — clampear los glifos de cada label a su propio rect asignado, igual mecanismo que ya existe para excluir glifos de terminal debajo del menú contextual (`collect_frame_glyphs`/intersección de rects) — nunca debe pintarse un glifo de la tab N más allá del borde derecho de SU rect, pase lo que pase con el ancho)
+- Modify: `monkeycode/src/main.rs` si `distribute_tab_widths`/`build_tab_bar` necesitan un caso límite nuevo (muchas tabs, ancho total de mínimos > ancho de barra) — con criterio: o se permite que las tabs bajen por debajo del `min_tab_width` como último recurso (mejor que superposición), o se trunca el label visualmente (el clamp de glifos de arriba ya lo resuelve sin tocar el cálculo de ancho)
+
+**Steps:**
+- [ ] Step 1: confirmar el bug reproduciéndolo con un test real (N tabs suficientes para que la suma de `min_tab_width` supere un ancho de barra razonable, confirmar que hoy el test de glifos muestra overlap).
+- [ ] Step 2: clamp de glifos por tab — ningún glifo de la label de una tab se dibuja fuera de su propio rect asignado (igual que el menú contextual ya hace con el contenido de la terminal debajo).
+- [ ] Step 3: test de que con muchas tabs (ej. 15) ningún par de tabs adyacentes tiene glifos que se solapen en X.
+- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 5: verificación manual (Nestor, pendiente): abrir muchas tabs, confirmar que ya no se ve ilegible (aunque el label quede cortado, nunca superpuesto).
+
+**Nota de secuencia:** independiente de Task 32, zona de código distinta (tab bar vs preferencias) — se despacha en paralelo.
+
+---
+
+### Task 32: preferencias como panel real interactivo (egui) + arreglo real de opacidad en caliente
+
+**Contexto:** Nestor probó el overlay de preferencias de Task 24 y lo encontró insuficiente — pidió explícito algo "como una TUI"/"UI buena", con color picker real, sliders, y ver los cambios en vivo mientras los arrastra — no ciclar swatches con flechas. También reportó que cambiar `background_opacity` al 70% "no sirvió" — esto es un gap YA DOCUMENTADO por el propio implementador de Task 24: la superficie wgpu fija su `alpha_mode` (opaco vs blend) una sola vez en `Renderer::new()` según el valor de arranque, cambiarlo en caliente necesita reconfigurar el pipeline, cosa que nunca se hizo.
+
+**Decisión de arquitectura (investigada antes de prometer, no asumida):** el mecanismo actual de overlays (quads+texto hechos a mano, mismo que el menú contextual) no da sliders arrastrables ni un color picker real sin reinventar un sistema de widgets completo. La alternativa correcta para este proyecto —consistente con la decisión ya tomada en M0 de NO meter GTK por un menú contextual— es `egui` + `egui-wgpu` + `egui-winit`: 100% Rust, se integra directo sobre la misma superficie `wgpu` que ya existe (no es un toolkit C pesado tipo GTK/Qt), y da sliders/color pickers/widgets reales sin trabajo de UI framework propio. Versiones confirmadas compatibles con lo que ya está pineado en este proyecto (`wgpu = "30.0.2"`, `winit = "0.30.13"`, verificado contra los `Cargo.toml` reales publicados, no asumido): `egui = "0.37.0"`, `egui-wgpu = "0.37.0"`, `egui-winit = "0.37.0"` (las 3 van a la misma versión de release). Requiere Rust 1.95+ (ya instalado, confirmado `rustc 1.99.1`).
+
+**Files:**
+- Modify: `monkeycode_renderer/Cargo.toml` (agregar `egui`, `egui-wgpu`, `egui-winit` con las versiones de arriba)
+- Modify: `monkeycode_renderer/src/lib.rs` (un segundo pase de render con `egui-wgpu::Renderer` sobre la misma superficie/device/queue, solo cuando el panel de preferencias está abierto — no agrega costo cuando está cerrado)
+- Modify: `monkeycode/src/main.rs` (reemplazar el estado a mano de `PreferencesView`/navegación por flechas por un `egui::Context` real; forwardear eventos de winit a `egui-winit::State` SOLO mientras el panel está abierto, el resto del tiempo el input sigue yendo directo a la terminal como hoy — confirmar con criterio cómo evitar que egui "robe" inputs cuando está cerrado)
+- Modify: `monkeycode_renderer/src/lib.rs`/`monkeycode/src/main.rs` (arreglo real de opacidad: cuando `background_opacity` cambia y cruza el umbral opaco↔transparente respecto al valor con el que se creó la superficie, llamar al mismo mecanismo de `reconfigure()` que ya existe para resize — I4 de M0 — en vez de solo actualizar el color de blend)
+
+**Steps:**
+- [ ] Step 1: agregar las 3 dependencias, confirmar que el workspace sigue compilando con ellas presentes sin usarlas todavía (sanity check de versiones antes de construir encima).
+- [ ] Step 2: wiring mínimo de `egui-wgpu::Renderer` + `egui-winit::State` coexistiendo con el pipeline de texto/quads ya existente — un panel de preferencias vacío que abre y cierra con `Ctrl+Shift+P` (mismo atajo de hoy), sin widgets todavía, confirmando que no rompe el render normal de la terminal cuando está cerrado.
+- [ ] Step 3: widgets reales — `egui::Slider` para tamaño de fuente y opacidad (con el rango ya existente `MIN_FONT_SIZE`/`MAX_FONT_SIZE`/0.0-1.0), `egui::color_picker::color_edit_button_srgb` (o el widget real equivalente de la versión 0.37 — confirmar el nombre exacto en esa versión antes de prometerlo) para foreground/background/selection/divider/focus_border — cada cambio llama EN VIVO a las mismas funciones ya existentes de Task 24 (`apply_colors_change`/`apply_font_size_change`), no se inventa un camino nuevo de aplicar config.
+- [ ] Step 4: arreglo de opacidad en caliente — reconfigurar la superficie cuando `background_opacity` cruza el umbral opaco/transparente, reusando `reconfigure()`.
+- [ ] Step 5: `Config::save()` sigue disparando al cerrar el panel (Escape o click fuera), mismo comportamiento de persistencia atómica que ya existe.
+- [ ] Step 6: tests — los que sean posibles sin GPU real (ej. la lógica de "cuándo hace falta reconfigurar por cambio de opacidad" como función pura, testeable con solo los 2 valores de opacidad de entrada); lo puramente visual/interactivo de egui queda para verificación manual de Nestor.
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 8: verificación manual (Nestor, pendiente): abrir preferencias, arrastrar el slider de opacidad y ver el cambio en vivo, usar el color picker real para cambiar un color y verlo aplicarse al instante, confirmar que persiste al reabrir la app.
+
+**Nota de secuencia:** independiente de Task 31 en los hechos (zona de código distinta) — se despacha en paralelo. Es la task más grande de esta ronda (dependencia nueva + integración de un segundo framework de render sobre la misma superficie) — mayor riesgo de encontrar algo que el plan no anticipó, aceptado.
+
 ## Roadmap más allá de M1 (dirección decidida, sin tasks todavía)
 
 Nestor pidió explícito pensar esto "orientado a cómo el agente usa la terminal hoy" — no solo pulir lo humano. Dirección para un M2 (no se empieza hasta que M1 cierre):
