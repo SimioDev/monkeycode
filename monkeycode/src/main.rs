@@ -1,3 +1,7 @@
+mod layout;
+mod session;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -9,9 +13,11 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Window, WindowId};
 
 use monkeycode_config::Config;
-use monkeycode_pty::Pty;
 use monkeycode_renderer::Renderer;
-use monkeycode_vt::{Cell, CellEdge, Scroll, SelectionKind, Vt};
+use monkeycode_vt::{Cell, CellEdge, Scroll, SelectionKind};
+
+use layout::{PaneId, PixelRect, compute_rects};
+use session::{Pane, Tab};
 
 /// Caps how many PTY read chunks we drain per frame tick. `Pty::read` is
 /// non-blocking, so without a cap a command that floods output (`yes`,
@@ -276,20 +282,16 @@ struct App {
     config: Config,
     window: Option<&'static Window>,
     renderer: Option<Renderer<'static>>,
-    vt: Vt,
-    pty: Pty,
-    rows: u16,
-    cols: u16,
+    tabs: Vec<Tab>,
+    active_tab: usize,
+    panes: HashMap<PaneId, Pane>,
     cell_size: (f32, f32),
     resize_dirty: bool,
     scroll_dirty: bool,
     selection_dirty: bool,
     modifiers: ModifiersState,
-    scroll_accumulator: f64,
     scale_factor: f64,
     mouse_pos: (f64, f64),
-    mouse_button_down: bool,
-    last_click: Option<(Instant, f64, f64, u8)>,
     context_menu: Option<ContextMenu>,
     context_menu_dirty: bool,
     clipboard: Option<arboard::Clipboard>,
@@ -303,31 +305,26 @@ impl App {
         // first Resized event (always delivered before first draw on
         // winit/Wayland) corrects this to the window's actual size.
         let (rows, cols) = (24u16, 80u16);
-        let pty = Pty::spawn(rows, cols).expect("failed to spawn shell in pty");
-        let vt = Vt::new(
-            rows,
-            cols,
-            config.colors.foreground,
-            config.colors.background,
-        );
+        let pane_id = PaneId::new(0);
+        let pane = Pane::spawn(rows, cols, &config).expect("failed to spawn shell in pty");
+        let mut panes = HashMap::new();
+        panes.insert(pane_id, pane);
+        let tab = Tab::single_pane("1", pane_id);
+
         App {
             config,
             window: None,
             renderer: None,
-            vt,
-            pty,
-            rows,
-            cols,
+            tabs: vec![tab],
+            active_tab: 0,
+            panes,
             cell_size,
             resize_dirty: false,
             scroll_dirty: false,
             selection_dirty: false,
             modifiers: ModifiersState::empty(),
-            scroll_accumulator: 0.0,
             scale_factor: 1.0,
             mouse_pos: (0.0, 0.0),
-            mouse_button_down: false,
-            last_click: None,
             context_menu: None,
             context_menu_dirty: false,
             clipboard: None,
@@ -342,50 +339,105 @@ impl App {
         let Some(action) = resolve_context_menu_action(&menu, x, y) else {
             return;
         };
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return;
+        };
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return;
+        };
         match action {
             MenuAction::Copy => {
-                if let Some(text) = self.vt.selected_text().filter(|t| !t.is_empty()) {
+                if let Some(text) = pane.vt.selected_text().filter(|t| !t.is_empty()) {
                     copy_to_clipboard(&mut self.clipboard, &text);
                 }
             }
             MenuAction::Paste => {
                 if let Some(text) = read_clipboard(&mut self.clipboard) {
-                    if self.vt.has_selection() {
-                        self.vt.clear_selection();
+                    if pane.vt.has_selection() {
+                        pane.vt.clear_selection();
                         self.selection_dirty = true;
                     }
-                    if self.vt.is_scrolled_back() {
-                        self.vt.scroll(Scroll::Bottom);
+                    if pane.vt.is_scrolled_back() {
+                        pane.vt.scroll(Scroll::Bottom);
                         self.scroll_dirty = true;
                     }
-                    let _ = self.pty.write(text.as_bytes());
+                    let _ = pane.pty.write(text.as_bytes());
                 }
             }
             MenuAction::SelectAll => {
-                self.vt.select_all();
+                pane.vt.select_all();
                 self.selection_dirty = true;
             }
             MenuAction::ClearScrollback => {
-                self.vt.clear_scrollback();
+                pane.vt.clear_scrollback();
                 self.scroll_dirty = true;
             }
         }
     }
 
     fn pump_pty(&mut self) -> bool {
-        let mut buf = [0u8; PTY_READ_CHUNK_SIZE];
         let mut dirty = false;
-        for _ in 0..MAX_PTY_READS_PER_TICK {
-            match self.pty.read(&mut buf) {
-                Ok(0) => break, // child exited; nothing more to read right now
-                Ok(n) => {
-                    self.vt.feed(&buf[..n]);
-                    dirty = true;
+        for pane in self.panes.values_mut() {
+            let mut buf = [0u8; PTY_READ_CHUNK_SIZE];
+            for _ in 0..MAX_PTY_READS_PER_TICK {
+                match pane.pty.read(&mut buf) {
+                    Ok(0) => break, // child exited; nothing more to read right now
+                    Ok(n) => {
+                        pane.vt.feed(&buf[..n]);
+                        dirty = true;
+                    }
+                    Err(_) => break, // WouldBlock (no data yet) or a real I/O error either way
                 }
-                Err(_) => break, // WouldBlock (no data yet) or a real I/O error either way
             }
         }
         dirty
+    }
+
+    /// Reaps panes whose child process has already exited: drops their
+    /// `Pty`/`Vt`, removes them from their tab's split tree (collapsing the
+    /// tree the same way an explicit `Ctrl+Shift+W` close would), and closes
+    /// the tab when its last pane is gone. Closing the last tab leaves
+    /// `self.tabs` empty, which the caller takes as "exit the app" — same
+    /// end-to-end behavior as today's single pty/vt exiting.
+    fn reap_exited_panes(&mut self) {
+        let exited: Vec<PaneId> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(id, pane)| pane.pty.try_wait().is_some().then_some(*id))
+            .collect();
+        for pane_id in exited {
+            self.close_pane(pane_id);
+        }
+    }
+
+    fn close_pane(&mut self, pane_id: PaneId) {
+        self.panes.remove(&pane_id);
+        let Some(tab_index) = self.tabs.iter().position(|tab| tab.panes.contains(&pane_id)) else {
+            return;
+        };
+        let tab = self.tabs.remove(tab_index);
+        if let Some(root) = tab.root.close(pane_id) {
+            let panes = root.panes();
+            let focused = if tab.focused == pane_id {
+                panes.first().copied().unwrap_or(pane_id)
+            } else {
+                tab.focused
+            };
+            let zoomed = tab.zoomed.filter(|zoomed_id| root.contains(*zoomed_id));
+            self.tabs.insert(
+                tab_index,
+                Tab {
+                    name: tab.name,
+                    root,
+                    panes,
+                    focused,
+                    zoomed,
+                },
+            );
+        }
+        if !self.tabs.is_empty() {
+            self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        }
     }
 
     fn redraw(&mut self) {
@@ -394,20 +446,28 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return;
+        };
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return;
+        };
 
-        let damage = self.vt.damaged_lines();
-        let cursor = if self.vt.cursor_visible() {
-            self.vt.cursor_position()
+        let damage = pane.vt.damaged_lines();
+        let cursor = if pane.vt.cursor_visible() {
+            pane.vt.cursor_position()
         } else {
             None
         };
 
-        let mut cells: Vec<Cell> = Vec::with_capacity(self.rows as usize * self.cols as usize);
-        for row in 0..self.rows {
-            for col in 0..self.cols {
-                cells.push(self.vt.cell(row, col));
+        let mut cells: Vec<Cell> = Vec::with_capacity(pane.rows as usize * pane.cols as usize);
+        for row in 0..pane.rows {
+            for col in 0..pane.cols {
+                cells.push(pane.vt.cell(row, col));
             }
         }
+        let rows = pane.rows;
+        let cols = pane.cols;
 
         let menu_labels: Vec<&str> = self
             .context_menu
@@ -423,9 +483,8 @@ impl App {
             highlighted: menu.hovered,
         });
 
-        let needs_retry =
-            renderer.render(&cells, self.rows, self.cols, cursor, damage, context_menu_view);
-        self.vt.reset_damage();
+        let needs_retry = renderer.render(&cells, rows, cols, cursor, damage, context_menu_view);
+        pane.vt.reset_damage();
         if needs_retry
             && let Some(window) = self.window.as_ref()
         {
@@ -443,12 +502,21 @@ impl App {
         }
         self.resize_dirty = true;
 
-        let (rows, cols) = size_to_grid(width, height, self.cell_size);
-        if (rows, cols) != (self.rows, self.cols) {
-            self.rows = rows;
-            self.cols = cols;
-            self.vt.resize(rows, cols);
-            self.pty.resize(rows, cols);
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let window_rect = PixelRect { x: 0.0, y: 0.0, width: width as f32, height: height as f32 };
+        let rects = compute_rects(&tab.root, window_rect, tab.zoomed);
+        for (pane_id, rect) in rects {
+            if let Some(pane) = self.panes.get_mut(&pane_id) {
+                let (rows, cols) = size_to_grid(rect.width as u32, rect.height as u32, self.cell_size);
+                if (rows, cols) != (pane.rows, pane.cols) {
+                    pane.rows = rows;
+                    pane.cols = cols;
+                    pane.vt.resize(rows, cols);
+                    pane.pty.resize(rows, cols);
+                }
+            }
         }
     }
 }
@@ -523,16 +591,22 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+                    return;
+                };
+                let Some(pane) = self.panes.get_mut(&pane_id) else {
+                    return;
+                };
                 let lines =
-                    accumulate_scroll_lines(&mut self.scroll_accumulator, delta, self.cell_size.1);
+                    accumulate_scroll_lines(&mut pane.scroll_accumulator, delta, self.cell_size.1);
                 if lines != 0 {
-                    if self.vt.alt_screen_active() {
+                    if pane.vt.alt_screen_active() {
                         let bytes: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
                         for _ in 0..lines.unsigned_abs() {
-                            let _ = self.pty.write(bytes);
+                            let _ = pane.pty.write(bytes);
                         }
                     } else {
-                        self.vt.scroll(Scroll::Delta(lines));
+                        pane.vt.scroll(Scroll::Delta(lines));
                         self.scroll_dirty = true;
                     }
                 }
@@ -553,10 +627,13 @@ impl ApplicationHandler for App {
                         menu.hovered = hovered;
                         self.context_menu_dirty = true;
                     }
-                } else if self.mouse_button_down {
+                } else if let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+                    && let Some(pane) = self.panes.get_mut(&pane_id)
+                    && pane.mouse_button_down
+                {
                     let (row, col, edge) =
-                        pixel_to_cell(position.x, position.y, self.cell_size, self.rows, self.cols);
-                    self.vt.update_selection(row, col, edge);
+                        pixel_to_cell(position.x, position.y, self.cell_size, pane.rows, pane.cols);
+                    pane.vt.update_selection(row, col, edge);
                     self.selection_dirty = true;
                 }
             }
@@ -570,50 +647,63 @@ impl ApplicationHandler for App {
                         return;
                     }
                     let (x, y) = self.mouse_pos;
+                    let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+                        return;
+                    };
+                    let Some(pane) = self.panes.get_mut(&pane_id) else {
+                        return;
+                    };
                     match state {
                         ElementState::Pressed => {
                             let (row, col, edge) =
-                                pixel_to_cell(x, y, self.cell_size, self.rows, self.cols);
-                            if self.modifiers.shift_key() && self.vt.has_selection() {
-                                self.vt.update_selection(row, col, edge);
+                                pixel_to_cell(x, y, self.cell_size, pane.rows, pane.cols);
+                            if self.modifiers.shift_key() && pane.vt.has_selection() {
+                                pane.vt.update_selection(row, col, edge);
                             } else {
                                 let now = Instant::now();
-                                let count = next_click_count(self.last_click, now, x, y);
-                                self.last_click = Some((now, x, y, count));
+                                let count = next_click_count(pane.last_click, now, x, y);
+                                pane.last_click = Some((now, x, y, count));
                                 let kind = selection_kind_for_click(count, self.modifiers.alt_key());
-                                self.vt.start_selection(kind, row, col, edge);
+                                pane.vt.start_selection(kind, row, col, edge);
                             }
-                            self.mouse_button_down = true;
+                            pane.mouse_button_down = true;
                             self.selection_dirty = true;
                         }
                         ElementState::Released => {
-                            if !self.mouse_button_down {
+                            if !pane.mouse_button_down {
                                 return;
                             }
-                            self.mouse_button_down = false;
-                            match self.vt.selected_text() {
+                            pane.mouse_button_down = false;
+                            match pane.vt.selected_text() {
                                 Some(text) if !text.is_empty() => {
                                     copy_to_clipboard(&mut self.clipboard, &text)
                                 }
-                                _ => self.vt.clear_selection(),
+                                _ => pane.vt.clear_selection(),
                             }
                             self.selection_dirty = true;
                         }
                     }
                 }
                 MouseButton::Right if state == ElementState::Pressed => {
-                    if self.mouse_button_down {
-                        self.mouse_button_down = false;
-                        self.vt.clear_selection();
-                        self.last_click = None;
+                    let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+                        return;
+                    };
+                    let Some(pane) = self.panes.get_mut(&pane_id) else {
+                        return;
+                    };
+                    if pane.mouse_button_down {
+                        pane.mouse_button_down = false;
+                        pane.vt.clear_selection();
+                        pane.last_click = None;
                         self.selection_dirty = true;
                     }
+                    let has_selection = pane.vt.has_selection();
                     let (x, y) = self.mouse_pos;
                     open_or_reposition_context_menu(
                         &mut self.context_menu,
                         x,
                         y,
-                        self.vt.has_selection(),
+                        has_selection,
                         self.cell_size.0,
                         self.cell_size.1,
                     );
@@ -632,27 +722,33 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+                    return;
+                };
+                let Some(pane) = self.panes.get_mut(&pane_id) else {
+                    return;
+                };
                 if self.modifiers.control_key()
                     && self.modifiers.shift_key()
                     && let Key::Character(ref s) = event.logical_key
                 {
                     if s.eq_ignore_ascii_case("c") {
-                        if let Some(text) = self.vt.selected_text().filter(|t| !t.is_empty()) {
+                        if let Some(text) = pane.vt.selected_text().filter(|t| !t.is_empty()) {
                             copy_to_clipboard(&mut self.clipboard, &text);
                         }
                         return;
                     }
                     if s.eq_ignore_ascii_case("v") {
                         if let Some(text) = read_clipboard(&mut self.clipboard) {
-                            if self.vt.has_selection() {
-                                self.vt.clear_selection();
+                            if pane.vt.has_selection() {
+                                pane.vt.clear_selection();
                                 self.selection_dirty = true;
                             }
-                            if self.vt.is_scrolled_back() {
-                                self.vt.scroll(Scroll::Bottom);
+                            if pane.vt.is_scrolled_back() {
+                                pane.vt.scroll(Scroll::Bottom);
                                 self.scroll_dirty = true;
                             }
-                            let _ = self.pty.write(text.as_bytes());
+                            let _ = pane.pty.write(text.as_bytes());
                         }
                         return;
                     }
@@ -665,20 +761,20 @@ impl ApplicationHandler for App {
                     && let Key::Named(named) = &event.logical_key
                     && let Some(scroll) = shift_scroll_shortcut(named)
                 {
-                    self.vt.scroll(scroll);
+                    pane.vt.scroll(scroll);
                     self.scroll_dirty = true;
                     return;
                 }
                 if let Some(bytes) = key_event_to_bytes(&event) {
-                    if self.vt.has_selection() {
-                        self.vt.clear_selection();
+                    if pane.vt.has_selection() {
+                        pane.vt.clear_selection();
                         self.selection_dirty = true;
                     }
-                    if self.vt.is_scrolled_back() {
-                        self.vt.scroll(Scroll::Bottom);
+                    if pane.vt.is_scrolled_back() {
+                        pane.vt.scroll(Scroll::Bottom);
                         self.scroll_dirty = true;
                     }
-                    let _ = self.pty.write(&bytes);
+                    let _ = pane.pty.write(&bytes);
                 }
             }
             _ => {}
@@ -689,7 +785,8 @@ impl ApplicationHandler for App {
         // Pump the PTY even when no window event arrived this tick, so
         // shell output shows up continuously rather than only on input.
         let pty_dirty = self.pump_pty();
-        if self.pty.try_wait().is_some() {
+        self.reap_exited_panes();
+        if self.tabs.is_empty() {
             event_loop.exit();
             return;
         }
@@ -1006,5 +1103,88 @@ mod key_event_tests {
     #[test]
     fn context_menu_width_never_panics_with_no_actions() {
         assert_eq!(context_menu_width(10.0, &[]), 10.0);
+    }
+}
+
+#[cfg(test)]
+mod app_pane_lifecycle_tests {
+    use super::*;
+    use layout::{Orientation, SplitNode};
+
+    #[test]
+    fn new_app_starts_with_exactly_one_tab_and_one_pane() {
+        let app = App::new(Config::default());
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.panes.len(), 1);
+        assert_eq!(app.active_tab, 0);
+        let pane_id = app.tabs[0].focused;
+        assert_eq!(app.tabs[0].root, SplitNode::Leaf(pane_id));
+        assert!(app.panes.contains_key(&pane_id));
+    }
+
+    #[test]
+    fn closing_the_only_pane_closes_its_tab() {
+        let mut app = App::new(Config::default());
+        let pane_id = app.tabs[0].focused;
+
+        app.close_pane(pane_id);
+
+        assert!(app.tabs.is_empty());
+        assert!(app.panes.is_empty());
+    }
+
+    #[test]
+    fn closing_one_pane_of_a_split_tab_keeps_the_tab_open_on_the_sibling() {
+        let mut app = App::new(Config::default());
+        let first_id = app.tabs[0].focused;
+        let second_id = PaneId::new(1);
+        let second_pane =
+            Pane::spawn(24, 80, &app.config).expect("spawning a second real shell should succeed");
+        app.panes.insert(second_id, second_pane);
+        app.tabs[0]
+            .root
+            .split(first_id, Orientation::Vertical, second_id);
+        app.tabs[0].panes = app.tabs[0].root.panes();
+        app.tabs[0].focused = second_id;
+
+        app.close_pane(second_id);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].root, SplitNode::Leaf(first_id));
+        assert_eq!(app.tabs[0].focused, first_id);
+        assert!(app.panes.contains_key(&first_id));
+        assert!(!app.panes.contains_key(&second_id));
+    }
+
+    #[test]
+    fn closing_the_focused_pane_refocuses_on_a_remaining_sibling() {
+        let mut app = App::new(Config::default());
+        let first_id = app.tabs[0].focused;
+        let second_id = PaneId::new(1);
+        let second_pane =
+            Pane::spawn(24, 80, &app.config).expect("spawning a second real shell should succeed");
+        app.panes.insert(second_id, second_pane);
+        app.tabs[0]
+            .root
+            .split(first_id, Orientation::Vertical, second_id);
+        app.tabs[0].panes = app.tabs[0].root.panes();
+        app.tabs[0].focused = first_id;
+
+        app.close_pane(first_id);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].focused, second_id);
+    }
+
+    #[test]
+    fn close_pane_on_an_unknown_id_is_a_harmless_no_op() {
+        let mut app = App::new(Config::default());
+        let before_tabs = app.tabs.len();
+        let before_panes = app.panes.len();
+
+        app.close_pane(PaneId::new(9999));
+
+        assert_eq!(app.tabs.len(), before_tabs);
+        assert_eq!(app.panes.len(), before_panes);
     }
 }

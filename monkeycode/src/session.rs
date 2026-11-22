@@ -1,0 +1,84 @@
+use std::io;
+use std::time::Instant;
+
+use monkeycode_config::Config;
+use monkeycode_pty::Pty;
+use monkeycode_vt::Vt;
+
+use crate::layout::{PaneId, SplitNode};
+
+pub struct Pane {
+    pub vt: Vt,
+    pub pty: Pty,
+    pub rows: u16,
+    pub cols: u16,
+    pub scroll_accumulator: f64,
+    pub mouse_button_down: bool,
+    pub last_click: Option<(Instant, f64, f64, u8)>,
+}
+
+impl Pane {
+    pub fn spawn(rows: u16, cols: u16, config: &Config) -> io::Result<Pane> {
+        let pty = Pty::spawn(rows, cols)?;
+        let vt = Vt::new(rows, cols, config.colors.foreground, config.colors.background);
+        Ok(Pane {
+            vt,
+            pty,
+            rows,
+            cols,
+            scroll_accumulator: 0.0,
+            mouse_button_down: false,
+            last_click: None,
+        })
+    }
+}
+
+pub struct Tab {
+    pub name: String,
+    pub root: SplitNode,
+    pub panes: Vec<PaneId>,
+    pub focused: PaneId,
+    pub zoomed: Option<PaneId>,
+}
+
+impl Tab {
+    pub fn single_pane(name: impl Into<String>, pane_id: PaneId) -> Tab {
+        Tab {
+            name: name.into(),
+            root: SplitNode::Leaf(pane_id),
+            panes: vec![pane_id],
+            focused: pane_id,
+            zoomed: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_creates_a_pane_with_a_live_pty_and_matching_grid_size() {
+        let config = Config::default();
+        let mut pane = Pane::spawn(24, 80, &config).expect("spawning a real shell should succeed");
+        assert_eq!(pane.rows, 24);
+        assert_eq!(pane.cols, 80);
+        assert!(!pane.mouse_button_down);
+        assert_eq!(pane.last_click, None);
+
+        pane.pty.write(b"echo monkeycode_session_test\n").expect("pty should accept input");
+        let mut buf = [0u8; 4096];
+        let _ = pane.pty.read(&mut buf);
+    }
+
+    #[test]
+    fn single_pane_builds_a_tab_whose_root_is_a_leaf_focused_on_that_pane() {
+        let pane_id = PaneId::new(7);
+        let tab = Tab::single_pane("1", pane_id);
+        assert_eq!(tab.name, "1");
+        assert_eq!(tab.root, SplitNode::Leaf(pane_id));
+        assert_eq!(tab.panes, vec![pane_id]);
+        assert_eq!(tab.focused, pane_id);
+        assert_eq!(tab.zoomed, None);
+    }
+}
