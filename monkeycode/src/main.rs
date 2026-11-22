@@ -16,7 +16,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Icon, Window, WindowId};
 
-use monkeycode_config::Config;
+use monkeycode_config::{Config, KeyAction, KeyCombo};
 use monkeycode_renderer::{PanelView, Renderer, TabBarView, distribute_tab_widths};
 use monkeycode_vt::{AgentStatus, Block, Cell, CellEdge, Scroll, SelectionKind};
 
@@ -634,6 +634,26 @@ fn tab_bar_tab_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> Option<usiz
     None
 }
 
+fn key_combo_from_event(modifiers: ModifiersState, key: &Key) -> Option<KeyCombo> {
+    let key_token = match key {
+        Key::Character(s) => s.to_lowercase(),
+        Key::Named(named) => format!("{named:?}").to_lowercase(),
+        _ => return None,
+    };
+    Some(KeyCombo::new(modifiers.control_key(), modifiers.shift_key(), key_token))
+}
+
+fn key_combo_from_egui_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<KeyCombo> {
+    if key == egui::Key::Escape || (!modifiers.ctrl && !modifiers.shift) {
+        return None;
+    }
+    let name = key.name();
+    if name.chars().count() != 1 {
+        return None;
+    }
+    Some(KeyCombo::new(modifiers.ctrl, modifiers.shift, name))
+}
+
 fn shift_scroll_shortcut(named: &NamedKey) -> Option<Scroll> {
     match named {
         NamedKey::PageUp => Some(Scroll::PageUp),
@@ -733,6 +753,8 @@ struct App {
     preferences_open: bool,
     preferences_dirty: bool,
     preferences_section: PreferencesSection,
+    keybinding_capture: Option<KeyAction>,
+    keybinding_last_swap: Option<(KeyAction, KeyAction)>,
     about_icon_texture: Option<egui::TextureHandle>,
     clipboard: Option<arboard::Clipboard>,
     window_title: String,
@@ -783,6 +805,8 @@ impl App {
             preferences_open: false,
             preferences_dirty: false,
             preferences_section: PreferencesSection::default(),
+            keybinding_capture: None,
+            keybinding_last_swap: None,
             about_icon_texture: None,
             clipboard: None,
             window_title: DEFAULT_WINDOW_TITLE.to_string(),
@@ -875,6 +899,8 @@ impl App {
     fn close_preferences(&mut self) {
         self.preferences_open = false;
         self.preferences_dirty = true;
+        self.keybinding_capture = None;
+        self.keybinding_last_swap = None;
         let _ = self.config.save(&self.config_path);
     }
 
@@ -887,6 +913,11 @@ impl App {
 
         let raw_input = renderer.egui_take_input(window);
         let ctx = renderer.egui_context();
+
+        let mut keybindings_draft = self.config.keybindings.clone();
+        let mut keybinding_capture = self.keybinding_capture;
+        let mut keybinding_last_swap = self.keybinding_last_swap;
+        let was_capturing_keybinding = keybinding_capture.is_some();
 
         let mut font_size = self.config.font_size;
         let mut opacity = self.config.colors.background_opacity;
@@ -1055,9 +1086,72 @@ impl App {
                             PreferencesSection::Keybindings => {
                                 ui.heading("Keybindings");
                                 ui.label(
-                                    "Remapping keyboard shortcuts is not implemented yet \
-                                     (planned for Task 40). Today's shortcuts are fixed.",
+                                    "Click a shortcut, then press the new key combination \
+                                     (Ctrl/Shift + a letter or digit).",
                                 );
+                                ui.add_space(4.0);
+                                egui::Grid::new("keybindings_grid")
+                                    .num_columns(2)
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        for action in KeyAction::ALL {
+                                            ui.label(action.label());
+                                            let is_capturing = keybinding_capture == Some(action);
+                                            let button_label = if is_capturing {
+                                                "Press a key…".to_string()
+                                            } else {
+                                                keybindings_draft.get(action).format()
+                                            };
+                                            if ui.button(button_label).clicked() {
+                                                keybinding_last_swap = None;
+                                                keybinding_capture =
+                                                    if is_capturing { None } else { Some(action) };
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                                if let Some(action) = keybinding_capture {
+                                    ui.add_space(4.0);
+                                    ui.label(format!(
+                                        "Waiting for a new shortcut for \"{}\" - Esc cancels.",
+                                        action.label()
+                                    ));
+                                    let events = ctx.input(|input| input.events.clone());
+                                    for event in &events {
+                                        if let egui::Event::Key {
+                                            key: egui::Key::Escape,
+                                            pressed: true,
+                                            ..
+                                        } = event
+                                        {
+                                            keybinding_capture = None;
+                                            break;
+                                        }
+                                        if let egui::Event::Key {
+                                            key,
+                                            pressed: true,
+                                            repeat: false,
+                                            modifiers,
+                                            ..
+                                        } = event
+                                            && let Some(combo) =
+                                                key_combo_from_egui_key(*key, *modifiers)
+                                        {
+                                            let displaced = keybindings_draft.set(action, combo);
+                                            keybinding_last_swap =
+                                                displaced.map(|other| (action, other));
+                                            keybinding_capture = None;
+                                            break;
+                                        }
+                                    }
+                                } else if let Some((remapped, displaced)) = keybinding_last_swap {
+                                    ui.add_space(4.0);
+                                    ui.label(format!(
+                                        "Swapped shortcuts: \"{}\" and \"{}\" traded bindings.",
+                                        remapped.label(),
+                                        displaced.label()
+                                    ));
+                                }
                             }
                             PreferencesSection::Plugins => {
                                 ui.heading("Plugins");
@@ -1094,7 +1188,7 @@ impl App {
                         }
                     });
                 });
-            if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if !was_capturing_keybinding && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 should_close = true;
             }
         });
@@ -1103,6 +1197,11 @@ impl App {
         self.profile_new_name = profile_new_name;
         self.profile_rename_target = profile_rename_target;
         self.profile_rename_name = profile_rename_name;
+        self.keybinding_capture = keybinding_capture;
+        self.keybinding_last_swap = keybinding_last_swap;
+        if keybindings_draft != self.config.keybindings {
+            self.config.keybindings = keybindings_draft;
+        }
 
         renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
 
@@ -2128,58 +2227,39 @@ impl ApplicationHandler for App {
                 let Some(pane) = self.panes.get_mut(&pane_id) else {
                     return;
                 };
-                if self.modifiers.control_key()
-                    && self.modifiers.shift_key()
-                    && let Key::Character(ref s) = event.logical_key
+                if let Some(combo) = key_combo_from_event(self.modifiers, &event.logical_key)
+                    && let Some(action) = self.config.keybindings.action_for(&combo)
                 {
-                    if s.eq_ignore_ascii_case("c") {
-                        if let Some(text) = pane.vt.selected_text().filter(|t| !t.is_empty()) {
-                            copy_to_clipboard(&mut self.clipboard, &text);
-                        }
-                        return;
-                    }
-                    if s.eq_ignore_ascii_case("v") {
-                        if let Some(text) = read_clipboard(&mut self.clipboard) {
-                            if pane.vt.has_selection() {
-                                pane.vt.clear_selection();
-                                self.selection_dirty = true;
+                    match action {
+                        KeyAction::CopySelection => {
+                            if let Some(text) = pane.vt.selected_text().filter(|t| !t.is_empty()) {
+                                copy_to_clipboard(&mut self.clipboard, &text);
                             }
-                            if pane.vt.is_scrolled_back() {
-                                pane.vt.scroll(Scroll::Bottom);
-                                self.scroll_dirty = true;
-                            }
-                            let _ = pane.pty.write(text.as_bytes());
                         }
-                        return;
+                        KeyAction::PasteClipboard => {
+                            if let Some(text) = read_clipboard(&mut self.clipboard) {
+                                if pane.vt.has_selection() {
+                                    pane.vt.clear_selection();
+                                    self.selection_dirty = true;
+                                }
+                                if pane.vt.is_scrolled_back() {
+                                    pane.vt.scroll(Scroll::Bottom);
+                                    self.scroll_dirty = true;
+                                }
+                                let _ = pane.pty.write(text.as_bytes());
+                            }
+                        }
+                        KeyAction::ClosePane => self.close_focused_pane(event_loop),
+                        KeyAction::OpenPreferences => self.open_preferences(),
+                        KeyAction::SplitVertical => self.split_focused(layout::Orientation::Vertical),
+                        KeyAction::SplitHorizontal => {
+                            self.split_focused(layout::Orientation::Horizontal)
+                        }
+                        KeyAction::ToggleZoom => self.toggle_zoom_focused(),
+                        KeyAction::NewTab => self.new_tab(),
+                        KeyAction::ToggleBroadcast => self.toggle_broadcast(),
                     }
-                    if s.eq_ignore_ascii_case("w") {
-                        self.close_focused_pane(event_loop);
-                        return;
-                    }
-                    if s.eq_ignore_ascii_case("p") {
-                        self.open_preferences();
-                        return;
-                    }
-                    if s.eq_ignore_ascii_case("e") {
-                        self.split_focused(layout::Orientation::Vertical);
-                        return;
-                    }
-                    if s.eq_ignore_ascii_case("o") {
-                        self.split_focused(layout::Orientation::Horizontal);
-                        return;
-                    }
-                    if s.eq_ignore_ascii_case("x") {
-                        self.toggle_zoom_focused();
-                        return;
-                    }
-                    if s.eq_ignore_ascii_case("t") {
-                        self.new_tab();
-                        return;
-                    }
-                    if s.eq_ignore_ascii_case("g") {
-                        self.toggle_broadcast();
-                        return;
-                    }
+                    return;
                 }
                 if self.modifiers.alt_key()
                     && !self.modifiers.control_key()
@@ -3338,5 +3418,147 @@ mod control_socket_app_tests {
         app.broadcast_control_events();
 
         assert!(app.control_subscriptions.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod keybinding_dispatch_tests {
+    use super::*;
+
+    const CTRL_SHIFT: ModifiersState = ModifiersState::CONTROL.union(ModifiersState::SHIFT);
+
+    fn character(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    #[test]
+    fn every_legacy_hardcoded_shortcut_still_resolves_to_its_action_through_the_default_config() {
+        let defaults = Config::default();
+        let legacy_shortcuts = [
+            ("c", KeyAction::CopySelection),
+            ("v", KeyAction::PasteClipboard),
+            ("w", KeyAction::ClosePane),
+            ("p", KeyAction::OpenPreferences),
+            ("e", KeyAction::SplitVertical),
+            ("o", KeyAction::SplitHorizontal),
+            ("x", KeyAction::ToggleZoom),
+            ("t", KeyAction::NewTab),
+            ("g", KeyAction::ToggleBroadcast),
+        ];
+        for (key, expected_action) in legacy_shortcuts {
+            let combo = key_combo_from_event(CTRL_SHIFT, &character(key))
+                .unwrap_or_else(|| panic!("ctrl+shift+{key} should produce a combo"));
+            assert_eq!(
+                defaults.keybindings.action_for(&combo),
+                Some(expected_action),
+                "ctrl+shift+{key} should resolve to {expected_action:?} by default, matching \
+                 the legacy hardcoded behavior"
+            );
+        }
+    }
+
+    #[test]
+    fn an_uppercase_character_matches_the_same_binding_as_lowercase_just_like_the_legacy_eq_ignore_ascii_case() {
+        let defaults = Config::default();
+        let lower = key_combo_from_event(CTRL_SHIFT, &character("e")).unwrap();
+        let upper = key_combo_from_event(CTRL_SHIFT, &character("E")).unwrap();
+        assert_eq!(lower, upper);
+        assert_eq!(defaults.keybindings.action_for(&upper), Some(KeyAction::SplitVertical));
+    }
+
+    #[test]
+    fn ctrl_alone_without_shift_never_triggers_a_configurable_action() {
+        let defaults = Config::default();
+        let combo = key_combo_from_event(ModifiersState::CONTROL, &character("e")).unwrap();
+        assert_eq!(defaults.keybindings.action_for(&combo), None);
+    }
+
+    #[test]
+    fn shift_alone_without_ctrl_never_triggers_a_configurable_action() {
+        let defaults = Config::default();
+        let combo = key_combo_from_event(ModifiersState::SHIFT, &character("e")).unwrap();
+        assert_eq!(defaults.keybindings.action_for(&combo), None);
+    }
+
+    #[test]
+    fn plain_typing_with_no_modifiers_never_triggers_a_configurable_action() {
+        let defaults = Config::default();
+        let combo = key_combo_from_event(ModifiersState::empty(), &character("e")).unwrap();
+        assert_eq!(defaults.keybindings.action_for(&combo), None);
+    }
+
+    #[test]
+    fn a_named_key_with_ctrl_shift_held_is_not_bound_to_any_default_action() {
+        let defaults = Config::default();
+        let combo = key_combo_from_event(CTRL_SHIFT, &Key::Named(NamedKey::Escape)).unwrap();
+        assert_eq!(defaults.keybindings.action_for(&combo), None);
+    }
+
+    #[test]
+    fn dead_keys_never_produce_a_combo() {
+        assert_eq!(key_combo_from_event(CTRL_SHIFT, &Key::Dead(Some('e'))), None);
+    }
+
+    #[test]
+    fn remapping_an_action_fires_the_new_combo_and_no_longer_the_old_one() {
+        let mut config = Config::default();
+        let displaced =
+            config.keybindings.set(KeyAction::NewTab, monkeycode_config::KeyCombo::new(true, false, "n"));
+        assert_eq!(displaced, None);
+
+        let old_combo = key_combo_from_event(CTRL_SHIFT, &character("t")).unwrap();
+        assert_eq!(
+            config.keybindings.action_for(&old_combo),
+            None,
+            "the old ctrl+shift+t shortcut must stop firing NewTab after remapping"
+        );
+
+        let new_combo = key_combo_from_event(ModifiersState::CONTROL, &character("n")).unwrap();
+        assert_eq!(
+            config.keybindings.action_for(&new_combo),
+            Some(KeyAction::NewTab),
+            "the new ctrl+n shortcut must now fire NewTab"
+        );
+    }
+
+    #[test]
+    fn remapping_to_a_combo_already_used_by_another_action_swaps_instead_of_losing_either_binding() {
+        let mut config = Config::default();
+        let close_pane_combo = config.keybindings.get(KeyAction::ClosePane).clone();
+
+        let displaced = config.keybindings.set(KeyAction::NewTab, close_pane_combo.clone());
+        assert_eq!(displaced, Some(KeyAction::ClosePane));
+
+        assert_eq!(config.keybindings.action_for(&close_pane_combo), Some(KeyAction::NewTab));
+        let new_tab_combo = key_combo_from_event(CTRL_SHIFT, &character("t")).unwrap();
+        assert_eq!(config.keybindings.action_for(&new_tab_combo), Some(KeyAction::ClosePane));
+    }
+
+    #[test]
+    fn egui_key_combo_requires_ctrl_or_shift_to_avoid_swallowing_plain_typing() {
+        assert_eq!(key_combo_from_egui_key(egui::Key::E, egui::Modifiers::NONE), None);
+        assert_eq!(
+            key_combo_from_egui_key(egui::Key::E, egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE }),
+            Some(monkeycode_config::KeyCombo::new(true, false, "e"))
+        );
+    }
+
+    #[test]
+    fn egui_key_combo_never_captures_escape_so_it_can_still_cancel() {
+        assert_eq!(
+            key_combo_from_egui_key(
+                egui::Key::Escape,
+                egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn egui_key_combo_rejects_multi_character_key_names() {
+        assert_eq!(
+            key_combo_from_egui_key(egui::Key::F1, egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE }),
+            None
+        );
     }
 }

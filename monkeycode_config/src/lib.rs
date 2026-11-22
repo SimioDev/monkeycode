@@ -1,9 +1,181 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use monkeycode_vt::Rgb;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyAction {
+    CopySelection,
+    PasteClipboard,
+    ClosePane,
+    OpenPreferences,
+    SplitVertical,
+    SplitHorizontal,
+    ToggleZoom,
+    NewTab,
+    ToggleBroadcast,
+}
+
+impl KeyAction {
+    pub const ALL: [KeyAction; 9] = [
+        KeyAction::CopySelection,
+        KeyAction::PasteClipboard,
+        KeyAction::ClosePane,
+        KeyAction::OpenPreferences,
+        KeyAction::SplitVertical,
+        KeyAction::SplitHorizontal,
+        KeyAction::ToggleZoom,
+        KeyAction::NewTab,
+        KeyAction::ToggleBroadcast,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyAction::CopySelection => "Copy selection",
+            KeyAction::PasteClipboard => "Paste from clipboard",
+            KeyAction::ClosePane => "Close pane",
+            KeyAction::OpenPreferences => "Open preferences",
+            KeyAction::SplitVertical => "Split vertical",
+            KeyAction::SplitHorizontal => "Split horizontal",
+            KeyAction::ToggleZoom => "Toggle zoom",
+            KeyAction::NewTab => "New tab",
+            KeyAction::ToggleBroadcast => "Toggle broadcast input",
+        }
+    }
+
+    pub fn config_key(self) -> &'static str {
+        match self {
+            KeyAction::CopySelection => "copy_selection",
+            KeyAction::PasteClipboard => "paste_clipboard",
+            KeyAction::ClosePane => "close_pane",
+            KeyAction::OpenPreferences => "open_preferences",
+            KeyAction::SplitVertical => "split_vertical",
+            KeyAction::SplitHorizontal => "split_horizontal",
+            KeyAction::ToggleZoom => "toggle_zoom",
+            KeyAction::NewTab => "new_tab",
+            KeyAction::ToggleBroadcast => "toggle_broadcast",
+        }
+    }
+
+    pub fn from_config_key(key: &str) -> Option<KeyAction> {
+        KeyAction::ALL.into_iter().find(|action| action.config_key() == key)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyCombo {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub key: String,
+}
+
+impl KeyCombo {
+    pub fn new(ctrl: bool, shift: bool, key: impl Into<String>) -> KeyCombo {
+        KeyCombo {
+            ctrl,
+            shift,
+            key: key.into().to_lowercase(),
+        }
+    }
+
+    pub fn format(&self) -> String {
+        let mut parts = Vec::with_capacity(3);
+        if self.ctrl {
+            parts.push("ctrl".to_string());
+        }
+        if self.shift {
+            parts.push("shift".to_string());
+        }
+        parts.push(self.key.clone());
+        parts.join("+")
+    }
+
+    pub fn parse(s: &str) -> Option<KeyCombo> {
+        let mut ctrl = false;
+        let mut shift = false;
+        let mut key: Option<String> = None;
+        for token in s.split('+') {
+            let token = token.trim();
+            if token.is_empty() {
+                return None;
+            }
+            match token.to_lowercase().as_str() {
+                "ctrl" | "control" => ctrl = true,
+                "shift" => shift = true,
+                other => {
+                    if key.is_some() {
+                        return None;
+                    }
+                    key = Some(other.to_string());
+                }
+            }
+        }
+        Some(KeyCombo { ctrl, shift, key: key? })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keybindings {
+    bindings: Vec<(KeyAction, KeyCombo)>,
+}
+
+impl Keybindings {
+    pub fn get(&self, action: KeyAction) -> &KeyCombo {
+        self.bindings
+            .iter()
+            .find(|(candidate, _)| *candidate == action)
+            .map(|(_, combo)| combo)
+            .expect("Keybindings always holds every KeyAction::ALL entry")
+    }
+
+    pub fn action_for(&self, combo: &KeyCombo) -> Option<KeyAction> {
+        self.bindings
+            .iter()
+            .find(|(_, candidate)| candidate == combo)
+            .map(|(action, _)| *action)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (KeyAction, &KeyCombo)> {
+        self.bindings.iter().map(|(action, combo)| (*action, combo))
+    }
+
+    pub fn set_exact(&mut self, action: KeyAction, combo: KeyCombo) {
+        if let Some(entry) = self.bindings.iter_mut().find(|(candidate, _)| *candidate == action) {
+            entry.1 = combo;
+        }
+    }
+
+    pub fn set(&mut self, action: KeyAction, combo: KeyCombo) -> Option<KeyAction> {
+        let displaced = self.action_for(&combo).filter(|&candidate| candidate != action);
+        let previous = self.get(action).clone();
+        self.set_exact(action, combo);
+        if let Some(displaced_action) = displaced {
+            self.set_exact(displaced_action, previous);
+        }
+        displaced
+    }
+}
+
+impl Default for Keybindings {
+    fn default() -> Self {
+        Keybindings {
+            bindings: vec![
+                (KeyAction::SplitVertical, KeyCombo::new(true, true, "e")),
+                (KeyAction::SplitHorizontal, KeyCombo::new(true, true, "o")),
+                (KeyAction::ClosePane, KeyCombo::new(true, true, "w")),
+                (KeyAction::NewTab, KeyCombo::new(true, true, "t")),
+                (KeyAction::ToggleZoom, KeyCombo::new(true, true, "x")),
+                (KeyAction::ToggleBroadcast, KeyCombo::new(true, true, "g")),
+                (KeyAction::OpenPreferences, KeyCombo::new(true, true, "p")),
+                (KeyAction::CopySelection, KeyCombo::new(true, true, "c")),
+                (KeyAction::PasteClipboard, KeyCombo::new(true, true, "v")),
+            ],
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
@@ -50,6 +222,7 @@ pub struct Config {
     pub font_size: f32,
     pub colors: Theme,
     pub active_profile: Option<String>,
+    pub keybindings: Keybindings,
 }
 
 impl Default for Config {
@@ -59,6 +232,7 @@ impl Default for Config {
             font_size: 13.0,
             colors: Theme::default(),
             active_profile: None,
+            keybindings: Keybindings::default(),
         }
     }
 }
@@ -76,6 +250,8 @@ struct RawConfig {
     colors: RawTheme,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_profile: Option<String>,
+    #[serde(default)]
+    keybindings: BTreeMap<String, String>,
 }
 
 fn default_font_family() -> String {
@@ -176,6 +352,16 @@ impl TryFrom<RawConfig> for Config {
     type Error = HexColorError;
 
     fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+        let mut keybindings = Keybindings::default();
+        for (config_key, combo_str) in &raw.keybindings {
+            let (Some(action), Some(combo)) =
+                (KeyAction::from_config_key(config_key), KeyCombo::parse(combo_str))
+            else {
+                continue;
+            };
+            keybindings.set_exact(action, combo);
+        }
+
         Ok(Config {
             font_family: raw.font_family,
             font_size: clamp_font_size(raw.font_size),
@@ -193,6 +379,7 @@ impl TryFrom<RawConfig> for Config {
                 focus_border_color: parse_hex_color(&raw.colors.focus_border_color)?,
             },
             active_profile: raw.active_profile,
+            keybindings,
         })
     }
 }
@@ -229,6 +416,11 @@ impl Config {
                 focus_border_color: rgb_to_hex(self.colors.focus_border_color),
             },
             active_profile: self.active_profile.clone(),
+            keybindings: self
+                .keybindings
+                .iter()
+                .map(|(action, combo)| (action.config_key().to_string(), combo.format()))
+                .collect(),
         }
     }
 
@@ -347,4 +539,213 @@ pub fn rename_profile(profiles_dir: &Path, old_name: &str, new_name: &str) -> io
         ));
     }
     std::fs::rename(&old_path, &new_path)
+}
+
+#[cfg(test)]
+mod keybindings_tests {
+    use super::*;
+
+    #[test]
+    fn default_keybindings_match_the_legacy_hardcoded_shortcuts() {
+        let defaults = Keybindings::default();
+        let expected = [
+            (KeyAction::SplitVertical, "e"),
+            (KeyAction::SplitHorizontal, "o"),
+            (KeyAction::ClosePane, "w"),
+            (KeyAction::NewTab, "t"),
+            (KeyAction::ToggleZoom, "x"),
+            (KeyAction::ToggleBroadcast, "g"),
+            (KeyAction::OpenPreferences, "p"),
+            (KeyAction::CopySelection, "c"),
+            (KeyAction::PasteClipboard, "v"),
+        ];
+        for (action, key) in expected {
+            let combo = defaults.get(action);
+            assert!(combo.ctrl, "{action:?} should default to ctrl held");
+            assert!(combo.shift, "{action:?} should default to shift held");
+            assert_eq!(combo.key, key, "{action:?} should default to key {key:?}");
+        }
+    }
+
+    #[test]
+    fn every_key_action_has_a_distinct_config_key() {
+        let mut keys: Vec<&str> = KeyAction::ALL.iter().map(|action| action.config_key()).collect();
+        let before = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), before);
+    }
+
+    #[test]
+    fn config_key_round_trips_through_from_config_key() {
+        for action in KeyAction::ALL {
+            assert_eq!(KeyAction::from_config_key(action.config_key()), Some(action));
+        }
+    }
+
+    #[test]
+    fn unknown_config_key_returns_none() {
+        assert_eq!(KeyAction::from_config_key("not_a_real_action"), None);
+    }
+
+    #[test]
+    fn key_combo_format_and_parse_round_trip() {
+        let combo = KeyCombo::new(true, true, "e");
+        assert_eq!(combo.format(), "ctrl+shift+e");
+        assert_eq!(KeyCombo::parse(&combo.format()), Some(combo));
+    }
+
+    #[test]
+    fn key_combo_parse_is_case_insensitive_and_normalizes_the_key_to_lowercase() {
+        assert_eq!(KeyCombo::parse("CTRL+SHIFT+E"), Some(KeyCombo::new(true, true, "e")));
+    }
+
+    #[test]
+    fn key_combo_parse_accepts_a_bare_key_with_no_modifiers() {
+        assert_eq!(KeyCombo::parse("f1"), Some(KeyCombo::new(false, false, "f1")));
+    }
+
+    #[test]
+    fn key_combo_parse_rejects_an_empty_string() {
+        assert_eq!(KeyCombo::parse(""), None);
+    }
+
+    #[test]
+    fn key_combo_parse_rejects_two_keys_with_no_recognizable_modifier_between_them() {
+        assert_eq!(KeyCombo::parse("e+o"), None);
+    }
+
+    #[test]
+    fn keybindings_get_returns_the_combo_for_an_action() {
+        let bindings = Keybindings::default();
+        assert_eq!(bindings.get(KeyAction::NewTab), &KeyCombo::new(true, true, "t"));
+    }
+
+    #[test]
+    fn keybindings_action_for_finds_the_action_bound_to_a_combo() {
+        let bindings = Keybindings::default();
+        assert_eq!(
+            bindings.action_for(&KeyCombo::new(true, true, "t")),
+            Some(KeyAction::NewTab)
+        );
+        assert_eq!(bindings.action_for(&KeyCombo::new(true, true, "z")), None);
+    }
+
+    #[test]
+    fn keybindings_set_rebinds_without_a_collision() {
+        let mut bindings = Keybindings::default();
+        let displaced = bindings.set(KeyAction::NewTab, KeyCombo::new(true, false, "n"));
+        assert_eq!(displaced, None);
+        assert_eq!(bindings.get(KeyAction::NewTab), &KeyCombo::new(true, false, "n"));
+    }
+
+    #[test]
+    fn keybindings_set_on_a_colliding_combo_swaps_the_two_actions_bindings() {
+        let mut bindings = Keybindings::default();
+        let new_tab_was = bindings.get(KeyAction::NewTab).clone();
+        let close_pane_was = bindings.get(KeyAction::ClosePane).clone();
+
+        let displaced = bindings.set(KeyAction::NewTab, close_pane_was.clone());
+
+        assert_eq!(displaced, Some(KeyAction::ClosePane));
+        assert_eq!(bindings.get(KeyAction::NewTab), &close_pane_was);
+        assert_eq!(bindings.get(KeyAction::ClosePane), &new_tab_was);
+    }
+
+    #[test]
+    fn keybindings_set_to_its_own_current_combo_is_a_no_op_not_a_self_collision() {
+        let mut bindings = Keybindings::default();
+        let current = bindings.get(KeyAction::NewTab).clone();
+        let displaced = bindings.set(KeyAction::NewTab, current.clone());
+        assert_eq!(displaced, None);
+        assert_eq!(bindings.get(KeyAction::NewTab), &current);
+    }
+
+    #[test]
+    fn config_default_keybindings_equal_keybindings_default() {
+        assert_eq!(Config::default().keybindings, Keybindings::default());
+    }
+
+    #[test]
+    fn config_save_then_load_round_trips_a_remapped_keybinding() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkeycode_config_keybindings_roundtrip_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeycode.toml");
+
+        let mut config = Config::default();
+        config.keybindings.set_exact(KeyAction::NewTab, KeyCombo::new(true, false, "n"));
+        config.save(&path).expect("save should succeed");
+
+        let loaded = Config::load_or_default(&path);
+        assert_eq!(loaded, config);
+        assert_eq!(loaded.keybindings.get(KeyAction::NewTab), &KeyCombo::new(true, false, "n"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn config_load_ignores_an_unknown_keybindings_action_instead_of_failing() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkeycode_config_keybindings_unknown_action_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeycode.toml");
+        std::fs::write(
+            &path,
+            "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n\
+             [keybindings]\nnot_a_real_action = \"ctrl+shift+q\"\n",
+        )
+        .unwrap();
+
+        let cfg = Config::load_or_default(&path);
+        assert_eq!(cfg.keybindings, Keybindings::default());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn config_load_ignores_an_unparseable_keybinding_value_instead_of_failing() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkeycode_config_keybindings_unparseable_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeycode.toml");
+        std::fs::write(
+            &path,
+            "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n\
+             [keybindings]\nnew_tab = \"\"\n",
+        )
+        .unwrap();
+
+        let cfg = Config::load_or_default(&path);
+        assert_eq!(cfg.keybindings.get(KeyAction::NewTab), Keybindings::default().get(KeyAction::NewTab));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn config_load_applies_a_valid_custom_keybinding_from_toml() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkeycode_config_keybindings_custom_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeycode.toml");
+        std::fs::write(
+            &path,
+            "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n\
+             [keybindings]\nnew_tab = \"ctrl+shift+n\"\n",
+        )
+        .unwrap();
+
+        let cfg = Config::load_or_default(&path);
+        assert_eq!(cfg.keybindings.get(KeyAction::NewTab), &KeyCombo::new(true, true, "n"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
