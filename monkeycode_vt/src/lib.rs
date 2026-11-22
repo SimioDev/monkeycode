@@ -532,6 +532,177 @@ impl BlockMarkScanner {
     }
 }
 
+const CWD_OSC_CODE: &[u8] = b"7";
+const CWD_SCAN_CODE_CAP: usize = 16;
+const CWD_SCAN_PAYLOAD_CAP: usize = 8192;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CwdScanState {
+    Ground,
+    Escape,
+    OscCode,
+    OscPayload,
+    OscPayloadEscape,
+    OscPayloadOther,
+    OscPayloadOtherEscape,
+}
+
+#[derive(Clone)]
+struct CwdScanner {
+    state: CwdScanState,
+    code_buf: Vec<u8>,
+    payload_buf: Vec<u8>,
+}
+
+impl Default for CwdScanner {
+    fn default() -> Self {
+        CwdScanner {
+            state: CwdScanState::Ground,
+            code_buf: Vec::new(),
+            payload_buf: Vec::new(),
+        }
+    }
+}
+
+impl CwdScanner {
+    fn feed(&mut self, bytes: &[u8], cwd: &mut Option<String>) {
+        for &byte in bytes {
+            self.feed_byte(byte, cwd);
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8, cwd: &mut Option<String>) {
+        match self.state {
+            CwdScanState::Ground => {
+                if byte == 0x1b {
+                    self.state = CwdScanState::Escape;
+                }
+            }
+            CwdScanState::Escape => {
+                if byte == b']' {
+                    self.code_buf.clear();
+                    self.state = CwdScanState::OscCode;
+                } else {
+                    self.state = CwdScanState::Ground;
+                }
+            }
+            CwdScanState::OscCode => match byte {
+                b';' => {
+                    self.payload_buf.clear();
+                    if self.code_buf == CWD_OSC_CODE {
+                        self.state = CwdScanState::OscPayload;
+                    } else {
+                        self.state = CwdScanState::OscPayloadOther;
+                    }
+                }
+                0x07 | 0x18 | 0x1a => {
+                    self.state = CwdScanState::Ground;
+                }
+                0x1b => {
+                    self.state = CwdScanState::Escape;
+                }
+                _ => {
+                    if self.code_buf.len() < CWD_SCAN_CODE_CAP {
+                        self.code_buf.push(byte);
+                    } else {
+                        self.state = CwdScanState::Ground;
+                    }
+                }
+            },
+            CwdScanState::OscPayload => match byte {
+                0x07 => {
+                    Self::apply_payload(&self.payload_buf, cwd);
+                    self.state = CwdScanState::Ground;
+                }
+                0x18 | 0x1a => {
+                    self.state = CwdScanState::Ground;
+                }
+                0x1b => {
+                    self.state = CwdScanState::OscPayloadEscape;
+                }
+                _ => {
+                    if self.payload_buf.len() < CWD_SCAN_PAYLOAD_CAP {
+                        self.payload_buf.push(byte);
+                    } else {
+                        self.state = CwdScanState::Ground;
+                    }
+                }
+            },
+            CwdScanState::OscPayloadEscape => {
+                if byte == b'\\' {
+                    Self::apply_payload(&self.payload_buf, cwd);
+                } else if byte == b']' {
+                    self.code_buf.clear();
+                    self.state = CwdScanState::OscCode;
+                    return;
+                }
+                self.state = if byte == 0x1b {
+                    CwdScanState::Escape
+                } else {
+                    CwdScanState::Ground
+                };
+            }
+            CwdScanState::OscPayloadOther => match byte {
+                0x07 | 0x18 | 0x1a => {
+                    self.state = CwdScanState::Ground;
+                }
+                0x1b => {
+                    self.state = CwdScanState::OscPayloadOtherEscape;
+                }
+                _ => {}
+            },
+            CwdScanState::OscPayloadOtherEscape => {
+                self.state = if byte == b'\\' {
+                    CwdScanState::Ground
+                } else if byte == 0x1b {
+                    CwdScanState::Escape
+                } else if byte == b']' {
+                    self.code_buf.clear();
+                    CwdScanState::OscCode
+                } else {
+                    CwdScanState::Ground
+                };
+            }
+        }
+    }
+
+    fn apply_payload(payload: &[u8], cwd: &mut Option<String>) {
+        let Ok(text) = str::from_utf8(payload) else {
+            return;
+        };
+        let Some(path) = parse_osc7_path(text) else {
+            return;
+        };
+        *cwd = Some(path);
+    }
+}
+
+fn parse_osc7_path(payload: &str) -> Option<String> {
+    let rest = payload.strip_prefix("file://")?;
+    let idx = rest.find('/')?;
+    Some(percent_decode(&rest[idx..]))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 impl EventListener for TermEventSink {
     fn send_event(&self, event: Event) {
         match event {
@@ -556,6 +727,8 @@ pub struct Vt {
     agent_status_scanner: AgentStatusScanner,
     block_mark_scanner: BlockMarkScanner,
     blocks: Vec<Block>,
+    cwd: Option<String>,
+    cwd_scanner: CwdScanner,
 }
 
 impl Vt {
@@ -576,6 +749,8 @@ impl Vt {
             agent_status_scanner: AgentStatusScanner::default(),
             block_mark_scanner: BlockMarkScanner::default(),
             blocks: Vec::new(),
+            cwd: None,
+            cwd_scanner: CwdScanner::default(),
         }
     }
 
@@ -594,6 +769,7 @@ impl Vt {
         self.parser.advance(&mut self.term, &bytes[cursor..]);
         self.title = self.events.title.borrow().clone();
         self.agent_status_scanner.feed(bytes, &mut self.agent_status);
+        self.cwd_scanner.feed(bytes, &mut self.cwd);
     }
 
     fn current_absolute_cursor_line(&self) -> i64 {
@@ -723,6 +899,10 @@ impl Vt {
 
     pub fn agent_status(&self) -> AgentStatus {
         self.agent_status
+    }
+
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
     }
 
     /// Read the resolved cell at `(row, col)`. Out-of-range coordinates

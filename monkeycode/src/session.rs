@@ -1,4 +1,5 @@
 use std::io;
+use std::path::Path;
 use std::time::Instant;
 
 use monkeycode_config::Config;
@@ -20,7 +21,11 @@ pub struct Pane {
 
 impl Pane {
     pub fn spawn(rows: u16, cols: u16, config: &Config) -> io::Result<Pane> {
-        let pty = Pty::spawn(rows, cols)?;
+        Pane::spawn_in(rows, cols, config, None)
+    }
+
+    pub fn spawn_in(rows: u16, cols: u16, config: &Config, cwd: Option<&Path>) -> io::Result<Pane> {
+        let pty = Pty::spawn_in_dir(rows, cols, cwd)?;
         let vt = Vt::new(rows, cols, config.colors.foreground, config.colors.background);
         Ok(Pane {
             vt,
@@ -72,6 +77,31 @@ mod tests {
         pane.pty.write(b"echo monkeycode_session_test\n").expect("pty should accept input");
         let mut buf = [0u8; 4096];
         let _ = pane.pty.read(&mut buf);
+    }
+
+    #[test]
+    fn spawn_in_starts_the_pane_in_the_requested_directory() {
+        let config = Config::default();
+        let dir = std::env::temp_dir();
+        let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        let marker = format!("monkeycode-pane-cwd-{}", canonical.display());
+        let mut pane = Pane::spawn_in(24, 80, &config, Some(dir.as_path()))
+            .expect("spawning a real shell should succeed");
+
+        pane.pty.write(b"echo monkeycode-pane-cwd-$(pwd)\n").expect("pty should accept input");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while std::time::Instant::now() < deadline && !String::from_utf8_lossy(&out).contains(&marker)
+        {
+            if let Ok(n) = pane.pty.read(&mut buf) {
+                out.extend_from_slice(&buf[..n]);
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&out).contains(&marker),
+            "expected pane cwd to be {canonical:?}"
+        );
     }
 
     #[test]
