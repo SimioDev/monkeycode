@@ -19,6 +19,7 @@ pub enum ControlRequest {
     ReadBlock { pane_id: u64, block_id: i64, reply: Sender<Value> },
     SendInput { pane_id: u64, bytes: Vec<u8>, reply: Sender<Value> },
     Subscribe { pane_id: u64, ack: Sender<Value>, events: Sender<Value> },
+    ActivityLog { reply: Sender<Value> },
 }
 
 #[derive(Deserialize)]
@@ -44,6 +45,7 @@ enum WireRequest {
     Subscribe {
         pane_id: u64,
     },
+    ActivityLog,
 }
 
 pub struct ControlSocketServer {
@@ -161,6 +163,7 @@ fn dispatch(requests: &Sender<ControlRequest>, request: WireRequest) -> Option<V
             Ok(bytes) => requests.send(ControlRequest::SendInput { pane_id, bytes, reply }),
             Err(err) => return Some(json!({ "ok": false, "error": format!("invalid base64: {err}") })),
         },
+        WireRequest::ActivityLog => requests.send(ControlRequest::ActivityLog { reply }),
         WireRequest::Subscribe { .. } => unreachable!("subscribe is dispatched separately"),
     };
     if sent.is_err() {
@@ -241,6 +244,12 @@ mod tests {
             }
             _ => panic!("expected SendInput"),
         }
+    }
+
+    #[test]
+    fn activity_log_request_parses_with_no_fields() {
+        let request: WireRequest = serde_json::from_str(r#"{"op":"activity_log"}"#).unwrap();
+        assert!(matches!(request, WireRequest::ActivityLog));
     }
 
     #[test]

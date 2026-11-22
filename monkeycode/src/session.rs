@@ -17,6 +17,7 @@ pub struct Pane {
     pub mouse_button_down: bool,
     pub last_click: Option<(Instant, f64, f64, u8)>,
     pub bell_flash_started: Option<Instant>,
+    pub external_input_flash_started: Option<Instant>,
 }
 
 impl Pane {
@@ -36,6 +37,7 @@ impl Pane {
             mouse_button_down: false,
             last_click: None,
             bell_flash_started: None,
+            external_input_flash_started: None,
         })
     }
 }
@@ -73,6 +75,7 @@ mod tests {
         assert!(!pane.mouse_button_down);
         assert_eq!(pane.last_click, None);
         assert_eq!(pane.bell_flash_started, None);
+        assert_eq!(pane.external_input_flash_started, None);
 
         pane.pty.write(b"echo monkeycode_session_test\n").expect("pty should accept input");
         let mut buf = [0u8; 4096];

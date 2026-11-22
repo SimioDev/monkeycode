@@ -3,10 +3,10 @@ mod layout;
 mod saved_layouts;
 mod session;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use winit::application::ApplicationHandler;
@@ -33,6 +33,12 @@ struct ControlSubscription {
     events: Sender<Value>,
     last_status: AgentStatus,
     last_finished_block_count: usize,
+}
+
+struct ActivityLogEntry {
+    timestamp_ms: u128,
+    pane_id: u64,
+    byte_count: usize,
 }
 
 fn agent_status_label(status: AgentStatus) -> &'static str {
@@ -93,9 +99,15 @@ fn accumulate_scroll_lines(accumulator: &mut f64, delta: MouseScrollDelta, cell_
 const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(500);
 const MULTI_CLICK_DISTANCE_PX: f64 = 4.0;
 const BELL_FLASH_DURATION: Duration = Duration::from_millis(130);
+const EXTERNAL_INPUT_FLASH_DURATION: Duration = Duration::from_millis(130);
+const ACTIVITY_LOG_LIMIT: usize = 200;
 
 fn bell_flash_active(started: Instant, now: Instant) -> bool {
     now.saturating_duration_since(started) < BELL_FLASH_DURATION
+}
+
+fn external_input_flash_active(started: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(started) < EXTERNAL_INPUT_FLASH_DURATION
 }
 
 fn pixel_to_cell(x: f64, y: f64, cell_size: (f32, f32), rows: u16, cols: u16) -> (u16, u16, CellEdge) {
@@ -899,6 +911,7 @@ type PanelRenderData = (
     monkeycode_vt::Damage,
     bool,
     bool,
+    bool,
     monkeycode_vt::AgentStatus,
 );
 
@@ -942,6 +955,7 @@ struct App {
     window_title: String,
     control_socket: Option<ControlSocketServer>,
     control_subscriptions: Vec<ControlSubscription>,
+    activity_log: VecDeque<ActivityLogEntry>,
 }
 
 impl App {
@@ -1001,6 +1015,7 @@ impl App {
                 .inspect_err(|err| eprintln!("monkeycode: control socket disabled: {err}"))
                 .ok(),
             control_subscriptions: Vec::new(),
+            activity_log: VecDeque::new(),
         }
     }
 
@@ -2104,7 +2119,35 @@ impl App {
             return json!({ "ok": false, "error": "pane not found" });
         };
         let _ = pane.pty.write(bytes);
+        pane.external_input_flash_started = Some(Instant::now());
+        self.record_external_input_activity(pane_id, bytes.len());
         json!({ "ok": true, "result": {} })
+    }
+
+    fn record_external_input_activity(&mut self, pane_id: u64, byte_count: usize) {
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        self.activity_log.push_back(ActivityLogEntry { timestamp_ms, pane_id, byte_count });
+        if self.activity_log.len() > ACTIVITY_LOG_LIMIT {
+            self.activity_log.pop_front();
+        }
+    }
+
+    fn control_activity_log(&self) -> Value {
+        let entries: Vec<Value> = self
+            .activity_log
+            .iter()
+            .map(|entry| {
+                json!({
+                    "timestamp_ms": entry.timestamp_ms,
+                    "pane_id": entry.pane_id,
+                    "byte_count": entry.byte_count,
+                })
+            })
+            .collect();
+        json!({ "ok": true, "result": { "entries": entries } })
     }
 
     fn control_subscribe(&mut self, pane_id: u64, events: Sender<Value>) -> Value {
@@ -2142,6 +2185,9 @@ impl App {
             ControlRequest::Subscribe { pane_id, ack, events } => {
                 let response = self.control_subscribe(pane_id, events);
                 let _ = ack.send(response);
+            }
+            ControlRequest::ActivityLog { reply } => {
+                let _ = reply.send(self.control_activity_log());
             }
         }
     }
@@ -2280,6 +2326,14 @@ impl App {
                 }
                 None => false,
             };
+            let external_input_flash = match pane.external_input_flash_started {
+                Some(started) if external_input_flash_active(started, now) => true,
+                Some(_) => {
+                    pane.external_input_flash_started = None;
+                    false
+                }
+                None => false,
+            };
 
             let mut cells: Vec<Cell> = Vec::with_capacity(pane.rows as usize * pane.cols as usize);
             for row in 0..pane.rows {
@@ -2312,6 +2366,7 @@ impl App {
                 cursor,
                 damage,
                 bell_flash,
+                external_input_flash,
                 focused,
                 agent_status,
             ));
@@ -2329,6 +2384,7 @@ impl App {
                     cursor,
                     damage,
                     bell_flash,
+                    external_input_flash,
                     focused,
                     agent_status,
                 )| {
@@ -2343,6 +2399,7 @@ impl App {
                         cursor: *cursor,
                         damage: damage.clone(),
                         bell_flash: *bell_flash,
+                        external_input_flash: *external_input_flash,
                         focused: *focused,
                         agent_status: *agent_status,
                     }
@@ -3059,6 +3116,33 @@ mod key_event_tests {
         let started = Instant::now();
         let later = started + BELL_FLASH_DURATION + Duration::from_millis(500);
         assert!(!bell_flash_active(started, later));
+    }
+
+    #[test]
+    fn external_input_flash_active_is_true_right_after_the_input_arrives() {
+        let started = Instant::now();
+        assert!(external_input_flash_active(started, started));
+    }
+
+    #[test]
+    fn external_input_flash_active_stays_true_partway_through_the_flash_duration() {
+        let started = Instant::now();
+        let soon = started + Duration::from_millis(50);
+        assert!(external_input_flash_active(started, soon));
+    }
+
+    #[test]
+    fn external_input_flash_active_turns_false_once_the_flash_duration_elapses() {
+        let started = Instant::now();
+        let later = started + EXTERNAL_INPUT_FLASH_DURATION;
+        assert!(!external_input_flash_active(started, later));
+    }
+
+    #[test]
+    fn external_input_flash_active_stays_false_long_after_the_flash_duration() {
+        let started = Instant::now();
+        let later = started + EXTERNAL_INPUT_FLASH_DURATION + Duration::from_millis(500);
+        assert!(!external_input_flash_active(started, later));
     }
 
     #[test]
@@ -4065,6 +4149,61 @@ mod control_socket_app_tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(seen, "the shell never echoed the input sent via the control socket");
+    }
+
+    #[test]
+    fn send_input_on_a_real_pane_starts_its_external_input_flash() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.control_send_input(pane_id.raw(), b"echo hi\n");
+
+        let pane = app.panes.get(&pane_id).unwrap();
+        assert!(pane.external_input_flash_started.is_some());
+    }
+
+    #[test]
+    fn send_input_on_a_real_pane_records_an_activity_log_entry() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.control_send_input(pane_id.raw(), b"echo hi\n");
+
+        assert_eq!(app.activity_log.len(), 1);
+        let entry = app.activity_log.back().unwrap();
+        assert_eq!(entry.pane_id, pane_id.raw());
+        assert_eq!(entry.byte_count, b"echo hi\n".len());
+    }
+
+    #[test]
+    fn send_input_on_an_unknown_pane_id_does_not_record_an_activity_log_entry() {
+        let mut app = test_app();
+        app.control_send_input(999_999, b"echo hi\n");
+        assert!(app.activity_log.is_empty());
+    }
+
+    #[test]
+    fn the_activity_log_never_grows_past_its_bound() {
+        let mut app = test_app();
+        for i in 0..(ACTIVITY_LOG_LIMIT + 50) {
+            app.record_external_input_activity(1, i);
+        }
+        assert_eq!(app.activity_log.len(), ACTIVITY_LOG_LIMIT);
+        assert_eq!(app.activity_log.back().unwrap().byte_count, ACTIVITY_LOG_LIMIT + 49);
+    }
+
+    #[test]
+    fn control_activity_log_reports_recorded_entries_in_order() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.record_external_input_activity(pane_id.raw(), 3);
+        app.record_external_input_activity(pane_id.raw(), 7);
+
+        let response = app.control_activity_log();
+        assert_eq!(response["ok"], true);
+        let entries = response["result"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["byte_count"], 3);
+        assert_eq!(entries[1]["byte_count"], 7);
+        assert_eq!(entries[1]["pane_id"], pane_id.raw());
     }
 
     #[test]
