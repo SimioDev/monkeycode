@@ -795,11 +795,13 @@ impl App {
             }
         });
 
+        let cursor_shape = pane.vt.cursor_shape();
         let needs_retry = renderer.render(
             &cells,
             rows,
             cols,
             cursor,
+            cursor_shape,
             damage,
             context_menu_view,
             preferences_view,

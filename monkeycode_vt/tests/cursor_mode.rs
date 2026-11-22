@@ -27,6 +27,46 @@ fn cursor_is_visible_by_default_and_tracks_dectcem() {
 }
 
 #[test]
+fn cursor_shape_defaults_to_block() {
+    let vt = monkeycode_vt::Vt::new(5, 10, tango_default_fg(), tango_default_bg());
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Block);
+}
+
+#[test]
+fn decscusr_switches_cursor_shape_to_block_underline_and_beam() {
+    let mut vt = monkeycode_vt::Vt::new(5, 10, tango_default_fg(), tango_default_bg());
+
+    vt.feed(b"\x1b[3 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Underline);
+
+    vt.feed(b"\x1b[4 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Underline);
+
+    vt.feed(b"\x1b[5 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Beam);
+
+    vt.feed(b"\x1b[6 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Beam);
+
+    vt.feed(b"\x1b[1 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Block);
+
+    vt.feed(b"\x1b[2 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Block);
+}
+
+#[test]
+fn decscusr_zero_resets_cursor_shape_to_the_default() {
+    let mut vt = monkeycode_vt::Vt::new(5, 10, tango_default_fg(), tango_default_bg());
+
+    vt.feed(b"\x1b[5 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Beam);
+
+    vt.feed(b"\x1b[0 q");
+    assert_eq!(vt.cursor_shape(), monkeycode_vt::CursorShape::Block);
+}
+
+#[test]
 fn alt_screen_is_inactive_by_default_and_tracks_the_1049_toggle() {
     let mut vt = monkeycode_vt::Vt::new(5, 10, tango_default_fg(), tango_default_bg());
     assert!(!vt.alt_screen_active());

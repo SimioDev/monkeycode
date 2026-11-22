@@ -43,7 +43,7 @@ use index::{Column, Line, Point, Side};
 use selection::{Selection as VendoredSelection, SelectionType as VendoredSelectionType};
 use term::test::TermSize;
 use term::{Config, Term, TermDamage, TermMode};
-use vte::ansi::{ClearMode, Color, Handler, NamedColor};
+use vte::ansi::{ClearMode, Color, CursorShape as VteCursorShape, Handler, NamedColor};
 
 /// Plain RGB color: publicly constructible, no alacritty-internal context
 /// needed to build one. Re-exported from the vendored engine's own `vte`
@@ -119,6 +119,13 @@ impl Default for Cell {
             hidden: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Beam,
+    Underline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +234,16 @@ impl Vt {
 
     pub fn cursor_visible(&self) -> bool {
         self.term.mode().contains(TermMode::SHOW_CURSOR)
+    }
+
+    pub fn cursor_shape(&self) -> CursorShape {
+        match self.term.cursor_style().shape {
+            VteCursorShape::Underline => CursorShape::Underline,
+            VteCursorShape::Beam => CursorShape::Beam,
+            VteCursorShape::Block | VteCursorShape::HollowBlock | VteCursorShape::Hidden => {
+                CursorShape::Block
+            }
+        }
     }
 
     pub fn alt_screen_active(&self) -> bool {
