@@ -66,29 +66,6 @@ pub struct ContextMenuView<'a> {
     pub separator_before: Option<usize>,
 }
 
-pub struct PreferencesView<'a> {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub item_height: f32,
-    pub items: &'a [&'a str],
-    pub highlighted: usize,
-}
-
-impl<'a> PreferencesView<'a> {
-    fn as_menu_view(&self) -> ContextMenuView<'a> {
-        ContextMenuView {
-            x: self.x,
-            y: self.y,
-            width: self.width,
-            item_height: self.item_height,
-            items: self.items,
-            highlighted: Some(self.highlighted),
-            separator_before: None,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub enum RendererInitError {
     Surface(wgpu::CreateSurfaceError),
@@ -317,6 +294,11 @@ pub struct Renderer<'window> {
     surface_size: (u32, u32),
     divider_color: monkeycode_vt::Rgb,
     focus_border_color: monkeycode_vt::Rgb,
+    alpha_modes: Vec<wgpu::CompositeAlphaMode>,
+    alpha_mode_basis_opaque: bool,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    egui_renderer: egui_wgpu::Renderer,
 }
 
 impl<'window> Renderer<'window> {
@@ -356,8 +338,10 @@ impl<'window> Renderer<'window> {
         if let Some(format) = capabilities.formats.iter().copied().find(|f| !f.is_srgb()) {
             surface_config.format = format;
         }
+        let alpha_modes = capabilities.alpha_modes.clone();
 
         let background_opacity = config.colors.background_opacity;
+        let alpha_mode_basis_opaque = background_opacity >= 1.0;
         let mut premultiplied_alpha = false;
         if background_opacity < 1.0 {
             if capabilities
@@ -406,59 +390,8 @@ impl<'window> Renderer<'window> {
         let baseline =
             Self::measure_baseline(config.font_family.as_str(), &mut font_system, metrics);
 
-        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("monkeycode_renderer quad shader"),
-            source: wgpu::ShaderSource::Wgsl(QUAD_SHADER_SRC.into()),
-        });
-
-        let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("monkeycode_renderer quad pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &quad_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<QuadInstance>() as wgpu::BufferAddress,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x2, 3 => Float32x4],
-                    }),
-                ],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &quad_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_config.format,
-                    blend: Some(if premultiplied_alpha {
-                        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
-                    } else {
-                        wgpu::BlendState::ALPHA_BLENDING
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let quad_pipeline =
+            Self::build_quad_pipeline(&device, surface_config.format, premultiplied_alpha);
 
         let quad_vertex_data: &[u8] = unsafe {
             std::slice::from_raw_parts(
@@ -480,6 +413,21 @@ impl<'window> Renderer<'window> {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
+        let egui_ctx = egui::Context::default();
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            window,
+            Some(scale_factor as f32),
+            window.theme(),
+            None,
+        );
+        let egui_renderer = egui_wgpu::Renderer::new(
+            &device,
+            surface_config.format,
+            egui_wgpu::RendererOptions::default(),
+        );
 
         Ok(Renderer {
             surface,
@@ -525,7 +473,121 @@ impl<'window> Renderer<'window> {
             surface_size: (0, 0),
             divider_color: config.colors.divider_color,
             focus_border_color: config.colors.focus_border_color,
+            alpha_modes,
+            alpha_mode_basis_opaque,
+            egui_ctx,
+            egui_state,
+            egui_renderer,
         })
+    }
+
+    fn build_quad_pipeline(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        premultiplied_alpha: bool,
+    ) -> wgpu::RenderPipeline {
+        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("monkeycode_renderer quad shader"),
+            source: wgpu::ShaderSource::Wgsl(QUAD_SHADER_SRC.into()),
+        });
+
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("monkeycode_renderer quad pipeline"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &quad_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<QuadInstance>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x2, 3 => Float32x4],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &quad_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(if premultiplied_alpha {
+                        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+                    } else {
+                        wgpu::BlendState::ALPHA_BLENDING
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    pub fn opacity_crosses_alpha_threshold(current_basis_opaque: bool, new_opacity: f32) -> bool {
+        current_basis_opaque != (new_opacity >= 1.0)
+    }
+
+    fn reconfigure_alpha_mode(&mut self, new_opacity: f32) {
+        let opaque = new_opacity >= 1.0;
+        let mut premultiplied_alpha = false;
+        if opaque {
+            self.surface_config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+        } else if self.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+            self.surface_config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+            premultiplied_alpha = true;
+        } else if self.alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+            self.surface_config.alpha_mode = wgpu::CompositeAlphaMode::PostMultiplied;
+        } else {
+            self.surface_config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+        }
+        self.premultiplied_alpha = premultiplied_alpha;
+        self.alpha_mode_basis_opaque = opaque;
+        self.reconfigure();
+        self.quad_pipeline =
+            Self::build_quad_pipeline(&self.device, self.surface_config.format, premultiplied_alpha);
+        self.panel_caches.clear();
+    }
+
+    pub fn egui_context(&self) -> egui::Context {
+        self.egui_ctx.clone()
+    }
+
+    pub fn egui_on_window_event(
+        &mut self,
+        window: &winit::window::Window,
+        event: &winit::event::WindowEvent,
+    ) -> bool {
+        self.egui_state.on_window_event(window, event).consumed
+    }
+
+    pub fn egui_take_input(&mut self, window: &winit::window::Window) -> egui::RawInput {
+        self.egui_state.take_egui_input(window)
+    }
+
+    pub fn egui_handle_platform_output(
+        &mut self,
+        window: &winit::window::Window,
+        output: egui::PlatformOutput,
+    ) {
+        self.egui_state.handle_platform_output(window, output);
     }
 
     /// Reconfigures the wgpu surface to a new pixel size. Must be called on
@@ -610,9 +672,14 @@ impl<'window> Renderer<'window> {
     ) {
         self.font_color = glyphon::Color::rgb(foreground.r, foreground.g, foreground.b);
         self.default_bg = background;
-        self.background_opacity = background_opacity;
         self.divider_color = divider_color;
         self.focus_border_color = focus_border_color;
+
+        if Self::opacity_crosses_alpha_threshold(self.alpha_mode_basis_opaque, background_opacity) {
+            self.reconfigure_alpha_mode(background_opacity);
+        }
+        self.background_opacity = background_opacity;
+
         let color_scale = if self.premultiplied_alpha {
             background_opacity as f64
         } else {
@@ -1368,7 +1435,7 @@ impl<'window> Renderer<'window> {
         panels: &[PanelView<'_>],
         tab_bar: Option<TabBarView<'_>>,
         context_menu: Option<ContextMenuView<'_>>,
-        preferences: Option<PreferencesView<'_>>,
+        egui_output: Option<egui::FullOutput>,
     ) -> bool {
         let current_surface_size = (self.surface_config.width, self.surface_config.height);
         let surface_resized = self.surface_size != current_surface_size;
@@ -1444,14 +1511,6 @@ impl<'window> Renderer<'window> {
 
         let mut overlay_rects: Vec<(f32, f32, f32, f32)> = Vec::new();
         if let Some(rect) = context_menu.as_ref().and_then(Self::menu_pixel_rect) {
-            overlay_rects.push(rect);
-        }
-        if let Some(rect) = preferences
-            .as_ref()
-            .map(PreferencesView::as_menu_view)
-            .as_ref()
-            .and_then(Self::menu_pixel_rect)
-        {
             overlay_rects.push(rect);
         }
 
@@ -1551,26 +1610,6 @@ impl<'window> Renderer<'window> {
             custom_glyphs.extend(menu_glyphs);
         }
 
-        if let Some(prefs) = preferences.as_ref() {
-            let menu_view = prefs.as_menu_view();
-            let (prefs_bg, prefs_glyphs) = Self::build_context_menu_render(
-                &mut self.glyph_cache,
-                &mut self.font_system,
-                &mut self.swash_cache,
-                self.metrics,
-                &attrs,
-                self.cell_width,
-                self.cell_height,
-                self.baseline,
-                self.premultiplied_alpha,
-                self.surface_config.width as f32,
-                self.surface_config.height as f32,
-                &menu_view,
-            );
-            bg_instances.extend(prefs_bg);
-            custom_glyphs.extend(prefs_glyphs);
-        }
-
         self.write_quad_instances(&bg_instances);
 
         let surface_texture = match self.surface.get_current_texture() {
@@ -1636,6 +1675,29 @@ impl<'window> Renderer<'window> {
                 label: Some("monkeycode_renderer frame encoder"),
             });
 
+        let egui_paint = if let Some(full_output) = egui_output {
+            for (id, deltas) in &full_output.textures_delta.set {
+                for delta in deltas {
+                    self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
+                }
+            }
+            let paint_jobs = self.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
+            let screen_descriptor = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [self.surface_config.width, self.surface_config.height],
+                pixels_per_point: full_output.pixels_per_point,
+            };
+            self.egui_renderer.update_buffers(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &paint_jobs,
+                &screen_descriptor,
+            );
+            Some((paint_jobs, screen_descriptor, full_output.textures_delta.free.clone()))
+        } else {
+            None
+        };
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("monkeycode_renderer frame pass"),
@@ -1664,6 +1726,17 @@ impl<'window> Renderer<'window> {
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
                 .expect("failed to render glyphon text");
+
+            if let Some((paint_jobs, screen_descriptor, _)) = egui_paint.as_ref() {
+                let mut egui_pass = pass.forget_lifetime();
+                self.egui_renderer.render(&mut egui_pass, paint_jobs, screen_descriptor);
+            }
+        }
+
+        if let Some((_, _, free)) = egui_paint.as_ref() {
+            for id in free {
+                self.egui_renderer.free_texture(id);
+            }
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -3610,24 +3683,20 @@ mod tests {
     }
 
     #[test]
-    fn preferences_view_as_menu_view_carries_its_geometry_and_wraps_highlighted_in_some() {
-        let items = ["Font size: 13", "Background opacity: 100%"];
-        let prefs = PreferencesView {
-            x: 10.0,
-            y: 20.0,
-            width: 120.0,
-            item_height: 18.0,
-            items: &items,
-            highlighted: 1,
-        };
+    fn opacity_crosses_alpha_threshold_detects_opaque_to_transparent() {
+        assert!(Renderer::opacity_crosses_alpha_threshold(true, 0.7));
+    }
 
-        let menu = prefs.as_menu_view();
-        assert_eq!(menu.x, 10.0);
-        assert_eq!(menu.y, 20.0);
-        assert_eq!(menu.width, 120.0);
-        assert_eq!(menu.item_height, 18.0);
-        assert_eq!(menu.items, &items[..]);
-        assert_eq!(menu.highlighted, Some(1));
+    #[test]
+    fn opacity_crosses_alpha_threshold_detects_transparent_to_opaque() {
+        assert!(Renderer::opacity_crosses_alpha_threshold(false, 1.0));
+    }
+
+    #[test]
+    fn opacity_crosses_alpha_threshold_is_false_within_the_same_regime() {
+        assert!(!Renderer::opacity_crosses_alpha_threshold(true, 1.0));
+        assert!(!Renderer::opacity_crosses_alpha_threshold(false, 0.3));
+        assert!(!Renderer::opacity_crosses_alpha_threshold(false, 0.9));
     }
 
     #[test]
