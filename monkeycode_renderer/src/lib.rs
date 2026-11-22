@@ -690,25 +690,26 @@ impl<'window> Renderer<'window> {
         premultiplied_alpha: bool,
         surface_width: f32,
         surface_height: f32,
-        cursor_col: Option<usize>,
+        cursor: Option<(usize, monkeycode_vt::CursorShape)>,
     ) -> RowRender {
         let mut row_render = RowRender::default();
 
         for col in 0..cols {
             let idx = row * cols + col;
             let cell = cells.get(idx).copied().unwrap_or_default();
-            let is_cursor = cursor_col == Some(col);
+            let cursor_shape_here = cursor.and_then(|(c, shape)| (c == col).then_some(shape));
+            let is_block_cursor = cursor_shape_here == Some(monkeycode_vt::CursorShape::Block);
             let source_fg = if cell.dim {
                 Self::dim_color(cell.fg)
             } else {
                 cell.fg
             };
-            let (fg, bg) = if cell.inverse != is_cursor {
+            let (fg, bg) = if cell.inverse != is_block_cursor {
                 (cell.bg, source_fg)
             } else {
                 (source_fg, cell.bg)
             };
-            let (fg, bg) = if cell.selected && !is_cursor {
+            let (fg, bg) = if cell.selected && !is_block_cursor {
                 (bg, fg)
             } else {
                 (fg, bg)
@@ -717,7 +718,7 @@ impl<'window> Renderer<'window> {
             let x = col as f32 * cell_width;
             let y = row as f32 * cell_height;
 
-            if is_cursor || cell.selected || bg != default_bg {
+            if is_block_cursor || cell.selected || bg != default_bg {
                 let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
                     x,
                     y,
@@ -767,6 +768,43 @@ impl<'window> Renderer<'window> {
                     ndc_size,
                     color: Self::rgb_to_color(fg, 1.0, premultiplied_alpha),
                 });
+            }
+
+            match cursor_shape_here {
+                Some(monkeycode_vt::CursorShape::Beam) => {
+                    let beam_width = (cell_width / 8.0).max(1.0).min(cell_width);
+                    let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                        x,
+                        y,
+                        beam_width,
+                        cell_height,
+                        surface_width,
+                        surface_height,
+                    );
+                    row_render.bg.push(QuadInstance {
+                        ndc_offset,
+                        ndc_size,
+                        color: Self::rgb_to_color(source_fg, 1.0, premultiplied_alpha),
+                    });
+                }
+                Some(monkeycode_vt::CursorShape::Underline) => {
+                    let cursor_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
+                    let cursor_y = y + cell_height - cursor_thickness;
+                    let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                        x,
+                        cursor_y,
+                        cell_width,
+                        cursor_thickness,
+                        surface_width,
+                        surface_height,
+                    );
+                    row_render.bg.push(QuadInstance {
+                        ndc_offset,
+                        ndc_size,
+                        color: Self::rgb_to_color(source_fg, 1.0, premultiplied_alpha),
+                    });
+                }
+                Some(monkeycode_vt::CursorShape::Block) | None => {}
             }
 
             if cell.wide_spacer || cell.hidden {
@@ -939,6 +977,7 @@ impl<'window> Renderer<'window> {
         rows: u16,
         cols: u16,
         cursor: Option<(u16, u16)>,
+        cursor_shape: monkeycode_vt::CursorShape,
         damage: monkeycode_vt::Damage,
         context_menu: Option<ContextMenuView<'_>>,
         preferences: Option<PreferencesView<'_>>,
@@ -1007,6 +1046,7 @@ impl<'window> Renderer<'window> {
             self.surface_config.width as f32,
             self.surface_config.height as f32,
             cursor,
+            cursor_shape,
         );
 
         if self.glyph_cache.evicted_this_pass {
@@ -1031,6 +1071,7 @@ impl<'window> Renderer<'window> {
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
                 cursor,
+                cursor_shape,
             );
         }
 
@@ -1213,12 +1254,14 @@ impl<'window> Renderer<'window> {
         surface_width: f32,
         surface_height: f32,
         cursor: Option<(u16, u16)>,
+        cursor_shape: monkeycode_vt::CursorShape,
     ) {
         for (row, dirty) in dirty_rows.iter().enumerate() {
             if !dirty {
                 continue;
             }
-            let cursor_col = cursor.and_then(|(r, c)| (r as usize == row).then_some(c as usize));
+            let cursor_col = cursor
+                .and_then(|(r, c)| (r as usize == row).then_some((c as usize, cursor_shape)));
             row_cache[row] = Self::build_row(
                 glyph_cache,
                 font_system,
@@ -1649,7 +1692,7 @@ mod tests {
             false,
             800.0,
             400.0,
-            Some(0),
+            Some((0, monkeycode_vt::CursorShape::Block)),
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1657,6 +1700,137 @@ mod tests {
         assert_eq!(
             row.glyphs[0].color,
             Some(glyphon::Color::rgb(bg.r, bg.g, bg.b))
+        );
+    }
+
+    #[test]
+    fn build_row_draws_a_narrow_beam_quad_for_a_beam_cursor_without_swapping_fg_and_bg() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let plain_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![plain_cell];
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            Some((0, monkeycode_vt::CursorShape::Beam)),
+        );
+
+        let beam_width = (cell_width / 8.0).max(1.0).min(cell_width);
+        let expected = Renderer::pixel_rect_to_ndc(
+            0.0,
+            0.0,
+            beam_width,
+            cell_height,
+            surface_width,
+            surface_height,
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].ndc_offset, expected.0);
+        assert_eq!(row.bg[0].ndc_size, expected.1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(fg.r, fg.g, fg.b))
+        );
+    }
+
+    #[test]
+    fn build_row_draws_a_thin_quad_at_the_bottom_for_an_underline_cursor_without_swapping_fg_and_bg()
+     {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let plain_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![plain_cell];
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            Some((0, monkeycode_vt::CursorShape::Underline)),
+        );
+
+        let cursor_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
+        let expected = Renderer::pixel_rect_to_ndc(
+            0.0,
+            cell_height - cursor_thickness,
+            cell_width,
+            cursor_thickness,
+            surface_width,
+            surface_height,
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].ndc_offset, expected.0);
+        assert_eq!(row.bg[0].ndc_size, expected.1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(fg.r, fg.g, fg.b))
         );
     }
 
@@ -1702,7 +1876,7 @@ mod tests {
             false,
             800.0,
             400.0,
-            Some(0),
+            Some((0, monkeycode_vt::CursorShape::Block)),
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1856,7 +2030,7 @@ mod tests {
             false,
             800.0,
             400.0,
-            Some(0),
+            Some((0, monkeycode_vt::CursorShape::Block)),
         );
 
         assert_eq!(row.bg.len(), 1);
