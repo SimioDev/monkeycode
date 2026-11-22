@@ -224,6 +224,49 @@ fn custom_divider_color_round_trips_from_toml() {
 }
 
 #[test]
+fn default_focus_border_color_has_real_contrast_against_the_divider_color() {
+    let cfg = monkeycode_config::Config::default();
+    assert_eq!(
+        cfg.colors.focus_border_color,
+        monkeycode_vt::Rgb {
+            r: 0x5e,
+            g: 0x9e,
+            b: 0xff
+        }
+    );
+    assert_ne!(cfg.colors.focus_border_color, cfg.colors.divider_color);
+}
+
+#[test]
+fn missing_focus_border_color_key_falls_back_to_the_default() {
+    let cfg = monkeycode_config::Config::load_or_default(Path::new("tests/fixtures/sample.toml"));
+    assert_eq!(
+        cfg.colors.focus_border_color,
+        monkeycode_config::Config::default().colors.focus_border_color
+    );
+}
+
+#[test]
+fn custom_focus_border_color_round_trips_from_toml() {
+    let path = std::env::temp_dir().join("monkeycode_config_focus_border_color_test.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\nfocus_border_color = \"#ff8000\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert_eq!(
+        cfg.colors.focus_border_color,
+        monkeycode_vt::Rgb {
+            r: 0xff,
+            g: 0x80,
+            b: 0x00
+        }
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn selection_background_round_trips_through_toml_when_set() {
     let path = std::env::temp_dir().join("monkeycode_config_selection_bg_set.toml");
     std::fs::write(

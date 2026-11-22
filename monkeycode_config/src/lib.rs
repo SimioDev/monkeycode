@@ -11,6 +11,7 @@ pub struct Theme {
     pub background_opacity: f32,
     pub selection_background: Option<Rgb>,
     pub divider_color: Rgb,
+    pub focus_border_color: Rgb,
 }
 
 impl Default for Theme {
@@ -32,6 +33,11 @@ impl Default for Theme {
                 r: 0x3a,
                 g: 0x3a,
                 b: 0x3a,
+            },
+            focus_border_color: Rgb {
+                r: 0x5e,
+                g: 0x9e,
+                b: 0xff,
             },
         }
     }
@@ -87,6 +93,8 @@ struct RawTheme {
     selection_background: Option<String>,
     #[serde(default = "default_divider_color")]
     divider_color: String,
+    #[serde(default = "default_focus_border_color")]
+    focus_border_color: String,
 }
 
 fn default_background() -> String {
@@ -99,6 +107,10 @@ fn default_foreground() -> String {
 
 fn default_divider_color() -> String {
     "#3a3a3a".to_string()
+}
+
+fn default_focus_border_color() -> String {
+    "#5e9eff".to_string()
 }
 
 fn default_background_opacity() -> f32 {
@@ -132,6 +144,7 @@ impl Default for RawTheme {
             background_opacity: default_background_opacity(),
             selection_background: None,
             divider_color: default_divider_color(),
+            focus_border_color: default_focus_border_color(),
         }
     }
 }
@@ -172,6 +185,7 @@ impl TryFrom<RawConfig> for Config {
                     .map(parse_hex_color)
                     .transpose()?,
                 divider_color: parse_hex_color(&raw.colors.divider_color)?,
+                focus_border_color: parse_hex_color(&raw.colors.focus_border_color)?,
             },
         })
     }
@@ -206,6 +220,7 @@ impl Config {
                 background_opacity: self.colors.background_opacity,
                 selection_background: self.colors.selection_background.map(rgb_to_hex),
                 divider_color: rgb_to_hex(self.colors.divider_color),
+                focus_border_color: rgb_to_hex(self.colors.focus_border_color),
             },
         }
     }

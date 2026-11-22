@@ -14,7 +14,7 @@ use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Icon, Window, WindowId};
 
 use monkeycode_config::Config;
-use monkeycode_renderer::{PanelView, Renderer, TabBarView};
+use monkeycode_renderer::{PanelView, Renderer, TabBarView, distribute_tab_widths};
 use monkeycode_vt::{Cell, CellEdge, Scroll, SelectionKind};
 
 use layout::{PaneId, PixelRect, compute_rects};
@@ -339,6 +339,12 @@ fn tab_label_width(cell_width: f32, label: &str) -> f32 {
     label.chars().count() as f32 * cell_width + cell_width
 }
 
+const MIN_TAB_WIDTH_SCALE: f32 = 6.0;
+
+fn min_tab_width(cell_width: f32) -> f32 {
+    cell_width * MIN_TAB_WIDTH_SCALE
+}
+
 struct TabBar {
     x: f32,
     y: f32,
@@ -346,6 +352,7 @@ struct TabBar {
     height: f32,
     new_tab_button_width: f32,
     labels: Vec<String>,
+    widths: Vec<f32>,
 }
 
 fn tab_label<'a>(tab: &'a Tab, panes: &'a HashMap<PaneId, Pane>) -> &'a str {
@@ -362,13 +369,19 @@ fn build_tab_bar(
     cell_width: f32,
     cell_height: f32,
 ) -> TabBar {
+    let labels: Vec<String> = tabs.iter().map(|tab| tab_label(tab, panes).to_string()).collect();
+    let button_width = new_tab_button_width(cell_width);
+    let available_width = (window_width - button_width).max(0.0);
+    let natural_widths: Vec<f32> = labels.iter().map(|label| tab_label_width(cell_width, label)).collect();
+    let widths = distribute_tab_widths(available_width, &natural_widths, min_tab_width(cell_width));
     TabBar {
         x: 0.0,
         y: 0.0,
         width: window_width,
         height: tab_bar_height(cell_height),
-        new_tab_button_width: new_tab_button_width(cell_width),
-        labels: tabs.iter().map(|tab| tab_label(tab, panes).to_string()).collect(),
+        new_tab_button_width: button_width,
+        labels,
+        widths,
     }
 }
 
@@ -384,7 +397,7 @@ fn tab_bar_new_tab_button_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> 
         && my < bar.y + bar.height
 }
 
-fn tab_bar_tab_hit_test(bar: &TabBar, cell_width: f32, mouse_x: f64, mouse_y: f64) -> Option<usize> {
+fn tab_bar_tab_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> Option<usize> {
     let mx = mouse_x as f32;
     let my = mouse_y as f32;
     if !mx.is_finite() || !my.is_finite() {
@@ -394,8 +407,7 @@ fn tab_bar_tab_hit_test(bar: &TabBar, cell_width: f32, mouse_x: f64, mouse_y: f6
         return None;
     }
     let mut cursor = bar.x + bar.new_tab_button_width;
-    for (index, label) in bar.labels.iter().enumerate() {
-        let width = tab_label_width(cell_width, label);
+    for (index, width) in bar.widths.iter().enumerate() {
         if mx >= cursor && mx < cursor + width {
             return Some(index);
         }
@@ -618,6 +630,7 @@ type PanelRenderData = (
     u16,
     Option<(u16, u16, monkeycode_vt::CursorShape)>,
     monkeycode_vt::Damage,
+    bool,
     bool,
 );
 
@@ -883,6 +896,7 @@ impl App {
                 self.config.colors.background,
                 self.config.colors.background_opacity,
                 self.config.colors.divider_color,
+                self.config.colors.focus_border_color,
             );
         }
     }
@@ -946,7 +960,7 @@ impl App {
             self.new_tab();
             return;
         }
-        if let Some(index) = tab_bar_tab_hit_test(&bar, self.cell_size.0, x, y)
+        if let Some(index) = tab_bar_tab_hit_test(&bar, x, y)
             && index != self.active_tab
         {
             self.active_tab = index;
@@ -1201,6 +1215,7 @@ impl App {
         let size = window.inner_size();
         let window_rect = window_rect_below_tab_bar(self.cell_size.1, size.width as f32, size.height as f32);
         let rects = compute_rects(&tab.root, window_rect, tab.zoomed);
+        let focused_pane_id = tab.focused;
         let mut pane_ids: Vec<PaneId> = rects.keys().copied().collect();
         pane_ids.sort();
 
@@ -1247,13 +1262,14 @@ impl App {
                     cells.push(cell);
                 }
             }
-            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage, bell_flash));
+            let focused = *pane_id == focused_pane_id;
+            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage, bell_flash, focused));
             pane.vt.reset_damage();
         }
 
         let panels: Vec<PanelView<'_>> = panel_cells
             .iter()
-            .map(|(rect, cells, rows, cols, cursor, damage, bell_flash)| PanelView {
+            .map(|(rect, cells, rows, cols, cursor, damage, bell_flash, focused)| PanelView {
                 x: rect.x,
                 y: rect.y,
                 width: rect.width,
@@ -1264,6 +1280,7 @@ impl App {
                 cursor: *cursor,
                 damage: damage.clone(),
                 bell_flash: *bell_flash,
+                focused: *focused,
             })
             .collect();
 
@@ -1282,6 +1299,7 @@ impl App {
             height: tab_bar.height,
             new_tab_button_width: tab_bar.new_tab_button_width,
             labels: &tab_label_refs,
+            widths: &tab_bar.widths,
             active: self.active_tab,
         };
 
@@ -2020,6 +2038,7 @@ mod key_event_tests {
             height: 20.0,
             new_tab_button_width: 20.0,
             labels: vec!["1".to_string(), "2".to_string()],
+            widths: vec![150.0, 150.0],
         }
     }
 
@@ -2033,6 +2052,33 @@ mod key_event_tests {
         assert_eq!(bar.height, tab_bar_height(10.0));
         assert_eq!(bar.new_tab_button_width, new_tab_button_width(10.0));
         assert_eq!(bar.labels, vec!["1".to_string(), "2".to_string()]);
+        assert_eq!(bar.widths.len(), bar.labels.len());
+        assert!(bar.widths.iter().sum::<f32>() <= bar.width - bar.new_tab_button_width + 0.01);
+    }
+
+    #[test]
+    fn build_tab_bar_splits_the_available_width_evenly_between_two_comfortable_tabs() {
+        let pane_id = PaneId::new(0);
+        let long_label = "c".repeat(19);
+        let tabs =
+            vec![Tab::single_pane(long_label.as_str(), pane_id), Tab::single_pane(long_label.as_str(), pane_id)];
+        let panes = HashMap::new();
+        let bar = build_tab_bar(&tabs, &panes, 400.0, 10.0, 10.0);
+        assert_eq!(bar.widths.len(), 2);
+        assert_eq!(bar.widths[0], bar.widths[1]);
+        assert_eq!(bar.widths[0], (bar.width - bar.new_tab_button_width) / 2.0);
+    }
+
+    #[test]
+    fn build_tab_bar_does_not_stretch_tabs_with_short_labels_past_their_natural_width() {
+        let pane_id = PaneId::new(0);
+        let label = "a".repeat(10);
+        let tabs = vec![Tab::single_pane(label.as_str(), pane_id), Tab::single_pane(label.as_str(), pane_id)];
+        let panes = HashMap::new();
+        let bar = build_tab_bar(&tabs, &panes, 4000.0, 10.0, 10.0);
+        let natural = tab_label_width(10.0, &label);
+        assert_eq!(bar.widths[0], natural);
+        assert_eq!(bar.widths[1], natural);
     }
 
     #[test]
@@ -2052,19 +2098,10 @@ mod key_event_tests {
     #[test]
     fn tab_bar_tab_hit_test_finds_the_tab_after_the_new_tab_button() {
         let bar = sample_tab_bar();
-        let cell_width = 10.0;
-        let first_tab_width = tab_label_width(cell_width, "1") as f64;
+        let first_tab_width = bar.widths[0] as f64;
+        assert_eq!(tab_bar_tab_hit_test(&bar, bar.new_tab_button_width as f64 + 1.0, 5.0), Some(0));
         assert_eq!(
-            tab_bar_tab_hit_test(&bar, cell_width, bar.new_tab_button_width as f64 + 1.0, 5.0),
-            Some(0)
-        );
-        assert_eq!(
-            tab_bar_tab_hit_test(
-                &bar,
-                cell_width,
-                bar.new_tab_button_width as f64 + first_tab_width + 1.0,
-                5.0
-            ),
+            tab_bar_tab_hit_test(&bar, bar.new_tab_button_width as f64 + first_tab_width + 1.0, 5.0),
             Some(1)
         );
     }
@@ -2072,9 +2109,8 @@ mod key_event_tests {
     #[test]
     fn tab_bar_tab_hit_test_returns_none_outside_the_bar_or_past_the_last_tab() {
         let bar = sample_tab_bar();
-        let cell_width = 10.0;
-        assert_eq!(tab_bar_tab_hit_test(&bar, cell_width, 5.0, 100.0), None);
-        assert_eq!(tab_bar_tab_hit_test(&bar, cell_width, 390.0, 5.0), None);
+        assert_eq!(tab_bar_tab_hit_test(&bar, 5.0, 100.0), None);
+        assert_eq!(tab_bar_tab_hit_test(&bar, 390.0, 5.0), None);
     }
 
     #[test]
@@ -2265,6 +2301,7 @@ mod key_event_tests {
                 },
                 selection_background: None,
                 divider_color: monkeycode_config::Config::default().colors.divider_color,
+                focus_border_color: monkeycode_config::Config::default().colors.focus_border_color,
             },
             ..Config::default()
         };
