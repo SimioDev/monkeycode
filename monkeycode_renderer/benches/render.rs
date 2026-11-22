@@ -61,6 +61,8 @@ fn run_build_row(
         1920.0,
         1080.0,
         None,
+        0.0,
+        0.0,
     );
     black_box(row);
 }
