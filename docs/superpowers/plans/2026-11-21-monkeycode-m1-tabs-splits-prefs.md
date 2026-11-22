@@ -250,6 +250,27 @@
 
 **Nota de secuencia:** independiente de todo lo demás — mide el estado actual de `main`, no bloquea ni depende de Task 21/22/23/25-28. Buena candidata para correr en paralelo con cualquier otra cosa.
 
+### Task 30: indicador visual de foco + tabs que reparten el ancho (pedido explícito, probado en vivo tras Task 22)
+
+**Contexto:** Nestor confirmó en vivo que splits/tabs ya funcionan (Task 22). 2 pedidos de pulido:
+- **Sin indicador de qué panel tiene el foco.** Con 2+ paneles reales ahora visibles (gracias a Task 22), no hay forma visual de saber cuál recibe el teclado — confirmado en el código, `render_panel_into_cache`/`PanelView` no llevan ningún flag de "este es el panel con foco" ni el renderer dibuja nada distinto para él.
+- **Las tabs no reparten el ancho de la barra.** Confirmado en el código: cada tab mide `label.chars().count() as f32 * cell_width + cell_width` (misma fórmula que `context_menu_width`), nunca considera el ancho total disponible de la barra — con pocas tabs quedan angostas y difíciles de clickear, a diferencia de Terminator (reparte el ancho sobrante entre las tabs existentes).
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs` (`PanelView` — agregar `focused: bool`; su dibujo — borde de 2px en un color de acento (nuevo campo de `Theme`, ej. `focus_border_color`) en el borde completo del panel cuando `focused`; `TabBarView`/su construcción de anchos — repartir el ancho disponible de la barra (menos el botón "+") entre las N tabs existentes en vez de solo sumar el ancho de cada label; con un mínimo razonable por tab para que un label largo no la deje ilegible, y máximo = el ancho que ya calculaba antes si sobra espacio igual, para no estirar innecesariamente con pocas tabs)
+- Modify: `monkeycode/src/main.rs` (pasar qué pane está enfocado a su `PanelView` al construir la lista de paneles en `redraw()`)
+- Modify: `monkeycode_config/src/lib.rs` (`Theme.focus_border_color`, default razonable — algo con contraste real contra el `divider_color` ya existente de Task 21, para que se note la diferencia entre "borde entre paneles" y "este panel tiene foco")
+
+**Steps:**
+- [ ] Step 1: `focused: bool` en `PanelView` + borde de foco en el renderer (reusar el mecanismo de quad del divisor de Task 21, 4 quads delgados en los 4 bordes del panel en vez de 1).
+- [ ] Step 2: reparto de ancho de tabs — función pura `distribute_tab_widths(available_width, label_widths, min_width) -> Vec<f32>` (testeable sin GPU: 1 tab ocupa todo el ancho menos el botón "+", 2 tabs lo reparten mitad y mitad si ambos labels entran, N tabs con un label muy largo no aplastan a las demás por debajo del mínimo).
+- [ ] Step 3: `Theme.focus_border_color` + default, wireado igual que `divider_color`.
+- [ ] Step 4: tests — borde de foco solo en el panel correcto quando hay 2+, nunca cuando hay 1 solo panel (no tiene sentido con 1 solo); reparto de ancho con 1/2/3 tabs y con un label desproporcionadamente largo.
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 6: verificación manual (Nestor, pendiente): split y confirmar que se ve claro cuál panel tiene el foco; abrir 2-3 tabs y confirmar que reparten el espacio como Terminator.
+
+**Nota de secuencia:** independiente en los hechos de Task 23 (menú)/25 (título)/28 (bell) salvo que las 3 tocan zonas de `main.rs`/renderer que pueden solaparse en el merge — despachar después de que esas 3 cierren para no multiplicar conflictos de 4 agentes simultáneos sobre el mismo archivo.
+
 ## Roadmap más allá de M1 (dirección decidida, sin tasks todavía)
 
 Nestor pidió explícito pensar esto "orientado a cómo el agente usa la terminal hoy" — no solo pulir lo humano. Dirección para un M2 (no se empieza hasta que M1 cierre):
