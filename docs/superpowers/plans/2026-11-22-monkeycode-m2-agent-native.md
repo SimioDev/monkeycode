@@ -34,11 +34,11 @@
 - Modify: `monkeycode/src/main.rs` (leer `pane.vt.agent_status()` en `redraw()`, pasarlo a `PanelView`/al label de tab)
 
 **Steps:**
-- [ ] Step 1: investigar el formato EXACTO real de OSC 7501 (buscar si Rex publicó una spec formal, o inspeccionar qué emite Claude Code realmente — `claude` puede estar corriendo ahora mismo y emitiendo esto, confirmar con un trace/strace o revisando su output crudo si es posible) antes de prometer el parsing — no asumir los nombres de estado de las fuentes de blog, son inconsistentes entre sí.
-- [ ] Step 2: `AgentStatus` en `Vt` + parsing real.
-- [ ] Step 3: indicador visual en el renderer.
-- [ ] Step 4: tests — feed de cada secuencia real produce el estado esperado; secuencia malformada no panikea, cae a `Idle` o al estado anterior (decidir con criterio).
-- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: investigar el formato EXACTO real de OSC 7501 (buscar si Rex publicó una spec formal, o inspeccionar qué emite Claude Code realmente — `claude` puede estar corriendo ahora mismo y emitiendo esto, confirmar con un trace/strace o revisando su output crudo si es posible) antes de prometer el parsing — no asumir los nombres de estado de las fuentes de blog, son inconsistentes entre sí.
+- [x] Step 2: `AgentStatus` en `Vt` + parsing real.
+- [x] Step 3: indicador visual en el renderer.
+- [x] Step 4: tests — feed de cada secuencia real produce el estado esperado; secuencia malformada no panikea, cae a `Idle` o al estado anterior (decidir con criterio).
+- [x] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 6: verificación manual (Nestor, pendiente): correr `claude` (Claude Code) dentro de un pane de MonkeyCode, confirmar que el indicador cambia cuando está pensando/esperando/termina.
 
 **Nota de secuencia:** independiente del resto de M2, bajo riesgo, buena primera pieza.
