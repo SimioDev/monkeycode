@@ -59,6 +59,42 @@ trial 3 (misma inst) startup_settle_s=1.759378552 cpu_ticks_1s=13 rss_after_2s_k
 - **CPU en reposo — la diferencia más marcada**: MonkeyCode y Ghostty están prácticamente en 0% sin interacción. **Terminator consume 13-17% de un core constantemente, incluso sin hacer nada** — confirmado en las 3 corridas, no es ruido. Causa probable (no confirmada a nivel de código, es Python/GTK3 cerrado a nuestra inspección): loop de eventos de GTK3/VTE con polling, típico de stacks interpretados.
 - **Hilos**: Ghostty usa más del doble que MonkeyCode (19 vs 9) pese a estar también escrito en un lenguaje nativo — explicado por cargar GTK4+libadwaita completo encima de su propio renderer, mientras MonkeyCode habla directo con `wgpu`/`winit` sin toolkit de por medio.
 
+## Micro-benchmarks internos (criterion, solo MonkeyCode)
+
+No comparan contra Ghostty/Terminator (son internos al motor), pero sirven de baseline de regresión y para ver costo real de cada pieza.
+
+### `monkeycode_renderer::build_row` — construir una fila de glyphs para dibujar
+
+Corrido con `cargo bench -p monkeycode_renderer -- build_row` a `uptime` load average 1.71 (máquina en reposo, sin builds paralelos). "warm cache" = glyphs ya en el `GlyphCache` (caso normal de frame estable); "cold cache" = primera vez que se ve cada glyph (rasterizar+cachear).
+
+| variante | cols | tiempo |
+|---|---|---|
+| plain, warm cache | 80 | 3.04 µs |
+| plain, warm cache | 120 | 4.02 µs |
+| plain, warm cache | 200 | 6.45 µs |
+| plain, cold cache | 80 | 604.89 µs |
+| plain, cold cache | 120 | 625.09 µs |
+| plain, cold cache | 200 | 646.56 µs |
+| mixed attrs (SGR variado), warm cache | 80 | 3.34 µs |
+| mixed attrs, warm cache | 120 | 4.93 µs |
+| mixed attrs, warm cache | 200 | 8.40 µs |
+| mixed attrs, cold cache | 80 | 909.48 µs |
+| mixed attrs, cold cache | 120 | 935.94 µs |
+| mixed attrs, cold cache | 200 | 890.75 µs |
+
+Lectura: en régimen estable (warm cache, el caso normal frame a frame) construir una fila de 200 columnas cuesta ~6-8 µs — a 60fps con muchas filas visibles esto nunca es el cuello de botella. El costo real está en el primer frame que ve un glyph nuevo (~0.6-0.9ms), que es rasterización de fuente vía `fontdb`/`cosmic-text`, no algo que MonkeyCode controle directamente; se paga una sola vez por glyph único gracias al cache LRU de 16384 entradas.
+
+### `monkeycode_vt::Vt::feed` — parsear bytes VT100/ANSI
+
+Corrido con `cargo bench -p monkeycode_vt` bajo carga alta de la máquina (2 agentes de auditoría corriendo en paralelo, load average 16-30) — números con ruido real, no limpios:
+
+| caso | tiempo (10000 iteraciones del patrón) | throughput |
+|---|---|---|
+| `plain_text` | ~49.3-50.3 ms | ~39.7-40.5 MiB/s |
+| `dense_sgr_git_diff` (muchos códigos de color, como un `git diff`) | ~67.7-69.8 ms | ~28.6-29.6 MiB/s |
+
+Esto casi duplicó el throughput de la primera medición de la sesión (~17-18 MiB/s) después de activar `lto = true, codegen-units = 1` en el perfil `release`. Pendiente: re-correr en reposo real (sin agentes concurrentes) para un número limpio — esta tabla ya refleja contención real de CPU, no solo el motor.
+
 ## Qué falta para un benchmark más completo
 
 - Throughput de renderizado bajo carga real (`cat`/`yes` de un archivo grande dentro de cada terminal) — requiere automatización de teclado (`xdotool`), no instalado a propósito (hubiera necesitado `sudo apt install`).
