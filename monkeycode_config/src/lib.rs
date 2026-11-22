@@ -1,6 +1,6 @@
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use monkeycode_vt::Rgb;
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,7 @@ pub struct Config {
     pub font_family: String,
     pub font_size: f32,
     pub colors: Theme,
+    pub active_profile: Option<String>,
 }
 
 impl Default for Config {
@@ -57,6 +58,7 @@ impl Default for Config {
             font_family: "JetBrainsMono Nerd Font Mono".to_string(),
             font_size: 13.0,
             colors: Theme::default(),
+            active_profile: None,
         }
     }
 }
@@ -72,6 +74,8 @@ struct RawConfig {
     font_size: f32,
     #[serde(default)]
     colors: RawTheme,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_profile: Option<String>,
 }
 
 fn default_font_family() -> String {
@@ -188,6 +192,7 @@ impl TryFrom<RawConfig> for Config {
                 divider_color: parse_hex_color(&raw.colors.divider_color)?,
                 focus_border_color: parse_hex_color(&raw.colors.focus_border_color)?,
             },
+            active_profile: raw.active_profile,
         })
     }
 }
@@ -223,6 +228,7 @@ impl Config {
                 divider_color: rgb_to_hex(self.colors.divider_color),
                 focus_border_color: rgb_to_hex(self.colors.focus_border_color),
             },
+            active_profile: self.active_profile.clone(),
         }
     }
 
@@ -257,4 +263,88 @@ impl Config {
         }
         std::fs::rename(&tmp_path, path)
     }
+}
+
+pub fn profiles_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("profiles"))
+        .unwrap_or_else(|| PathBuf::from("profiles"))
+}
+
+pub fn sanitize_profile_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn profile_file_path(profiles_dir: &Path, sanitized_name: &str) -> PathBuf {
+    profiles_dir.join(format!("{sanitized_name}.toml"))
+}
+
+pub fn list_profiles(profiles_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(profiles_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .filter_map(|entry| entry.path().file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names
+}
+
+pub fn load_profile(profiles_dir: &Path, name: &str) -> Option<Config> {
+    let name = sanitize_profile_name(name)?;
+    let path = profile_file_path(profiles_dir, &name);
+    if !path.is_file() {
+        return None;
+    }
+    let mut config = Config::load_or_default(&path);
+    config.active_profile = None;
+    Some(config)
+}
+
+pub fn save_profile(profiles_dir: &Path, name: &str, config: &Config) -> io::Result<()> {
+    let name = sanitize_profile_name(name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid profile name"))?;
+    let mut to_save = config.clone();
+    to_save.active_profile = None;
+    to_save.save(&profile_file_path(profiles_dir, &name))
+}
+
+pub fn delete_profile(profiles_dir: &Path, name: &str) -> io::Result<()> {
+    let name = sanitize_profile_name(name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid profile name"))?;
+    match std::fs::remove_file(profile_file_path(profiles_dir, &name)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn rename_profile(profiles_dir: &Path, old_name: &str, new_name: &str) -> io::Result<()> {
+    let old_name = sanitize_profile_name(old_name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid profile name"))?;
+    let new_name = sanitize_profile_name(new_name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid profile name"))?;
+    let old_path = profile_file_path(profiles_dir, &old_name);
+    let new_path = profile_file_path(profiles_dir, &new_name);
+    if new_path == old_path {
+        return Ok(());
+    }
+    if new_path.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a profile with that name already exists",
+        ));
+    }
+    std::fs::rename(&old_path, &new_path)
 }

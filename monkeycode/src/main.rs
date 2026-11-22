@@ -245,6 +245,14 @@ impl PreferencesSection {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProfileAction {
+    Create(String),
+    Activate(String),
+    Rename { from: String, to: String },
+    Delete(String),
+}
+
 #[cfg(test)]
 mod preferences_section_tests {
     use super::*;
@@ -285,6 +293,100 @@ mod preferences_section_tests {
         app.close_preferences();
         app.open_preferences();
         assert_eq!(app.preferences_section, PreferencesSection::About);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    fn unique_config_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("monkeycode-test-profiles-{tag}-{nanos}/monkeycode.toml"))
+    }
+
+    #[test]
+    fn create_profile_saves_it_to_disk_and_marks_it_active() {
+        let config_path = unique_config_path("create");
+        let mut app = App::new(Config::default(), config_path);
+
+        app.create_profile("trabajo".to_string());
+
+        assert_eq!(app.config.active_profile, Some("trabajo".to_string()));
+        assert_eq!(monkeycode_config::list_profiles(&app.profiles_dir), vec!["trabajo".to_string()]);
+    }
+
+    #[test]
+    fn activate_profile_applies_its_font_and_colors_live() {
+        let config_path = unique_config_path("activate");
+        let mut app = App::new(Config::default(), config_path);
+
+        let personal = Config {
+            font_size: 24.0,
+            colors: monkeycode_config::Theme {
+                foreground: monkeycode_vt::Rgb { r: 1, g: 2, b: 3 },
+                ..Config::default().colors
+            },
+            ..Config::default()
+        };
+        monkeycode_config::save_profile(&app.profiles_dir, "personal", &personal).unwrap();
+
+        app.activate_profile("personal");
+
+        assert_eq!(app.config.font_size, 24.0);
+        assert_eq!(app.config.colors.foreground, monkeycode_vt::Rgb { r: 1, g: 2, b: 3 });
+        assert_eq!(app.config.active_profile, Some("personal".to_string()));
+    }
+
+    #[test]
+    fn activating_a_profile_that_does_not_exist_does_nothing() {
+        let config_path = unique_config_path("activate_missing");
+        let mut app = App::new(Config::default(), config_path);
+        let before = app.config.clone();
+
+        app.activate_profile("ghost");
+
+        assert_eq!(app.config, before);
+    }
+
+    #[test]
+    fn renaming_the_active_profile_keeps_the_active_pointer_pointing_at_the_new_name() {
+        let config_path = unique_config_path("rename_active");
+        let mut app = App::new(Config::default(), config_path);
+        app.create_profile("trabajo".to_string());
+
+        app.rename_profile("trabajo", "work");
+
+        assert_eq!(app.config.active_profile, Some("work".to_string()));
+        assert_eq!(monkeycode_config::list_profiles(&app.profiles_dir), vec!["work".to_string()]);
+    }
+
+    #[test]
+    fn deleting_the_active_profile_falls_back_to_no_active_profile_without_crashing() {
+        let config_path = unique_config_path("delete_active");
+        let mut app = App::new(Config::default(), config_path);
+        app.create_profile("trabajo".to_string());
+        assert_eq!(app.config.active_profile, Some("trabajo".to_string()));
+
+        app.delete_profile("trabajo");
+
+        assert_eq!(app.config.active_profile, None);
+        assert!(monkeycode_config::list_profiles(&app.profiles_dir).is_empty());
+    }
+
+    #[test]
+    fn the_active_profile_survives_a_simulated_restart() {
+        let config_path = unique_config_path("restart");
+        let mut app = App::new(Config::default(), config_path.clone());
+        app.create_profile("trabajo".to_string());
+        app.close_preferences();
+
+        let reloaded = Config::load_or_default(&config_path);
+
+        assert_eq!(reloaded.active_profile, Some("trabajo".to_string()));
     }
 }
 
@@ -606,6 +708,10 @@ type PanelRenderData = (
 struct App {
     config: Config,
     config_path: PathBuf,
+    profiles_dir: PathBuf,
+    profile_new_name: String,
+    profile_rename_target: Option<String>,
+    profile_rename_name: String,
     window: Option<&'static Window>,
     renderer: Option<Renderer<'static>>,
     tabs: Vec<Tab>,
@@ -636,6 +742,7 @@ struct App {
 
 impl App {
     fn new(config: Config, config_path: PathBuf) -> App {
+        let profiles_dir = monkeycode_config::profiles_dir(&config_path);
         let cell_size = Renderer::measure_cell_size(&config.font_family, config.font_size);
 
         // Default starting grid before we have a real window size; the
@@ -651,6 +758,10 @@ impl App {
         App {
             config,
             config_path,
+            profiles_dir,
+            profile_new_name: String::new(),
+            profile_rename_target: None,
+            profile_rename_name: String::new(),
             window: None,
             renderer: None,
             tabs: vec![tab],
@@ -805,6 +916,13 @@ impl App {
         let mut should_close = false;
         let mut section = self.preferences_section;
 
+        let profiles = monkeycode_config::list_profiles(&self.profiles_dir);
+        let active_profile = self.config.active_profile.clone();
+        let mut profile_new_name = self.profile_new_name.clone();
+        let mut profile_rename_target = self.profile_rename_target.clone();
+        let mut profile_rename_name = self.profile_rename_name.clone();
+        let mut profile_action: Option<ProfileAction> = None;
+
         let about_icon_texture = self.about_icon_texture.get_or_insert_with(|| {
             ctx.load_texture(
                 "monkeycode-about-icon",
@@ -870,10 +988,62 @@ impl App {
                             PreferencesSection::Profiles => {
                                 ui.heading("Profiles");
                                 ui.label(
-                                    "Saved configuration profiles are not implemented yet \
-                                     (planned for Task 38). You'll be able to keep several \
-                                     named setups and switch between them from here.",
+                                    "Save the current font/color setup under a name and \
+                                     switch between saved setups any time.",
                                 );
+                                ui.add_space(8.0);
+
+                                if profiles.is_empty() {
+                                    ui.label("No saved profiles yet.");
+                                }
+                                for name in &profiles {
+                                    let is_active = active_profile.as_deref() == Some(name.as_str());
+                                    let is_renaming = profile_rename_target.as_deref() == Some(name.as_str());
+                                    ui.horizontal(|ui| {
+                                        if is_renaming {
+                                            ui.text_edit_singleline(&mut profile_rename_name);
+                                            if ui.button("Save").clicked() {
+                                                profile_action = Some(ProfileAction::Rename {
+                                                    from: name.clone(),
+                                                    to: profile_rename_name.clone(),
+                                                });
+                                                profile_rename_target = None;
+                                            }
+                                            if ui.button("Cancel").clicked() {
+                                                profile_rename_target = None;
+                                            }
+                                        } else {
+                                            let label = if is_active {
+                                                format!("{name} (active)")
+                                            } else {
+                                                name.clone()
+                                            };
+                                            ui.label(label);
+                                            if !is_active && ui.button("Activate").clicked() {
+                                                profile_action = Some(ProfileAction::Activate(name.clone()));
+                                            }
+                                            if ui.button("Rename").clicked() {
+                                                profile_rename_target = Some(name.clone());
+                                                profile_rename_name = name.clone();
+                                            }
+                                            if ui.button("Delete").clicked() {
+                                                profile_action = Some(ProfileAction::Delete(name.clone()));
+                                            }
+                                        }
+                                    });
+                                }
+
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut profile_new_name);
+                                    let can_create = !profile_new_name.trim().is_empty();
+                                    if ui.add_enabled(can_create, egui::Button::new("Save as new profile")).clicked()
+                                    {
+                                        profile_action = Some(ProfileAction::Create(profile_new_name.clone()));
+                                        profile_new_name.clear();
+                                    }
+                                });
                             }
                             PreferencesSection::Layouts => {
                                 ui.heading("Layouts");
@@ -930,6 +1100,9 @@ impl App {
         });
 
         self.preferences_section = section;
+        self.profile_new_name = profile_new_name;
+        self.profile_rename_target = profile_rename_target;
+        self.profile_rename_name = profile_rename_name;
 
         renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
 
@@ -963,6 +1136,10 @@ impl App {
             self.config.colors.focus_border_color = new_focus_border;
             self.config.colors.selection_background = new_selection;
             self.apply_colors_change();
+        }
+
+        if let Some(action) = profile_action {
+            self.handle_profile_action(action);
         }
 
         if should_close {
@@ -1002,6 +1179,62 @@ impl App {
                 self.config.colors.divider_color,
                 self.config.colors.focus_border_color,
             );
+        }
+    }
+
+    fn handle_profile_action(&mut self, action: ProfileAction) {
+        match action {
+            ProfileAction::Create(name) => self.create_profile(name),
+            ProfileAction::Activate(name) => self.activate_profile(&name),
+            ProfileAction::Rename { from, to } => self.rename_profile(&from, &to),
+            ProfileAction::Delete(name) => self.delete_profile(&name),
+        }
+    }
+
+    fn create_profile(&mut self, name: String) {
+        let Some(trimmed) = monkeycode_config::sanitize_profile_name(&name) else {
+            return;
+        };
+        let mut snapshot = self.config.clone();
+        snapshot.active_profile = None;
+        if monkeycode_config::save_profile(&self.profiles_dir, &trimmed, &snapshot).is_ok() {
+            self.config.active_profile = Some(trimmed);
+        }
+    }
+
+    fn activate_profile(&mut self, name: &str) {
+        let Some(profile) = monkeycode_config::load_profile(&self.profiles_dir, name) else {
+            return;
+        };
+        self.config.font_family = profile.font_family;
+        let new_font_size = monkeycode_config::clamp_font_size(profile.font_size);
+        self.apply_font_size_change(new_font_size);
+        self.config.colors = profile.colors;
+        self.apply_colors_change();
+        self.config.active_profile = Some(name.to_string());
+    }
+
+    fn rename_profile(&mut self, from: &str, to: &str) {
+        let Some(to) = monkeycode_config::sanitize_profile_name(to) else {
+            return;
+        };
+        if to == from {
+            return;
+        }
+        if monkeycode_config::rename_profile(&self.profiles_dir, from, &to).is_ok()
+            && self.config.active_profile.as_deref() == Some(from)
+        {
+            self.config.active_profile = Some(to);
+        }
+    }
+
+    fn delete_profile(&mut self, name: &str) {
+        let _ = monkeycode_config::delete_profile(&self.profiles_dir, name);
+        if self.config.active_profile.as_deref() == Some(name) {
+            self.config.active_profile = None;
+        }
+        if self.profile_rename_target.as_deref() == Some(name) {
+            self.profile_rename_target = None;
         }
     }
 
