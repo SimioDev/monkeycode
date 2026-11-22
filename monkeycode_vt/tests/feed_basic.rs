@@ -103,6 +103,30 @@ fn bold_and_dim_sgr_combine_on_the_same_cell() {
 }
 
 #[test]
+fn italic_sgr_sets_the_italic_flag_only_on_affected_cells() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[3mX\x1b[0mY");
+    assert!(vt.cell(0, 0).italic);
+    assert!(!vt.cell(0, 1).italic);
+}
+
+#[test]
+fn strikeout_sgr_sets_the_strikeout_flag_only_on_affected_cells() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[9mX\x1b[0mY");
+    assert!(vt.cell(0, 0).strikeout);
+    assert!(!vt.cell(0, 1).strikeout);
+}
+
+#[test]
+fn bold_italic_sgr_combine_on_the_same_cell() {
+    let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
+    vt.feed(b"\x1b[1;3mX\x1b[0m");
+    assert!(vt.cell(0, 0).bold);
+    assert!(vt.cell(0, 0).italic);
+}
+
+#[test]
 fn wide_char_marks_the_following_cell_as_a_spacer() {
     let mut vt = monkeycode_vt::Vt::new(1, 10, tango_default_fg(), tango_default_bg());
     vt.feed("中A".as_bytes());

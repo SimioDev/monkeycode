@@ -68,6 +68,8 @@ pub struct Cell {
     pub underline: bool,
     pub dim: bool,
     pub hidden: bool,
+    pub italic: bool,
+    pub strikeout: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +119,8 @@ impl Default for Cell {
             underline: false,
             dim: false,
             hidden: false,
+            italic: false,
+            strikeout: false,
         }
     }
 }
@@ -206,6 +210,8 @@ impl Vt {
             underline: cell.flags.intersects(term::cell::Flags::ALL_UNDERLINES),
             dim: cell.flags.contains(term::cell::Flags::DIM),
             hidden: cell.flags.contains(term::cell::Flags::HIDDEN),
+            italic: cell.flags.contains(term::cell::Flags::ITALIC),
+            strikeout: cell.flags.contains(term::cell::Flags::STRIKEOUT),
         }
     }
 

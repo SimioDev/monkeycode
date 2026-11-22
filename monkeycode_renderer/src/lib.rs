@@ -83,7 +83,7 @@ struct CachedGlyph {
 
 const GLYPH_CACHE_CAPACITY: usize = 16384;
 
-type GlyphCacheKey = (char, glyphon::Weight);
+type GlyphCacheKey = (char, glyphon::Weight, glyphon::Style);
 
 #[derive(Default)]
 struct GlyphCache {
@@ -609,7 +609,7 @@ impl<'window> Renderer<'window> {
     ) -> Option<u16> {
         glyph_cache.tick += 1;
         let tick = glyph_cache.tick;
-        let key: GlyphCacheKey = (c, attrs.weight);
+        let key: GlyphCacheKey = (c, attrs.weight, attrs.style);
 
         if let Some(&id) = glyph_cache.by_char.get(&key) {
             glyph_cache.last_used[id as usize] = tick;
@@ -631,7 +631,8 @@ impl<'window> Renderer<'window> {
                 for family_name in families {
                     let fallback_attrs = glyphon::Attrs::new()
                         .family(glyphon::Family::Name(family_name.as_str()))
-                        .weight(attrs.weight);
+                        .weight(attrs.weight)
+                        .style(attrs.style);
                     rasterized =
                         Self::rasterize_char(c, font_system, swash_cache, metrics, &fallback_attrs);
                     if rasterized.is_some() {
@@ -750,14 +751,39 @@ impl<'window> Renderer<'window> {
                 });
             }
 
+            if cell.strikeout && !cell.hidden {
+                let strikeout_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
+                let strikeout_y = y + (cell_height - strikeout_thickness) / 2.0;
+                let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                    x,
+                    strikeout_y,
+                    cell_width,
+                    strikeout_thickness,
+                    surface_width,
+                    surface_height,
+                );
+                row_render.bg.push(QuadInstance {
+                    ndc_offset,
+                    ndc_size,
+                    color: Self::rgb_to_color(fg, 1.0, premultiplied_alpha),
+                });
+            }
+
             if cell.wide_spacer || cell.hidden {
                 continue;
             }
 
-            let bold_attrs;
-            let cell_attrs: &glyphon::Attrs = if cell.bold {
-                bold_attrs = attrs.clone().weight(glyphon::Weight::BOLD);
-                &bold_attrs
+            let styled_attrs;
+            let cell_attrs: &glyphon::Attrs = if cell.bold || cell.italic {
+                let mut built = attrs.clone();
+                if cell.bold {
+                    built = built.weight(glyphon::Weight::BOLD);
+                }
+                if cell.italic {
+                    built = built.style(glyphon::Style::Italic);
+                }
+                styled_attrs = built;
+                &styled_attrs
             } else {
                 attrs
             };
@@ -2227,6 +2253,353 @@ mod tests {
             row.bg[1].color,
             Renderer::rgb_to_color(default_bg, 1.0, false)
         );
+    }
+
+    #[test]
+    fn build_row_draws_a_thin_strikeout_quad_at_mid_height_of_the_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let strikeout_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            strikeout: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![strikeout_cell];
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            None,
+        );
+
+        let strikeout_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
+        let expected = Renderer::pixel_rect_to_ndc(
+            0.0,
+            (cell_height - strikeout_thickness) / 2.0,
+            cell_width,
+            strikeout_thickness,
+            surface_width,
+            surface_height,
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].ndc_offset, expected.0);
+        assert_eq!(row.bg[0].ndc_size, expected.1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
+    }
+
+    #[test]
+    fn build_row_skips_the_strikeout_quad_for_a_hidden_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            strikeout: true,
+            hidden: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert!(row.bg.is_empty());
+        assert!(row.glyphs.is_empty());
+    }
+
+    #[test]
+    fn build_row_resolves_a_distinct_italic_glyph_when_a_real_italic_variant_is_installed() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(glyphon::Family::Name("JetBrainsMono Nerd Font Mono"));
+        let mut swash_cache = glyphon::SwashCache::new();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let plain_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            ..monkeycode_vt::Cell::default()
+        };
+        let italic_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            italic: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let mut normal_cache = GlyphCache::default();
+        let normal_row = Renderer::build_row(
+            &mut normal_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[plain_cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+        let mut italic_cache = GlyphCache::default();
+        let italic_row = Renderer::build_row(
+            &mut italic_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[italic_cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        let normal_entry = normal_cache.entries[normal_row.glyphs[0].id as usize]
+            .as_ref()
+            .expect("plain glyph must rasterize");
+        let italic_entry = italic_cache.entries[italic_row.glyphs[0].id as usize]
+            .as_ref()
+            .expect("italic glyph must rasterize");
+
+        assert!(
+            normal_entry.data != italic_entry.data || normal_entry.width != italic_entry.width,
+            "expected a genuine italic font variant to resolve to a visually distinct glyph"
+        );
+    }
+
+    #[test]
+    fn build_row_degrades_sanely_for_an_italic_cell_with_an_unresolvable_family() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(glyphon::Family::Name(
+            "a-font-family-that-definitely-does-not-exist-anywhere",
+        ));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let italic_cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            italic: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[italic_cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert_eq!(row.glyphs.len(), 1);
+        for glyph in &row.glyphs {
+            assert!(glyph_cache.entries[glyph.id as usize].is_some());
+        }
+    }
+
+    #[test]
+    fn build_row_composes_bold_and_italic_into_one_combined_glyph_lookup() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(glyphon::Family::Name("JetBrainsMono Nerd Font Mono"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: default_bg,
+            bold: true,
+            italic: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert_eq!(row.glyphs.len(), 1);
+        let entry = glyph_cache.entries[row.glyphs[0].id as usize]
+            .as_ref()
+            .expect("bold+italic glyph must rasterize");
+        assert!(entry.width > 0);
+        assert!(entry.height > 0);
+    }
+
+    #[test]
+    fn build_row_composes_strikeout_with_selection_and_underline_without_panicking() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            selected: true,
+            underline: true,
+            strikeout: true,
+            italic: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+
+        assert_eq!(row.bg.len(), 3);
+        assert_eq!(row.glyphs.len(), 1);
+    }
+
+    #[test]
+    fn glyph_id_for_char_caches_italic_and_normal_variants_of_the_same_character_separately() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(glyphon::Family::Name("JetBrainsMono Nerd Font Mono"));
+        let italic_attrs = attrs.clone().style(glyphon::Style::Italic);
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let normal_id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        )
+        .expect("normal glyph must rasterize");
+        let italic_id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &italic_attrs,
+        )
+        .expect("italic glyph must rasterize");
+
+        assert_ne!(normal_id, italic_id);
+        assert_eq!(glyph_cache.entries.len(), 2);
     }
 
     #[test]
