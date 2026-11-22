@@ -105,15 +105,22 @@
 
 **Contexto:** El menú contextual de M0 Task 18 hoy solo tiene Copiar/Pegar/Seleccionar todo/Limpiar scrollback. Con Task 22 y Task 24 reales, se agregan los ítems que Nestor pidió explícitamente: Split Horizontal, Split Vertical, Cerrar Pane, Tab Nueva, Preferencias.
 
+**2 bugs reales reportados por Nestor en vivo, confirmados leyendo el código (no hipótesis):**
+- **Se abre para cualquier lado sin mirar el borde de la ventana.** `build_context_menu()`/`open_or_reposition_context_menu()` en `monkeycode/src/main.rs` anclan el menú siempre con la esquina superior-izquierda en el punto del click, sin recibir NUNCA el ancho/alto de la ventana — cerca del borde derecho/inferior el menú queda cortado o se dibuja saliéndose. Arreglo: pasar `surface_width`/`surface_height` (ya los tiene `App` para el render) a `build_context_menu`, y si el menú no entra hacia la derecha/abajo desde el punto de click, anclar la esquina opuesta correspondiente (mismo patrón que usan GTK/los menús de Terminator: flip automático según de qué lado sobra espacio).
+- **"Muy simple y feo".** Hoy es un rectángulo gris plano (`MENU_BACKGROUND = #222222`) sin separación visual entre grupos de ítems, sin padding perceptible más allá del alto de fila, sin ningún borde/sombra. Mejorar: separador real entre grupos (ya planeado abajo), padding horizontal visible antes del texto (hoy a confirmar si existe), y considerar un borde sutil de 1px más claro que el fondo para que no se confunda con el contenido de la terminal detrás.
+
 **Files:**
-- Modify: `monkeycode/src/main.rs` (`MenuAction` enum + `context_menu_actions()` — agregar las variantes nuevas con separador visual antes del grupo de paneles, llamar a las funciones reales de Task 22/24, no simular nada)
+- Modify: `monkeycode/src/main.rs` (`MenuAction` enum + `context_menu_actions()` — agregar las variantes nuevas con separador visual antes del grupo de paneles, llamar a las funciones reales de Task 22/24, no simular nada; `build_context_menu()`/`open_or_reposition_context_menu()` — agregar bounds-aware flip)
+- Modify: `monkeycode_renderer/src/lib.rs` (`build_context_menu_render`/dibujo del menú — separador, padding, borde sutil)
 
 **Steps:**
 - [ ] Step 1: extender `MenuAction` y su resolución a acción real.
 - [ ] Step 2: separador visual en el renderer del menú entre el grupo de edición (copiar/pegar/etc.) y el grupo de paneles/preferencias (línea delgada, mismo mecanismo que el divisor de panes de Task 21 si aplica, o un quad simple).
-- [ ] Step 3: tests de la lista de acciones (qué ítems aparecen y en qué orden, con/sin selección activa — mismo patrón que los tests ya existentes de `context_menu_actions`).
-- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
-- [ ] Step 5: verificación manual (Nestor, pendiente): cada ítem nuevo del menú hace lo que dice.
+- [ ] Step 3: bounds-aware positioning — flip horizontal/vertical cuando el menú no entra completo desde el punto de click hasta el borde de la ventana; tests puros (dado un rect de ventana y un punto de click cerca de cada borde, el menú resultante queda completamente dentro).
+- [ ] Step 4: pulido visual — borde sutil + padding, confirmar que no rompe el hit-testing existente (los tests de `context_menu_hit_test` siguen asumiendo las mismas coordenadas de `item_width`/`item_height`, ajustar si el padding cambia esos números).
+- [ ] Step 5: tests de la lista de acciones (qué ítems aparecen y en qué orden, con/sin selección activa — mismo patrón que los tests ya existentes de `context_menu_actions`).
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente): cada ítem nuevo del menú hace lo que dice, el menú nunca se corta cerca de ningún borde, se ve mejor.
 
 **Nota de secuencia:** depende de Task 22 (acciones de pane) y Task 24 (acción de preferencias) — va al final.
 
