@@ -120,6 +120,89 @@
 
 **Nota de secuencia:** independiente de Task 35 (socket) — zona de código distinta en su mayoría (detección de URL + click handling vs IPC), bajo riesgo de colisión real.
 
+### Task 37: panel de preferencias rediseñado — navegación por secciones + About (pedido explícito de Nestor)
+
+**Contexto:** el panel de preferencias de Task 32 (egui) hoy es una sola pantalla con 5 filas (fuente/opacidad/colores). Nestor pidió explícito una UI "bien diseñada" con secciones: Global, Profiles, Layouts, Keybindings, Plugins, About.
+
+**Aclaración honesta antes de prometer nada (no inventar un sistema que no existe):** MonkeyCode NO tiene ningún sistema de plugins hoy — ni arquitectura, ni API de extensión, nada. Construir eso de verdad es un proyecto propio (sandboxing, API estable, carga dinámica), completamente fuera de alcance de "mejorar el panel de preferencias". Esta task deja un tab "Plugins" con un mensaje honesto de "próximamente" — NUNCA una lista simulada de plugins falsos ni un toggle que no hace nada real.
+
+**Files:**
+- Modify: `monkeycode/src/main.rs` (la construcción de la UI de egui del panel de preferencias — reorganizar a navegación por secciones, ej. `egui::SidePanel` con los nombres de sección a la izquierda y el contenido a la derecha, patrón estándar de egui para esto)
+- Create/Modify: lo que haga falta en `monkeycode_config`/assets para el tab About (versión del Cargo.toml del binario vía `env!("CARGO_PKG_VERSION")`, el ícono ya existente en `assets/icons/`, link al repo)
+
+**Steps:**
+- [ ] Step 1: armar la navegación por secciones en egui (sidebar o tabs — decidir con criterio cuál da mejor UX, investigar el patrón recomendado real de egui para esto antes de improvisar).
+- [ ] Step 2: mover el contenido actual (fuente/opacidad/colores) al tab "Global", sin perder ninguna funcionalidad ya existente (sliders/color picker/aplicar en vivo).
+- [ ] Step 3: tab "About" real — nombre, versión (`env!("CARGO_PKG_VERSION")`), ícono (reusar el PNG de `assets/icons/`, confirmar cómo cargar una imagen en egui — `egui_extras`/`include_image!` o el mecanismo que corresponda a esta versión 0.37), descripción corta, link al repo.
+- [ ] Step 4: tab "Plugins" — placeholder honesto "Próximamente", nada simulado.
+- [ ] Step 5: tabs "Profiles"/"Layouts"/"Keybindings" — por ahora placeholders vacíos o con un mensaje claro de "en construcción" (se llenan en Tasks 38/39/40), PERO la navegación entre todos los tabs tiene que funcionar de verdad desde ya.
+- [ ] Step 6: tests donde aplique (lógica de qué sección está activa, navegación — lo puramente visual de egui queda para verificación manual).
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+
+**Nota de secuencia:** foundational para Tasks 38/39/40 — van después de esta, no en paralelo con ella.
+
+---
+
+### Task 38: perfiles de configuración (Profiles)
+
+**Contexto:** varios perfiles de personalización guardados (ej. "trabajo" con un tema, "personal" con otro), poder crear/renombrar/duplicar/borrar/activar uno.
+
+**Files:**
+- Modify: `monkeycode_config/src/lib.rs` (los perfiles viven como archivos separados, ej. `~/.config/monkeycode/profiles/<nombre>.toml`, con un puntero al perfil activo en el config principal o un archivo de estado aparte — decidir con criterio el diseño exacto, documentarlo)
+- Modify: `monkeycode/src/main.rs` (tab "Profiles" del panel: listar perfiles existentes, crear uno nuevo duplicando el actual, cambiar de perfil aplica en vivo igual que un cambio de color/fuente ya hace)
+
+**Steps:**
+- [ ] Step 1: diseño del almacenamiento de perfiles (dónde viven en disco, cómo se referencia el activo) — documentarlo antes de implementar.
+- [ ] Step 2: backend — crear/listar/activar/renombrar/borrar perfiles, con el mismo patrón de escritura atómica segura que ya usa `Config::save()`.
+- [ ] Step 3: UI del tab Profiles.
+- [ ] Step 4: tests — crear perfil, cambiar activo, persistencia tras reiniciar, borrar el perfil activo (con criterio de a cuál cae — nunca dejar la app sin ningún perfil válido).
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 6: verificación manual (Nestor, pendiente).
+
+**Nota de secuencia:** depende de Task 37 (el tab ya tiene que existir). Paralelizable con Tasks 39/40 — toca `monkeycode_config` en una zona distinta a la de ellas.
+
+---
+
+### Task 39: layouts guardados (tabs + splits)
+
+**Contexto:** guardar/restaurar la estructura de tabs y splits (ya estaba en el diseño original de MonkeyCode, nunca implementado). Alcance realista: se guarda la ESTRUCTURA (árbol de splits, cuántos tabs, el cwd de cada pane) — NO se puede restaurar el estado exacto de un shell (historial, variables, proceso corriendo), eso es imposible y no se promete.
+
+**Files:**
+- Modify: `monkeycode/src/layout.rs`/`session.rs` (serializar `SplitNode`/`Tab` a un formato guardable — cwd de cada pane vía el mecanismo ya existente de OSC7/título si aplica, o lo que exista; cargar un layout guardado = reconstruir el árbol de splits spawneando panes nuevos en los cwd correspondientes)
+- Modify: `monkeycode/src/main.rs` (tab "Layouts": guardar el layout actual con un nombre, listar guardados, cargar uno — reemplaza tabs/splits actuales o abre en un tab nuevo, decidir con criterio)
+
+**Steps:**
+- [ ] Step 1: confirmar si ya existe tracking de cwd por pane (vía OSC7 u otro mecanismo) antes de prometerlo — si no existe, investigar si hace falta agregarlo (OSC 7 es el estándar real para esto, confirmarlo contra fuente primaria igual que se hizo con OSC 133).
+- [ ] Step 2: serialización del árbol de splits + cwds a un archivo (TOML o JSON, con criterio).
+- [ ] Step 3: reconstrucción — cargar un layout spawnea panes reales en los cwd guardados con la misma estructura de splits.
+- [ ] Step 4: UI del tab Layouts.
+- [ ] Step 5: tests — guardar/cargar un árbol simple y uno anidado, cwd faltante/inválido no rompe la carga (cae al home del usuario con criterio).
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente).
+
+**Nota de secuencia:** depende de Task 37. Paralelizable con Tasks 38/40.
+
+---
+
+### Task 40: atajos de teclado configurables (Keybindings)
+
+**Contexto:** hoy los atajos (Ctrl+Shift+E/O/W/T/X/G/P, etc.) están hardcodeados como literales en el matching de `main.rs`. Esta task los expone en config y permite remapearlos desde la UI.
+
+**Files:**
+- Modify: `monkeycode_config/src/lib.rs` (estructura `Keybindings` en `Config`, default = los atajos actuales exactos, para que nadie pierda su muscle memory sin tocar nada)
+- Modify: `monkeycode/src/main.rs` (el matching de teclado tiene que consultar la config en vez de comparar literales hardcodeados — refactor real del path de input, no un wrapper cosmético; tab "Keybindings" del panel: lista de acción → atajo actual, click para remapear)
+
+**Steps:**
+- [ ] Step 1: confirmar el inventario REAL completo de atajos hoy hardcodeados (grep exhaustivo en `main.rs`, no confiar en la lista del README que puede haber quedado desactualizada) antes de diseñar la estructura de config.
+- [ ] Step 2: `Keybindings` en `Config`/TOML, default = exactamente lo que ya existe.
+- [ ] Step 3: refactor del matching de teclado para consultar config (cuidado: no cambiar el comportamiento por defecto, solo la fuente de verdad de qué combinación dispara qué acción).
+- [ ] Step 4: UI de remapeo — click en una acción, esperar la próxima combinación de teclas, guardarla (con validación básica: no permitir 2 acciones con el mismo atajo, decidir con criterio qué pasa si choca).
+- [ ] Step 5: tests — el matching nuevo produce el mismo comportamiento que el viejo con la config default (test de regresión real, no asumido), remapeo cambia el comportamiento real.
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente).
+
+**Nota de secuencia:** depende de Task 37. Paralelizable con Tasks 38/39 — es la de mayor riesgo de las 3 (toca el path de input existente, más probabilidad de romper algo sutil si no se testea bien el caso default).
+
 ## Self-Review
 
 1. **Cobertura:** las 3 piezas que Nestor aprobó explícitamente, en el orden que pidió.
