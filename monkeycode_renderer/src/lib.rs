@@ -18,6 +18,12 @@ const MENU_TEXT: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     g: 0xee,
     b: 0xec,
 };
+const BELL_FLASH_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0xff,
+    g: 0xff,
+    b: 0xff,
+};
+const BELL_FLASH_ALPHA: f32 = 0.35;
 
 pub struct PanelView<'a> {
     pub x: f32,
@@ -29,6 +35,7 @@ pub struct PanelView<'a> {
     pub cols: u16,
     pub cursor: Option<(u16, u16, monkeycode_vt::CursorShape)>,
     pub damage: monkeycode_vt::Damage,
+    pub bell_flash: bool,
 }
 
 pub struct TabBarView<'a> {
@@ -1365,6 +1372,21 @@ impl<'window> Renderer<'window> {
                 ndc_offset,
                 ndc_size,
                 color: Self::rgb_to_color(self.divider_color, 1.0, self.premultiplied_alpha),
+            });
+        }
+        for panel in panels.iter().filter(|panel| panel.bell_flash) {
+            let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                panel.x,
+                panel.y,
+                panel.width,
+                panel.height,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+            );
+            bg_instances.push(QuadInstance {
+                ndc_offset,
+                ndc_size,
+                color: Self::rgb_to_color(BELL_FLASH_COLOR, BELL_FLASH_ALPHA, self.premultiplied_alpha),
             });
         }
         let mut custom_glyphs = Self::collect_frame_glyphs(

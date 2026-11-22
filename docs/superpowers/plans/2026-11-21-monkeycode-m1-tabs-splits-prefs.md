@@ -220,14 +220,16 @@
 - Modify: `monkeycode/src/main.rs`/`monkeycode_renderer/src/lib.rs` (al detectar el flag, flash breve — invertir brevemente el fondo de toda la ventana por ~100-150ms, mismo mecanismo de quad que ya existe, sin nuevo estado de animación complejo: guardar un `Instant` de cuándo sonó y comparar contra "ahora" en cada frame mientras dibuja)
 
 **Steps:**
-- [ ] Step 1: confirmar el callback real de BEL en el trait `Handler` de `vte::ansi` (debería ser directo, `vte` ya lo parsea).
-- [ ] Step 2: wrapper en `Vt`.
-- [ ] Step 3: flash visual en el renderer/main con un timer simple, sin crear un sistema de animación nuevo para esto.
-- [ ] Step 4: tests — feed de BEL prende el flag, se resetea al leerlo; lógica pura del timer (dado un `Instant` de inicio y "ahora", ¿sigue activo el flash?) testeable sin GPU.
-- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: confirmar el callback real de BEL en el trait `Handler` de `vte::ansi` (debería ser directo, `vte` ya lo parsea).
+- [x] Step 2: wrapper en `Vt`.
+- [x] Step 3: flash visual en el renderer/main con un timer simple, sin crear un sistema de animación nuevo para esto.
+- [x] Step 4: tests — feed de BEL prende el flag, se resetea al leerlo; lógica pura del timer (dado un `Instant` de inicio y "ahora", ¿sigue activo el flash?) testeable sin GPU.
+- [x] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 6: verificación manual (Nestor, pendiente): `echo -e '\a'` o un comando que falle con bell audible configurado en el shell, confirmar el flash.
 
 **Nota de secuencia:** independiente, la más chica de las 4 nuevas — buena candidata para ir sola si hay que evitar sumar más agentes en paralelo sobre el mismo archivo.
+
+**Nota de implementación (desviaciones del texto original del plan, pedidas explícitamente por Nestor en la task):** el flash es por panel (el rect en pantalla de ese pane específico), no de toda la ventana — necesario porque ya existe multi-pane real (Task 20-24) y el plan se escribió antes de confirmar ese detalle. El flag no se engancha al trait `Handler` directo (ese impl vive en `vendored/term/mod.rs`, prohibido tocar); se engancha vía `EventListener` (el canal que el propio `Handler::bell()` vendoreado ya usa para avisar `Event::Bell`), con un `Rc<Cell<bool>>` compartido entre el `Term` y el `Vt` que lo envuelve.
 
 ---
 

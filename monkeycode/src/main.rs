@@ -55,6 +55,11 @@ fn accumulate_scroll_lines(accumulator: &mut f64, delta: MouseScrollDelta, cell_
 
 const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(500);
 const MULTI_CLICK_DISTANCE_PX: f64 = 4.0;
+const BELL_FLASH_DURATION: Duration = Duration::from_millis(130);
+
+fn bell_flash_active(started: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(started) < BELL_FLASH_DURATION
+}
 
 fn pixel_to_cell(x: f64, y: f64, cell_size: (f32, f32), rows: u16, cols: u16) -> (u16, u16, CellEdge) {
     let (cell_w, cell_h) = cell_size;
@@ -527,6 +532,7 @@ type PanelRenderData = (
     u16,
     Option<(u16, u16, monkeycode_vt::CursorShape)>,
     monkeycode_vt::Damage,
+    bool,
 );
 
 struct App {
@@ -983,6 +989,9 @@ impl App {
                     Ok(0) => break, // child exited; nothing more to read right now
                     Ok(n) => {
                         pane.vt.feed(&buf[..n]);
+                        if pane.vt.bell_rung() {
+                            pane.bell_flash_started = Some(Instant::now());
+                        }
                         dirty = true;
                     }
                     Err(_) => break, // WouldBlock (no data yet) or a real I/O error either way
@@ -1076,6 +1085,16 @@ impl App {
             };
             let cursor = cursor_pos.map(|(row, col)| (row, col, pane.vt.cursor_shape()));
 
+            let now = Instant::now();
+            let bell_flash = match pane.bell_flash_started {
+                Some(started) if bell_flash_active(started, now) => true,
+                Some(_) => {
+                    pane.bell_flash_started = None;
+                    false
+                }
+                None => false,
+            };
+
             let mut cells: Vec<Cell> = Vec::with_capacity(pane.rows as usize * pane.cols as usize);
             for row in 0..pane.rows {
                 for col in 0..pane.cols {
@@ -1091,13 +1110,13 @@ impl App {
                     cells.push(cell);
                 }
             }
-            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage));
+            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage, bell_flash));
             pane.vt.reset_damage();
         }
 
         let panels: Vec<PanelView<'_>> = panel_cells
             .iter()
-            .map(|(rect, cells, rows, cols, cursor, damage)| PanelView {
+            .map(|(rect, cells, rows, cols, cursor, damage, bell_flash)| PanelView {
                 x: rect.x,
                 y: rect.y,
                 width: rect.width,
@@ -1107,6 +1126,7 @@ impl App {
                 cols: *cols,
                 cursor: *cursor,
                 damage: damage.clone(),
+                bell_flash: *bell_flash,
             })
             .collect();
 
@@ -1504,13 +1524,19 @@ impl ApplicationHandler for App {
         let context_menu_dirty = std::mem::take(&mut self.context_menu_dirty);
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
         let layout_dirty = std::mem::take(&mut self.layout_dirty);
+        let now = Instant::now();
+        let bell_flash_pending = self
+            .panes
+            .values()
+            .any(|pane| pane.bell_flash_started.is_some_and(|started| bell_flash_active(started, now)));
         if (pty_dirty
             || resize_dirty
             || scroll_dirty
             || selection_dirty
             || context_menu_dirty
             || preferences_dirty
-            || layout_dirty)
+            || layout_dirty
+            || bell_flash_pending)
             && let Some(window) = self.window.as_ref()
         {
             window.request_redraw();
@@ -1719,6 +1745,33 @@ mod key_event_tests {
         let soon = first + Duration::from_millis(50);
         let count = next_click_count(Some((first, 0.0, 0.0, 1)), soon, 50.0, 50.0);
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn bell_flash_active_is_true_right_after_the_bell_rings() {
+        let started = Instant::now();
+        assert!(bell_flash_active(started, started));
+    }
+
+    #[test]
+    fn bell_flash_active_stays_true_partway_through_the_flash_duration() {
+        let started = Instant::now();
+        let soon = started + Duration::from_millis(50);
+        assert!(bell_flash_active(started, soon));
+    }
+
+    #[test]
+    fn bell_flash_active_turns_false_once_the_flash_duration_elapses() {
+        let started = Instant::now();
+        let later = started + BELL_FLASH_DURATION;
+        assert!(!bell_flash_active(started, later));
+    }
+
+    #[test]
+    fn bell_flash_active_stays_false_long_after_the_flash_duration() {
+        let started = Instant::now();
+        let later = started + BELL_FLASH_DURATION + Duration::from_millis(500);
+        assert!(!bell_flash_active(started, later));
     }
 
     #[test]
