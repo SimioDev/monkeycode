@@ -1203,12 +1203,13 @@ impl<'window> Renderer<'window> {
             let text_top = tab_bar.y + (tab_bar.height - cell_height).max(0.0) / 2.0;
             let pen_y_baseline = text_top + baseline;
             let mut pen_x = tab_x + text_padding;
+            let tab_rect = (tab_x, tab_bar.y, tab_width, tab_bar.height);
 
             for c in label.chars() {
                 if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs)
                     && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
                 {
-                    glyphs.push(glyphon::CustomGlyph {
+                    let glyph = glyphon::CustomGlyph {
                         id,
                         left: pen_x + entry.left as f32,
                         top: pen_y_baseline - entry.top as f32,
@@ -1217,7 +1218,10 @@ impl<'window> Renderer<'window> {
                         color: Some(glyphon::Color::rgb(TAB_TEXT.r, TAB_TEXT.g, TAB_TEXT.b)),
                         snap_to_physical_pixel: true,
                         metadata: 0,
-                    });
+                    };
+                    if Self::rect_fully_within(Self::glyph_pixel_rect(&glyph), tab_rect) {
+                        glyphs.push(glyph);
+                    }
                 }
                 pen_x += cell_width;
             }
@@ -1244,6 +1248,12 @@ impl<'window> Renderer<'window> {
 
     fn glyph_pixel_rect(glyph: &glyphon::CustomGlyph) -> (f32, f32, f32, f32) {
         (glyph.left, glyph.top, glyph.width, glyph.height)
+    }
+
+    fn rect_fully_within(inner: (f32, f32, f32, f32), outer: (f32, f32, f32, f32)) -> bool {
+        let (ix, iy, iw, ih) = inner;
+        let (ox, oy, ow, oh) = outer;
+        ix >= ox && iy >= oy && ix + iw <= ox + ow && iy + ih <= oy + oh
     }
 
     fn collect_frame_glyphs<'a>(
@@ -4006,5 +4016,104 @@ mod tests {
 
         assert!(bg.is_empty());
         assert!(glyphs.is_empty());
+    }
+
+    #[test]
+    fn build_tab_bar_render_clamps_an_overlong_label_to_its_own_tab_rect() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let labels = ["terminal-one", "terminal-two"];
+        let tab_bar = TabBarView {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 20.0,
+            new_tab_button_width: 0.0,
+            labels: &labels,
+            widths: &[20.0, 20.0],
+            active: 0,
+        };
+
+        let (_, glyphs) = Renderer::build_tab_bar_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            false,
+            400.0,
+            20.0,
+            &tab_bar,
+        );
+
+        let first_tab_rect = (0.0, 0.0, 20.0, 20.0);
+        let second_tab_rect = (20.0, 0.0, 20.0, 20.0);
+        for glyph in &glyphs {
+            let rect = Renderer::glyph_pixel_rect(glyph);
+            assert!(
+                Renderer::rect_fully_within(rect, first_tab_rect)
+                    || Renderer::rect_fully_within(rect, second_tab_rect),
+                "glyph at {rect:?} escaped both tab rects"
+            );
+        }
+    }
+
+    #[test]
+    fn build_tab_bar_render_with_many_narrow_tabs_never_overlaps_adjacent_label_glyphs() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let tab_count = 15;
+        let labels: Vec<String> = (0..tab_count).map(|i| format!("terminal-{i}")).collect();
+        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let min_width = 20.0;
+        let widths = vec![min_width; tab_count];
+
+        let tab_bar = TabBarView {
+            x: 0.0,
+            y: 0.0,
+            width: min_width * tab_count as f32,
+            height: 20.0,
+            new_tab_button_width: 0.0,
+            labels: &label_refs,
+            widths: &widths,
+            active: 0,
+        };
+
+        let (_, glyphs) = Renderer::build_tab_bar_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            false,
+            400.0,
+            20.0,
+            &tab_bar,
+        );
+
+        for (i, a) in glyphs.iter().enumerate() {
+            for b in glyphs.iter().skip(i + 1) {
+                assert!(
+                    !Renderer::rects_intersect(Renderer::glyph_pixel_rect(a), Renderer::glyph_pixel_rect(b)),
+                    "glyphs {:?} and {:?} overlap",
+                    Renderer::glyph_pixel_rect(a),
+                    Renderer::glyph_pixel_rect(b)
+                );
+            }
+        }
     }
 }

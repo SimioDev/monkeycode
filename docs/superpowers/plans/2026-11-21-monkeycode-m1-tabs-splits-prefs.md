@@ -282,10 +282,10 @@
 - Modify: `monkeycode/src/main.rs` si `distribute_tab_widths`/`build_tab_bar` necesitan un caso límite nuevo (muchas tabs, ancho total de mínimos > ancho de barra) — con criterio: o se permite que las tabs bajen por debajo del `min_tab_width` como último recurso (mejor que superposición), o se trunca el label visualmente (el clamp de glifos de arriba ya lo resuelve sin tocar el cálculo de ancho)
 
 **Steps:**
-- [ ] Step 1: confirmar el bug reproduciéndolo con un test real (N tabs suficientes para que la suma de `min_tab_width` supere un ancho de barra razonable, confirmar que hoy el test de glifos muestra overlap).
-- [ ] Step 2: clamp de glifos por tab — ningún glifo de la label de una tab se dibuja fuera de su propio rect asignado (igual que el menú contextual ya hace con el contenido de la terminal debajo).
-- [ ] Step 3: test de que con muchas tabs (ej. 15) ningún par de tabs adyacentes tiene glifos que se solapen en X.
-- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: confirmar el bug reproduciéndolo con un test real (N tabs suficientes para que la suma de `min_tab_width` supere un ancho de barra razonable, confirmar que hoy el test de glifos muestra overlap).
+- [x] Step 2: clamp de glifos por tab — ningún glifo de la label de una tab se dibuja fuera de su propio rect asignado (igual que el menú contextual ya hace con el contenido de la terminal debajo).
+- [x] Step 3: test de que con muchas tabs (ej. 15) ningún par de tabs adyacentes tiene glifos que se solapen en X.
+- [x] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 5: verificación manual (Nestor, pendiente): abrir muchas tabs, confirmar que ya no se ve ilegible (aunque el label quede cortado, nunca superpuesto).
 
 **Nota de secuencia:** independiente de Task 32, zona de código distinta (tab bar vs preferencias) — se despacha en paralelo.
