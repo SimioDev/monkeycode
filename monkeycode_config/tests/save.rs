@@ -53,6 +53,31 @@ fn save_then_load_or_default_round_trips_a_selection_background_override() {
 }
 
 #[test]
+fn save_then_load_or_default_round_trips_a_divider_color_override() {
+    let dir = unique_tmp_dir("roundtrip_divider_color");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("monkeycode.toml");
+
+    let config = Config {
+        colors: monkeycode_config::Theme {
+            divider_color: monkeycode_vt::Rgb {
+                r: 0x80,
+                g: 0x80,
+                b: 0x80,
+            },
+            ..Config::default().colors
+        },
+        ..Config::default()
+    };
+    config.save(&path).expect("save should succeed");
+
+    let loaded = Config::load_or_default(&path);
+    assert_eq!(loaded, config);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn save_creates_missing_parent_directories() {
     let root = unique_tmp_dir("creates_parents");
     let path = root.join("nested").join("deep").join("monkeycode.toml");

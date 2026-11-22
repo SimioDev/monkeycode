@@ -10,6 +10,7 @@ pub struct Theme {
     pub foreground: Rgb,
     pub background_opacity: f32,
     pub selection_background: Option<Rgb>,
+    pub divider_color: Rgb,
 }
 
 impl Default for Theme {
@@ -27,6 +28,11 @@ impl Default for Theme {
             },
             background_opacity: 1.0,
             selection_background: None,
+            divider_color: Rgb {
+                r: 0x3a,
+                g: 0x3a,
+                b: 0x3a,
+            },
         }
     }
 }
@@ -79,6 +85,8 @@ struct RawTheme {
     background_opacity: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selection_background: Option<String>,
+    #[serde(default = "default_divider_color")]
+    divider_color: String,
 }
 
 fn default_background() -> String {
@@ -87,6 +95,10 @@ fn default_background() -> String {
 
 fn default_foreground() -> String {
     "#ffffff".to_string()
+}
+
+fn default_divider_color() -> String {
+    "#3a3a3a".to_string()
 }
 
 fn default_background_opacity() -> f32 {
@@ -119,6 +131,7 @@ impl Default for RawTheme {
             foreground: default_foreground(),
             background_opacity: default_background_opacity(),
             selection_background: None,
+            divider_color: default_divider_color(),
         }
     }
 }
@@ -158,6 +171,7 @@ impl TryFrom<RawConfig> for Config {
                     .as_deref()
                     .map(parse_hex_color)
                     .transpose()?,
+                divider_color: parse_hex_color(&raw.colors.divider_color)?,
             },
         })
     }
@@ -191,6 +205,7 @@ impl Config {
                 foreground: rgb_to_hex(self.colors.foreground),
                 background_opacity: self.colors.background_opacity,
                 selection_background: self.colors.selection_background.map(rgb_to_hex),
+                divider_color: rgb_to_hex(self.colors.divider_color),
             },
         }
     }

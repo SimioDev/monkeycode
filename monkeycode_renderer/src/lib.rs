@@ -19,6 +19,28 @@ const MENU_TEXT: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     b: 0xec,
 };
 
+pub struct PanelView<'a> {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub cells: &'a [monkeycode_vt::Cell],
+    pub rows: u16,
+    pub cols: u16,
+    pub cursor: Option<(u16, u16)>,
+    pub damage: monkeycode_vt::Damage,
+}
+
+pub struct TabBarView<'a> {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub new_tab_button_width: f32,
+    pub labels: &'a [&'a str],
+    pub active: usize,
+}
+
 pub struct ContextMenuView<'a> {
     pub x: f32,
     pub y: f32,
@@ -110,6 +132,14 @@ struct RowRender {
     glyphs: Vec<glyphon::CustomGlyph>,
 }
 
+#[derive(Default, Clone)]
+struct PanelCache {
+    rows: Vec<RowRender>,
+    grid_size: (u16, u16),
+    rect: (f32, f32, f32, f32),
+    prev_cursor: Option<(u16, u16)>,
+}
+
 const QUAD_SHADER_SRC: &str = r#"
 struct VertexInput {
     @location(0) corner: vec2<f32>,
@@ -143,6 +173,41 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
 const QUAD_VERTICES: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
 
+const DIVIDER_THICKNESS_PX: f32 = 2.0;
+const DIVIDER_EPSILON_PX: f32 = 0.5;
+
+const TAB_BAR_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x1a,
+    g: 0x1a,
+    b: 0x1a,
+};
+const TAB_ACTIVE_BACKGROUND: monkeycode_vt::Rgb = MENU_HIGHLIGHT_BACKGROUND;
+const TAB_TEXT: monkeycode_vt::Rgb = MENU_TEXT;
+const NEW_TAB_BUTTON_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x3a,
+    g: 0x3a,
+    b: 0x3a,
+};
+
+fn compute_dividers(
+    panels: &[(f32, f32, f32, f32)],
+    surface_width: f32,
+    surface_height: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    let mut dividers = Vec::new();
+    for &(x, y, width, height) in panels {
+        let right = x + width;
+        let bottom = y + height;
+        if right < surface_width - DIVIDER_EPSILON_PX {
+            dividers.push((right - DIVIDER_THICKNESS_PX / 2.0, y, DIVIDER_THICKNESS_PX, height));
+        }
+        if bottom < surface_height - DIVIDER_EPSILON_PX {
+            dividers.push((x, bottom - DIVIDER_THICKNESS_PX / 2.0, width, DIVIDER_THICKNESS_PX));
+        }
+    }
+    dividers
+}
+
 pub struct Renderer<'window> {
     surface: wgpu::Surface<'window>,
     device: wgpu::Device,
@@ -171,10 +236,9 @@ pub struct Renderer<'window> {
     quad_vertex_buffer: wgpu::Buffer,
     quad_instance_buffer: wgpu::Buffer,
     quad_instance_capacity: u64,
-    row_cache: Vec<RowRender>,
-    grid_size: (u16, u16),
+    panel_caches: Vec<PanelCache>,
     surface_size: (u32, u32),
-    prev_cursor: Option<(u16, u16)>,
+    divider_color: monkeycode_vt::Rgb,
 }
 
 impl<'window> Renderer<'window> {
@@ -379,10 +443,9 @@ impl<'window> Renderer<'window> {
             quad_vertex_buffer,
             quad_instance_buffer,
             quad_instance_capacity: initial_instance_capacity,
-            row_cache: Vec::new(),
-            grid_size: (0, 0),
+            panel_caches: Vec::new(),
             surface_size: (0, 0),
-            prev_cursor: None,
+            divider_color: config.colors.divider_color,
         })
     }
 
@@ -455,7 +518,7 @@ impl<'window> Renderer<'window> {
             Self::measure_baseline(self.font_family.as_str(), &mut self.font_system, self.metrics);
 
         self.glyph_cache = GlyphCache::default();
-        self.grid_size = (0, 0);
+        self.panel_caches.clear();
     }
 
     pub fn set_colors(
@@ -463,10 +526,12 @@ impl<'window> Renderer<'window> {
         foreground: monkeycode_vt::Rgb,
         background: monkeycode_vt::Rgb,
         background_opacity: f32,
+        divider_color: monkeycode_vt::Rgb,
     ) {
         self.font_color = glyphon::Color::rgb(foreground.r, foreground.g, foreground.b);
         self.default_bg = background;
         self.background_opacity = background_opacity;
+        self.divider_color = divider_color;
         let color_scale = if self.premultiplied_alpha {
             background_opacity as f64
         } else {
@@ -478,7 +543,7 @@ impl<'window> Renderer<'window> {
             b: background.b as f64 / 255.0 * color_scale,
             a: background_opacity as f64,
         };
-        self.grid_size = (0, 0);
+        self.panel_caches.clear();
     }
 
     fn create_init_buffer(
@@ -690,6 +755,8 @@ impl<'window> Renderer<'window> {
         surface_width: f32,
         surface_height: f32,
         cursor_col: Option<usize>,
+        origin_x: f32,
+        origin_y: f32,
     ) -> RowRender {
         let mut row_render = RowRender::default();
 
@@ -713,8 +780,8 @@ impl<'window> Renderer<'window> {
                 (fg, bg)
             };
 
-            let x = col as f32 * cell_width;
-            let y = row as f32 * cell_height;
+            let x = origin_x + col as f32 * cell_width;
+            let y = origin_y + row as f32 * cell_height;
 
             if is_cursor || cell.selected || bg != default_bg {
                 let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
@@ -771,8 +838,8 @@ impl<'window> Renderer<'window> {
                 cell_attrs,
             ) && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
             {
-                let pen_x = col as f32 * cell_width;
-                let pen_y_baseline = row as f32 * cell_height + baseline;
+                let pen_x = x;
+                let pen_y_baseline = y + baseline;
                 row_render.glyphs.push(glyphon::CustomGlyph {
                     id,
                     left: pen_x + entry.left as f32,
@@ -867,6 +934,127 @@ impl<'window> Renderer<'window> {
         (bg, glyphs)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_tab_bar_render(
+        glyph_cache: &mut GlyphCache,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+        cell_width: f32,
+        cell_height: f32,
+        baseline: f32,
+        premultiplied_alpha: bool,
+        surface_width: f32,
+        surface_height: f32,
+        tab_bar: &TabBarView<'_>,
+    ) -> (Vec<QuadInstance>, Vec<glyphon::CustomGlyph>) {
+        let mut bg = Vec::new();
+        let mut glyphs = Vec::new();
+
+        if tab_bar.width <= 0.0 || tab_bar.height <= 0.0 {
+            return (bg, glyphs);
+        }
+
+        let (strip_offset, strip_size) = Self::pixel_rect_to_ndc(
+            tab_bar.x,
+            tab_bar.y,
+            tab_bar.width,
+            tab_bar.height,
+            surface_width,
+            surface_height,
+        );
+        bg.push(QuadInstance {
+            ndc_offset: strip_offset,
+            ndc_size: strip_size,
+            color: Self::rgb_to_color(TAB_BAR_BACKGROUND, 1.0, premultiplied_alpha),
+        });
+
+        let button_width = tab_bar.new_tab_button_width.max(0.0);
+        if button_width > 0.0 {
+            let (button_offset, button_size) = Self::pixel_rect_to_ndc(
+                tab_bar.x,
+                tab_bar.y,
+                button_width,
+                tab_bar.height,
+                surface_width,
+                surface_height,
+            );
+            bg.push(QuadInstance {
+                ndc_offset: button_offset,
+                ndc_size: button_size,
+                color: Self::rgb_to_color(NEW_TAB_BUTTON_BACKGROUND, 1.0, premultiplied_alpha),
+            });
+
+            let text_top = tab_bar.y + (tab_bar.height - cell_height).max(0.0) / 2.0;
+            let pen_y_baseline = text_top + baseline;
+            let pen_x = tab_bar.x + (button_width - cell_width).max(0.0) / 2.0;
+            if let Some(id) = Self::glyph_id_for_char(glyph_cache, '+', font_system, swash_cache, metrics, attrs)
+                && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
+            {
+                glyphs.push(glyphon::CustomGlyph {
+                    id,
+                    left: pen_x + entry.left as f32,
+                    top: pen_y_baseline - entry.top as f32,
+                    width: entry.width as f32,
+                    height: entry.height as f32,
+                    color: Some(glyphon::Color::rgb(TAB_TEXT.r, TAB_TEXT.g, TAB_TEXT.b)),
+                    snap_to_physical_pixel: true,
+                    metadata: 0,
+                });
+            }
+        }
+
+        let text_padding = cell_width * 0.5;
+        let mut tab_x = tab_bar.x + button_width;
+
+        for (i, label) in tab_bar.labels.iter().enumerate() {
+            let tab_width = label.chars().count() as f32 * cell_width + cell_width;
+
+            if tab_bar.active == i {
+                let (tab_offset, tab_size) = Self::pixel_rect_to_ndc(
+                    tab_x,
+                    tab_bar.y,
+                    tab_width,
+                    tab_bar.height,
+                    surface_width,
+                    surface_height,
+                );
+                bg.push(QuadInstance {
+                    ndc_offset: tab_offset,
+                    ndc_size: tab_size,
+                    color: Self::rgb_to_color(TAB_ACTIVE_BACKGROUND, 1.0, premultiplied_alpha),
+                });
+            }
+
+            let text_top = tab_bar.y + (tab_bar.height - cell_height).max(0.0) / 2.0;
+            let pen_y_baseline = text_top + baseline;
+            let mut pen_x = tab_x + text_padding;
+
+            for c in label.chars() {
+                if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs)
+                    && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
+                {
+                    glyphs.push(glyphon::CustomGlyph {
+                        id,
+                        left: pen_x + entry.left as f32,
+                        top: pen_y_baseline - entry.top as f32,
+                        width: entry.width as f32,
+                        height: entry.height as f32,
+                        color: Some(glyphon::Color::rgb(TAB_TEXT.r, TAB_TEXT.g, TAB_TEXT.b)),
+                        snap_to_physical_pixel: true,
+                        metadata: 0,
+                    });
+                }
+                pen_x += cell_width;
+            }
+
+            tab_x += tab_width;
+        }
+
+        (bg, glyphs)
+    }
+
     fn menu_pixel_rect(menu: &ContextMenuView<'_>) -> Option<(f32, f32, f32, f32)> {
         if menu.items.is_empty() || menu.item_height <= 0.0 || menu.width <= 0.0 {
             return None;
@@ -885,12 +1073,12 @@ impl<'window> Renderer<'window> {
         (glyph.left, glyph.top, glyph.width, glyph.height)
     }
 
-    fn collect_frame_glyphs(
-        row_cache: &[RowRender],
+    fn collect_frame_glyphs<'a>(
+        row_renders: impl Iterator<Item = &'a RowRender>,
         overlay_rects: &[(f32, f32, f32, f32)],
     ) -> Vec<glyphon::CustomGlyph> {
         let mut custom_glyphs = Vec::new();
-        for row_render in row_cache {
+        for row_render in row_renders {
             if overlay_rects.is_empty() {
                 custom_glyphs.extend_from_slice(&row_render.glyphs);
             } else {
@@ -907,31 +1095,41 @@ impl<'window> Renderer<'window> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn render(
-        &mut self,
-        cells: &[monkeycode_vt::Cell],
-        rows: u16,
-        cols: u16,
-        cursor: Option<(u16, u16)>,
-        damage: monkeycode_vt::Damage,
-        context_menu: Option<ContextMenuView<'_>>,
-        preferences: Option<PreferencesView<'_>>,
-    ) -> bool {
-        let rows_usize = rows as usize;
-        let cols_usize = cols as usize;
-        let cursor = cursor.filter(|&(r, c)| (r as usize) < rows_usize && (c as usize) < cols_usize);
+    fn render_panel_into_cache(
+        panel: &PanelView<'_>,
+        cache: &mut PanelCache,
+        surface_resized: bool,
+        glyph_cache: &mut GlyphCache,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+        cell_width: f32,
+        cell_height: f32,
+        baseline: f32,
+        default_bg: monkeycode_vt::Rgb,
+        background_opacity: f32,
+        premultiplied_alpha: bool,
+        surface_width: f32,
+        surface_height: f32,
+    ) {
+        let rows_usize = panel.rows as usize;
+        let cols_usize = panel.cols as usize;
+        let cursor =
+            panel.cursor.filter(|&(r, c)| (r as usize) < rows_usize && (c as usize) < cols_usize);
+        let rect = (panel.x, panel.y, panel.width, panel.height);
 
-        let current_surface_size = (self.surface_config.width, self.surface_config.height);
-        let resized = self.grid_size != (rows, cols) || self.surface_size != current_surface_size;
-        if resized {
-            self.row_cache = vec![RowRender::default(); rows_usize];
-            self.grid_size = (rows, cols);
-            self.surface_size = current_surface_size;
-            self.prev_cursor = None;
+        let panel_resized =
+            surface_resized || cache.grid_size != (panel.rows, panel.cols) || cache.rect != rect;
+        if panel_resized {
+            cache.rows = vec![RowRender::default(); rows_usize];
+            cache.grid_size = (panel.rows, panel.cols);
+            cache.rect = rect;
+            cache.prev_cursor = None;
         }
 
-        let mut dirty_rows = vec![resized; rows_usize];
-        match &damage {
+        let mut dirty_rows = vec![panel_resized; rows_usize];
+        match &panel.damage {
             monkeycode_vt::Damage::Full => {
                 for dirty in dirty_rows.iter_mut() {
                     *dirty = true;
@@ -946,8 +1144,8 @@ impl<'window> Renderer<'window> {
             }
         }
 
-        if cursor != self.prev_cursor {
-            if let Some((row, _)) = self.prev_cursor
+        if cursor != cache.prev_cursor {
+            if let Some((row, _)) = cache.prev_cursor
                 && let Some(dirty) = dirty_rows.get_mut(row as usize)
             {
                 *dirty = true;
@@ -958,44 +1156,61 @@ impl<'window> Renderer<'window> {
                 *dirty = true;
             }
         }
-        self.prev_cursor = cursor;
+        cache.prev_cursor = cursor;
+
+        Self::build_dirty_rows(
+            &mut cache.rows,
+            &dirty_rows,
+            glyph_cache,
+            font_system,
+            swash_cache,
+            metrics,
+            attrs,
+            panel.cells,
+            cols_usize,
+            cell_width,
+            cell_height,
+            baseline,
+            default_bg,
+            background_opacity,
+            premultiplied_alpha,
+            surface_width,
+            surface_height,
+            cursor,
+            panel.x,
+            panel.y,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        panels: &[PanelView<'_>],
+        tab_bar: Option<TabBarView<'_>>,
+        context_menu: Option<ContextMenuView<'_>>,
+        preferences: Option<PreferencesView<'_>>,
+    ) -> bool {
+        let current_surface_size = (self.surface_config.width, self.surface_config.height);
+        let surface_resized = self.surface_size != current_surface_size;
+        self.surface_size = current_surface_size;
+
+        if self.panel_caches.len() != panels.len() {
+            self.panel_caches = vec![PanelCache::default(); panels.len()];
+        }
 
         let attrs = glyphon::Attrs::new().family(Self::resolve_family(self.font_family.as_str()));
         self.glyph_cache.evicted_this_pass = false;
-        Self::build_dirty_rows(
-            &mut self.row_cache,
-            &dirty_rows,
-            &mut self.glyph_cache,
-            &mut self.font_system,
-            &mut self.swash_cache,
-            self.metrics,
-            &attrs,
-            cells,
-            cols_usize,
-            self.cell_width,
-            self.cell_height,
-            self.baseline,
-            self.default_bg,
-            self.background_opacity,
-            self.premultiplied_alpha,
-            self.surface_config.width as f32,
-            self.surface_config.height as f32,
-            cursor,
-        );
 
-        if self.glyph_cache.evicted_this_pass {
-            self.glyph_cache.evicted_this_pass = false;
-            let all_dirty = vec![true; rows_usize];
-            Self::build_dirty_rows(
-                &mut self.row_cache,
-                &all_dirty,
+        for (panel, cache) in panels.iter().zip(self.panel_caches.iter_mut()) {
+            Self::render_panel_into_cache(
+                panel,
+                cache,
+                surface_resized,
                 &mut self.glyph_cache,
                 &mut self.font_system,
                 &mut self.swash_cache,
                 self.metrics,
                 &attrs,
-                cells,
-                cols_usize,
                 self.cell_width,
                 self.cell_height,
                 self.baseline,
@@ -1004,9 +1219,44 @@ impl<'window> Renderer<'window> {
                 self.premultiplied_alpha,
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
-                cursor,
             );
         }
+
+        if self.glyph_cache.evicted_this_pass {
+            self.glyph_cache.evicted_this_pass = false;
+            for (panel, cache) in panels.iter().zip(self.panel_caches.iter_mut()) {
+                let rows_usize = panel.rows as usize;
+                let cols_usize = panel.cols as usize;
+                let all_dirty = vec![true; rows_usize];
+                Self::build_dirty_rows(
+                    &mut cache.rows,
+                    &all_dirty,
+                    &mut self.glyph_cache,
+                    &mut self.font_system,
+                    &mut self.swash_cache,
+                    self.metrics,
+                    &attrs,
+                    panel.cells,
+                    cols_usize,
+                    self.cell_width,
+                    self.cell_height,
+                    self.baseline,
+                    self.default_bg,
+                    self.background_opacity,
+                    self.premultiplied_alpha,
+                    self.surface_config.width as f32,
+                    self.surface_config.height as f32,
+                    cache.prev_cursor,
+                    panel.x,
+                    panel.y,
+                );
+            }
+        }
+
+        let panel_rects: Vec<(f32, f32, f32, f32)> =
+            panels.iter().map(|panel| (panel.x, panel.y, panel.width, panel.height)).collect();
+        let dividers =
+            compute_dividers(&panel_rects, self.surface_config.width as f32, self.surface_config.height as f32);
 
         let mut overlay_rects: Vec<(f32, f32, f32, f32)> = Vec::new();
         if let Some(rect) = context_menu.as_ref().and_then(Self::menu_pixel_rect) {
@@ -1022,10 +1272,49 @@ impl<'window> Renderer<'window> {
         }
 
         let mut bg_instances: Vec<QuadInstance> = Vec::new();
-        for row_render in &self.row_cache {
-            bg_instances.extend_from_slice(&row_render.bg);
+        for cache in &self.panel_caches {
+            for row_render in &cache.rows {
+                bg_instances.extend_from_slice(&row_render.bg);
+            }
         }
-        let mut custom_glyphs = Self::collect_frame_glyphs(&self.row_cache, &overlay_rects);
+        for divider in &dividers {
+            let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                divider.0,
+                divider.1,
+                divider.2,
+                divider.3,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+            );
+            bg_instances.push(QuadInstance {
+                ndc_offset,
+                ndc_size,
+                color: Self::rgb_to_color(self.divider_color, 1.0, self.premultiplied_alpha),
+            });
+        }
+        let mut custom_glyphs = Self::collect_frame_glyphs(
+            self.panel_caches.iter().flat_map(|cache| cache.rows.iter()),
+            &overlay_rects,
+        );
+
+        if let Some(tab_bar) = tab_bar.as_ref() {
+            let (tab_bar_bg, tab_bar_glyphs) = Self::build_tab_bar_render(
+                &mut self.glyph_cache,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                self.metrics,
+                &attrs,
+                self.cell_width,
+                self.cell_height,
+                self.baseline,
+                self.premultiplied_alpha,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+                tab_bar,
+            );
+            bg_instances.extend(tab_bar_bg);
+            custom_glyphs.extend(tab_bar_glyphs);
+        }
 
         if let Some(menu) = context_menu.as_ref() {
             let (menu_bg, menu_glyphs) = Self::build_context_menu_render(
@@ -1187,6 +1476,8 @@ impl<'window> Renderer<'window> {
         surface_width: f32,
         surface_height: f32,
         cursor: Option<(u16, u16)>,
+        origin_x: f32,
+        origin_y: f32,
     ) {
         for (row, dirty) in dirty_rows.iter().enumerate() {
             if !dirty {
@@ -1211,6 +1502,8 @@ impl<'window> Renderer<'window> {
                 surface_width,
                 surface_height,
                 cursor_col,
+                origin_x,
+                origin_y,
             );
         }
     }
@@ -1465,6 +1758,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert!(row.bg.is_empty());
@@ -1512,6 +1807,8 @@ mod tests {
             surface_width,
             surface_height,
             None,
+            0.0,
+            0.0,
         );
 
         let expected = Renderer::pixel_rect_to_ndc(
@@ -1572,6 +1869,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1624,6 +1923,8 @@ mod tests {
             800.0,
             400.0,
             Some(0),
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1677,6 +1978,8 @@ mod tests {
             800.0,
             400.0,
             Some(0),
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1783,6 +2086,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1831,6 +2136,8 @@ mod tests {
             800.0,
             400.0,
             Some(0),
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.bg.len(), 1);
@@ -1879,6 +2186,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert!(row.bg.is_empty());
@@ -1932,6 +2241,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.glyphs.len(), 0);
@@ -1983,6 +2294,8 @@ mod tests {
             surface_width,
             surface_height,
             None,
+            0.0,
+            0.0,
         );
 
         let underline_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
@@ -2040,6 +2353,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
         let mut bold_cache = GlyphCache::default();
         let bold_row = Renderer::build_row(
@@ -2060,6 +2375,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         let normal_entry = normal_cache.entries[normal_row.glyphs[0].id as usize]
@@ -2111,6 +2428,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.glyphs.len(), 1);
@@ -2163,6 +2482,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         let dimmed_source_fg = Renderer::dim_color(fg);
@@ -2219,6 +2540,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.bg.len(), 2);
@@ -2469,6 +2792,8 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
 
         assert_eq!(row.glyphs.len(), 4);
@@ -2488,8 +2813,8 @@ mod tests {
         };
         let menu_rect = Renderer::menu_pixel_rect(&menu).expect("menu rect should be computed");
 
-        let row_cache = vec![row.clone()];
-        let filtered = Renderer::collect_frame_glyphs(&row_cache, &[menu_rect]);
+        let row_cache = [row.clone()];
+        let filtered = Renderer::collect_frame_glyphs(row_cache.iter(), &[menu_rect]);
 
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0].id, row.glyphs[0].id);
@@ -2497,7 +2822,7 @@ mod tests {
         assert_eq!(filtered[1].id, row.glyphs[3].id);
         assert_eq!(filtered[1].left, row.glyphs[3].left);
 
-        let unfiltered = Renderer::collect_frame_glyphs(&row_cache, &[]);
+        let unfiltered = Renderer::collect_frame_glyphs(row_cache.iter(), &[]);
         assert_eq!(unfiltered.len(), 4);
     }
 
@@ -2558,16 +2883,277 @@ mod tests {
             800.0,
             400.0,
             None,
+            0.0,
+            0.0,
         );
         assert_eq!(row.glyphs.len(), 4);
 
         let rect_a = Renderer::glyph_pixel_rect(&row.glyphs[0]);
         let rect_b = Renderer::glyph_pixel_rect(&row.glyphs[2]);
-        let row_cache = vec![row.clone()];
+        let row_cache = [row.clone()];
 
-        let filtered = Renderer::collect_frame_glyphs(&row_cache, &[rect_a, rect_b]);
+        let filtered = Renderer::collect_frame_glyphs(row_cache.iter(), &[rect_a, rect_b]);
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0].id, row.glyphs[1].id);
         assert_eq!(filtered[1].id, row.glyphs[3].id);
+    }
+
+    #[test]
+    fn build_row_positions_cells_relative_to_a_panel_origin() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cell = monkeycode_vt::Cell {
+            c: 'A',
+            bg: monkeycode_vt::Rgb { r: 10, g: 20, b: 30 },
+            ..monkeycode_vt::Cell::default()
+        };
+        let cells = vec![cell];
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+        let (origin_x, origin_y) = (400.0, 100.0);
+
+        let at_origin_zero = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            None,
+            0.0,
+            0.0,
+        );
+        let at_panel_origin = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            None,
+            origin_x,
+            origin_y,
+        );
+
+        let expected_bg = Renderer::pixel_rect_to_ndc(
+            origin_x,
+            origin_y,
+            cell_width,
+            cell_height,
+            surface_width,
+            surface_height,
+        );
+        assert_eq!(at_panel_origin.bg.len(), 1);
+        assert_eq!(at_panel_origin.bg[0].ndc_offset, expected_bg.0);
+
+        assert_eq!(at_panel_origin.glyphs[0].left - at_origin_zero.glyphs[0].left, origin_x);
+        assert_eq!(at_panel_origin.glyphs[0].top - at_origin_zero.glyphs[0].top, origin_y);
+    }
+
+    #[test]
+    fn two_panels_with_distinct_origins_and_grids_do_not_interfere() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells_a: Vec<monkeycode_vt::Cell> = "AB"
+            .chars()
+            .map(|c| monkeycode_vt::Cell { c, bg: default_bg, ..monkeycode_vt::Cell::default() })
+            .collect();
+        let cells_b: Vec<monkeycode_vt::Cell> = "XYZ"
+            .chars()
+            .map(|c| monkeycode_vt::Cell { c, bg: default_bg, ..monkeycode_vt::Cell::default() })
+            .collect();
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row_a = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells_a,
+            0,
+            2,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            None,
+            0.0,
+            0.0,
+        );
+        let row_b = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells_b,
+            0,
+            3,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            None,
+            400.0,
+            0.0,
+        );
+
+        assert_eq!(row_a.glyphs.len(), 2);
+        assert_eq!(row_b.glyphs.len(), 3);
+        assert!(row_a.glyphs.iter().all(|g| g.left < 400.0));
+        assert!(row_b.glyphs.iter().all(|g| g.left >= 400.0));
+    }
+
+    #[test]
+    fn compute_dividers_is_empty_for_a_single_panel_filling_the_surface() {
+        let panels = [(0.0, 0.0, 100.0, 100.0)];
+        assert!(compute_dividers(&panels, 100.0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn compute_dividers_emits_one_vertical_divider_for_a_simple_vertical_split() {
+        let panels = [(0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0)];
+        let dividers = compute_dividers(&panels, 100.0, 100.0);
+        assert_eq!(dividers.len(), 1);
+        assert_eq!(dividers[0].1, 0.0);
+        assert_eq!(dividers[0].3, 100.0);
+    }
+
+    #[test]
+    fn compute_dividers_emits_one_horizontal_divider_for_a_simple_horizontal_split() {
+        let panels = [(0.0, 0.0, 100.0, 50.0), (0.0, 50.0, 100.0, 50.0)];
+        let dividers = compute_dividers(&panels, 100.0, 100.0);
+        assert_eq!(dividers.len(), 1);
+        assert_eq!(dividers[0].0, 0.0);
+        assert_eq!(dividers[0].2, 100.0);
+    }
+
+    #[test]
+    fn compute_dividers_emits_four_segments_for_a_two_by_two_grid() {
+        let panels = [
+            (0.0, 0.0, 50.0, 50.0),
+            (50.0, 0.0, 50.0, 50.0),
+            (0.0, 50.0, 50.0, 50.0),
+            (50.0, 50.0, 50.0, 50.0),
+        ];
+        let dividers = compute_dividers(&panels, 100.0, 100.0);
+        assert_eq!(dividers.len(), 4);
+    }
+
+    #[test]
+    fn build_tab_bar_render_draws_the_strip_the_new_tab_button_and_every_label() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let labels = ["1", "2"];
+        let tab_bar = TabBarView {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 20.0,
+            new_tab_button_width: 20.0,
+            labels: &labels,
+            active: 1,
+        };
+
+        let (bg, glyphs) = Renderer::build_tab_bar_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            false,
+            400.0,
+            20.0,
+            &tab_bar,
+        );
+
+        // strip background + new-tab-button background + 1 active-tab highlight.
+        assert_eq!(bg.len(), 3);
+        assert!(!glyphs.is_empty());
+    }
+
+    #[test]
+    fn build_tab_bar_render_is_empty_for_a_zero_size_bar() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let labels: [&str; 0] = [];
+        let tab_bar = TabBarView {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            new_tab_button_width: 0.0,
+            labels: &labels,
+            active: 0,
+        };
+
+        let (bg, glyphs) = Renderer::build_tab_bar_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            false,
+            400.0,
+            20.0,
+            &tab_bar,
+        );
+
+        assert!(bg.is_empty());
+        assert!(glyphs.is_empty());
     }
 }

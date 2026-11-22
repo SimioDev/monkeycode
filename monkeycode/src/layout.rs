@@ -204,6 +204,15 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
 }
 
+pub fn hit_test_pane(rects: &HashMap<PaneId, PixelRect>, x: f32, y: f32) -> Option<PaneId> {
+    rects
+        .iter()
+        .find(|(_, rect)| {
+            x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+        })
+        .map(|(id, _)| *id)
+}
+
 pub fn toggle_zoom(current: Option<PaneId>, pane_id: PaneId) -> Option<PaneId> {
     if current == Some(pane_id) {
         None
@@ -498,6 +507,29 @@ mod tests {
         let (root, normal_rects) = grid_2x2();
         let rects = compute_rects(&root, FULL_WINDOW, Some(PaneId::new(99)));
         assert_eq!(rects, normal_rects);
+    }
+
+    #[test]
+    fn hit_test_pane_finds_the_pane_under_a_point_in_each_quadrant() {
+        let (_root, rects) = grid_2x2();
+        assert_eq!(hit_test_pane(&rects, 10.0, 10.0), Some(PaneId::new(0)));
+        assert_eq!(hit_test_pane(&rects, 90.0, 10.0), Some(PaneId::new(1)));
+        assert_eq!(hit_test_pane(&rects, 10.0, 90.0), Some(PaneId::new(2)));
+        assert_eq!(hit_test_pane(&rects, 90.0, 90.0), Some(PaneId::new(3)));
+    }
+
+    #[test]
+    fn hit_test_pane_on_the_shared_border_resolves_to_the_half_open_owner() {
+        let (_root, rects) = grid_2x2();
+        assert_eq!(hit_test_pane(&rects, 50.0, 10.0), Some(PaneId::new(1)));
+        assert_eq!(hit_test_pane(&rects, 10.0, 50.0), Some(PaneId::new(2)));
+    }
+
+    #[test]
+    fn hit_test_pane_outside_every_rect_returns_none() {
+        let (_root, rects) = grid_2x2();
+        assert_eq!(hit_test_pane(&rects, -5.0, 10.0), None);
+        assert_eq!(hit_test_pane(&rects, 10.0, 200.0), None);
     }
 
     #[test]
