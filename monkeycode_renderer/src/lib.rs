@@ -28,6 +28,28 @@ pub struct ContextMenuView<'a> {
     pub highlighted: Option<usize>,
 }
 
+pub struct PreferencesView<'a> {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub item_height: f32,
+    pub items: &'a [&'a str],
+    pub highlighted: usize,
+}
+
+impl<'a> PreferencesView<'a> {
+    fn as_menu_view(&self) -> ContextMenuView<'a> {
+        ContextMenuView {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            item_height: self.item_height,
+            items: self.items,
+            highlighted: Some(self.highlighted),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum RendererInitError {
     Surface(wgpu::CreateSurfaceError),
@@ -407,8 +429,20 @@ impl<'window> Renderer<'window> {
             return;
         }
         self.scale_factor = scale_factor;
+        self.recompute_font_metrics();
+    }
 
-        let physical_font_size = Self::physical_font_size(self.font_size_logical, scale_factor);
+    pub fn set_font_size(&mut self, font_size: f32) {
+        if font_size == self.font_size_logical {
+            return;
+        }
+        self.font_size_logical = font_size;
+        self.recompute_font_metrics();
+    }
+
+    fn recompute_font_metrics(&mut self) {
+        let physical_font_size =
+            Self::physical_font_size(self.font_size_logical, self.scale_factor);
         let line_height = physical_font_size * 1.25;
         self.metrics = glyphon::Metrics::new(physical_font_size, line_height);
         self.empty_buffer.set_metrics(self.metrics);
@@ -421,6 +455,29 @@ impl<'window> Renderer<'window> {
             Self::measure_baseline(self.font_family.as_str(), &mut self.font_system, self.metrics);
 
         self.glyph_cache = GlyphCache::default();
+        self.grid_size = (0, 0);
+    }
+
+    pub fn set_colors(
+        &mut self,
+        foreground: monkeycode_vt::Rgb,
+        background: monkeycode_vt::Rgb,
+        background_opacity: f32,
+    ) {
+        self.font_color = glyphon::Color::rgb(foreground.r, foreground.g, foreground.b);
+        self.default_bg = background;
+        self.background_opacity = background_opacity;
+        let color_scale = if self.premultiplied_alpha {
+            background_opacity as f64
+        } else {
+            1.0
+        };
+        self.clear_color = wgpu::Color {
+            r: background.r as f64 / 255.0 * color_scale,
+            g: background.g as f64 / 255.0 * color_scale,
+            b: background.b as f64 / 255.0 * color_scale,
+            a: background_opacity as f64,
+        };
         self.grid_size = (0, 0);
     }
 
@@ -830,24 +887,26 @@ impl<'window> Renderer<'window> {
 
     fn collect_frame_glyphs(
         row_cache: &[RowRender],
-        menu_rect: Option<(f32, f32, f32, f32)>,
+        overlay_rects: &[(f32, f32, f32, f32)],
     ) -> Vec<glyphon::CustomGlyph> {
         let mut custom_glyphs = Vec::new();
         for row_render in row_cache {
-            match menu_rect {
-                Some(rect) => custom_glyphs.extend(
-                    row_render
-                        .glyphs
-                        .iter()
-                        .filter(|glyph| !Self::rects_intersect(Self::glyph_pixel_rect(glyph), rect))
-                        .cloned(),
-                ),
-                None => custom_glyphs.extend_from_slice(&row_render.glyphs),
+            if overlay_rects.is_empty() {
+                custom_glyphs.extend_from_slice(&row_render.glyphs);
+            } else {
+                custom_glyphs.extend(
+                    row_render.glyphs.iter().cloned().filter(|glyph| {
+                        !overlay_rects
+                            .iter()
+                            .any(|rect| Self::rects_intersect(Self::glyph_pixel_rect(glyph), *rect))
+                    }),
+                );
             }
         }
         custom_glyphs
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         cells: &[monkeycode_vt::Cell],
@@ -856,6 +915,7 @@ impl<'window> Renderer<'window> {
         cursor: Option<(u16, u16)>,
         damage: monkeycode_vt::Damage,
         context_menu: Option<ContextMenuView<'_>>,
+        preferences: Option<PreferencesView<'_>>,
     ) -> bool {
         let rows_usize = rows as usize;
         let cols_usize = cols as usize;
@@ -948,13 +1008,24 @@ impl<'window> Renderer<'window> {
             );
         }
 
-        let menu_rect = context_menu.as_ref().and_then(Self::menu_pixel_rect);
+        let mut overlay_rects: Vec<(f32, f32, f32, f32)> = Vec::new();
+        if let Some(rect) = context_menu.as_ref().and_then(Self::menu_pixel_rect) {
+            overlay_rects.push(rect);
+        }
+        if let Some(rect) = preferences
+            .as_ref()
+            .map(PreferencesView::as_menu_view)
+            .as_ref()
+            .and_then(Self::menu_pixel_rect)
+        {
+            overlay_rects.push(rect);
+        }
 
         let mut bg_instances: Vec<QuadInstance> = Vec::new();
         for row_render in &self.row_cache {
             bg_instances.extend_from_slice(&row_render.bg);
         }
-        let mut custom_glyphs = Self::collect_frame_glyphs(&self.row_cache, menu_rect);
+        let mut custom_glyphs = Self::collect_frame_glyphs(&self.row_cache, &overlay_rects);
 
         if let Some(menu) = context_menu.as_ref() {
             let (menu_bg, menu_glyphs) = Self::build_context_menu_render(
@@ -973,6 +1044,26 @@ impl<'window> Renderer<'window> {
             );
             bg_instances.extend(menu_bg);
             custom_glyphs.extend(menu_glyphs);
+        }
+
+        if let Some(prefs) = preferences.as_ref() {
+            let menu_view = prefs.as_menu_view();
+            let (prefs_bg, prefs_glyphs) = Self::build_context_menu_render(
+                &mut self.glyph_cache,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                self.metrics,
+                &attrs,
+                self.cell_width,
+                self.cell_height,
+                self.baseline,
+                self.premultiplied_alpha,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+                &menu_view,
+            );
+            bg_instances.extend(prefs_bg);
+            custom_glyphs.extend(prefs_glyphs);
         }
 
         self.write_quad_instances(&bg_instances);
@@ -2398,7 +2489,7 @@ mod tests {
         let menu_rect = Renderer::menu_pixel_rect(&menu).expect("menu rect should be computed");
 
         let row_cache = vec![row.clone()];
-        let filtered = Renderer::collect_frame_glyphs(&row_cache, Some(menu_rect));
+        let filtered = Renderer::collect_frame_glyphs(&row_cache, &[menu_rect]);
 
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0].id, row.glyphs[0].id);
@@ -2406,7 +2497,77 @@ mod tests {
         assert_eq!(filtered[1].id, row.glyphs[3].id);
         assert_eq!(filtered[1].left, row.glyphs[3].left);
 
-        let unfiltered = Renderer::collect_frame_glyphs(&row_cache, None);
+        let unfiltered = Renderer::collect_frame_glyphs(&row_cache, &[]);
         assert_eq!(unfiltered.len(), 4);
+    }
+
+    #[test]
+    fn preferences_view_as_menu_view_carries_its_geometry_and_wraps_highlighted_in_some() {
+        let items = ["Font size: 13", "Background opacity: 100%"];
+        let prefs = PreferencesView {
+            x: 10.0,
+            y: 20.0,
+            width: 120.0,
+            item_height: 18.0,
+            items: &items,
+            highlighted: 1,
+        };
+
+        let menu = prefs.as_menu_view();
+        assert_eq!(menu.x, 10.0);
+        assert_eq!(menu.y, 20.0);
+        assert_eq!(menu.width, 120.0);
+        assert_eq!(menu.item_height, 18.0);
+        assert_eq!(menu.items, &items[..]);
+        assert_eq!(menu.highlighted, Some(1));
+    }
+
+    #[test]
+    fn collect_frame_glyphs_excludes_glyphs_covered_by_either_of_two_overlay_rects() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells: Vec<monkeycode_vt::Cell> = "ABCD"
+            .chars()
+            .map(|c| monkeycode_vt::Cell {
+                c,
+                bg: default_bg,
+                ..monkeycode_vt::Cell::default()
+            })
+            .collect();
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            4,
+            20.0,
+            30.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+        );
+        assert_eq!(row.glyphs.len(), 4);
+
+        let rect_a = Renderer::glyph_pixel_rect(&row.glyphs[0]);
+        let rect_b = Renderer::glyph_pixel_rect(&row.glyphs[2]);
+        let row_cache = vec![row.clone()];
+
+        let filtered = Renderer::collect_frame_glyphs(&row_cache, &[rect_a, rect_b]);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].id, row.glyphs[1].id);
+        assert_eq!(filtered[1].id, row.glyphs[3].id);
     }
 }
