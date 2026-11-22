@@ -142,9 +142,99 @@
 
 **Nota de secuencia:** independiente de Task 20 en los hechos (no toca paneles/splits ni el árbol de `main.rs` layout) — se despacha en worktree aislado EN PARALELO con Task 20.
 
+---
+
+### Task 25: título de ventana real (OSC 0/1/2)
+
+**Contexto:** Nestor preguntó qué más falta; encontré esto investigando (no pedido explícito, gap real): hoy no hay ningún manejo de OSC 0/1/2 (`\x1b]0;texto\x07` etc.) — el shell/programas que corren adentro (zsh+starship, vim, btop) nunca pueden ponerle título a la ventana, y cuando lleguen las tabs (Task 21) cada una se vería "Tab 1/2/3" sin nombre real, a diferencia de Terminator que muestra cwd/comando corriendo.
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (el `Handler` de `vte` ya expone callbacks de OSC — confirmar contra el trait real cuál es (`set_title`/similar) antes de prometerlo; exponer `Vt::title() -> Option<&str>` que devuelve el último título seteado, `None` si nunca se seteó uno)
+- Modify: `monkeycode/src/main.rs` (cuando el título cambia, `Window::set_title()`; con tabs ya en el árbol de Task 20, el título también alimenta el label de esa tab específica — un pane por tab por ahora, Task 21 lo usa)
+
+**Steps:**
+- [ ] Step 1: confirmar contra el trait `Handler` real de `vte::ansi` qué callback(s) de título existen (pueden ser 1 o 2 según OSC 0 vs 1 vs 2 — icon name vs window title) y qué tan fino vale la pena distinguirlos.
+- [ ] Step 2: wrapper en `Vt` (mismo patrón que el resto del wrapper — nunca exponer tipos vendoreados).
+- [ ] Step 3: aplicar a `Window::set_title()` cuando cambia, y al label de la tab del pane que lo originó.
+- [ ] Step 4: tests — feed de la secuencia OSC real produce el título esperado, sin título seteado da default razonable ("MonkeyCode" o el shell, decidir con criterio).
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 6: verificación manual (Nestor, pendiente): `cd` a un directorio, confirmar que el título/tab refleja algo real si el shell lo reporta (starship no setea título de ventana por defecto en zsh salvo que esté configurado — puede que el resultado visible dependa de su config, no asumir que se ve solo).
+
+**Nota de secuencia:** depende de Task 20 (ya mergeada) para el concepto de tab; el label visual en pantalla espera a Task 21, pero el wrapper de `Vt`/`Window::set_title()` es independiente y se puede hacer ya.
+
+---
+
+### Task 26: forma del cursor (DECSCUSR)
+
+**Contexto:** gap real encontrado (no pedido explícito): no hay soporte de DECSCUSR — vim y otros programas cambian la forma del cursor por modo (bloque en normal, barra en insert) y hoy no pasa nada, siempre el mismo cursor.
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (el motor vendoreado de `alacritty_terminal` ya trackea esto internamente — confirmar el tipo real, ej. `CursorShape`/`CursorStyle` en `term::`, antes de prometer la forma exacta de exponerlo; `Vt::cursor_shape() -> CursorShapeKind` con variantes propias Block/Beam/Underline, nunca el tipo vendoreado)
+- Modify: `monkeycode_renderer/src/lib.rs` (dibujar el cursor según la forma: Block ya existe, Beam = quad angosto a la izquierda de la celda, Underline = quad fino abajo, mismo mecanismo que ya usa el subrayado de Task 19)
+
+**Steps:**
+- [ ] Step 1: confirmar contra el source vendoreado real qué tipo trackea la forma de cursor y si DECSCUSR ya actualiza ese estado sin cambios (probable, es parsing estándar de `vte`) o si falta cablear algo.
+- [ ] Step 2: wrapper en `Vt` + pintar las 3 formas en el renderer.
+- [ ] Step 3: tests — feed de la secuencia DECSCUSR real para cada forma, el renderer dibuja el quad correcto por forma.
+- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 5: verificación manual (Nestor, pendiente): abrir `vim`, cambiar entre modo normal/insert, confirmar que el cursor cambia de forma.
+
+**Nota de secuencia:** independiente de todo lo demás de este plan — toca `build_row`/el pintado de cursor, zona de código distinta a la de selección/dim/underline ya existentes. Candidata a correr en paralelo con Task 27/28 (misma familia de cambios chicos en VT+renderer), evaluar colisión de archivo al momento de despachar.
+
+---
+
+### Task 27: itálica y tachado
+
+**Contexto:** gap real encontrado — Task 19 ya cubrió bold/underline/dim/hidden, pero el motor vendoreado también trackea `Flags::ITALIC`, `Flags::BOLD_ITALIC` y `Flags::STRIKEOUT` (confirmado en Task 19, nunca pintados). Itálica se usa en ayuda de comandos/manpages/algunos prompts; tachado en diffs y algunos linters.
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (agregar `Cell.italic`/`Cell.strikeout`, mismo patrón que `bold`/`underline`)
+- Modify: `monkeycode_renderer/src/lib.rs` (itálica vía `glyphon::Attrs::style(Style::Italic)` si `cosmic-text`/`fontdb` resuelve una variante itálica real de la familia activa — confirmar antes de prometer, mismo criterio que bold en Task 19, degradar con sentido si no hay variante; tachado = quad fino a media altura de la celda, mismo mecanismo que el subrayado)
+
+**Steps:**
+- [ ] Step 1: confirmar que `glyphon::Attrs`/`cosmic-text` resuelven itálica real para la familia default (JetBrainsMono Nerd Font, de Task 24) antes de prometer que se ve distinto del texto normal.
+- [ ] Step 2: exponer flags en `Cell`.
+- [ ] Step 3: pintar itálica (weight+style combinados con bold si ambos aplican — BOLD_ITALIC existe como flag separado en el motor, confirmar si hay que distinguirlo o alcanza con componer bold+italic por separado).
+- [ ] Step 4: pintar tachado.
+- [ ] Step 5: tests — mismo patrón que Task 19 (celda con cada flag produce el atributo esperado, compone bien con selección/inverse/cursor).
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente): algo que use itálica real (ej. `git log --format='%an %ad' --date=relative` no sirve, buscar un ejemplo real — `man` con `less` suele mostrarla en los títulos de sección vía `\x1b[3m`).
+
+**Nota de secuencia:** independiente, misma familia que Task 26 — evaluar colisión de archivo al despachar (ambas tocan `build_row`, posible choque si corren exactamente en paralelo sin coordinación).
+
+---
+
+### Task 28: bell visual
+
+**Contexto:** gap real encontrado — el BEL (`\x07`) se ignora del todo hoy. Terminator/la mayoría de terminales modernos hacen un flash visual breve en vez de sonido (menos molesto, Nestor no pidió sonido).
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (`Vt::bell_rung() -> bool` — flag que se prende en el callback de BEL del `Handler` vendoreado y se resetea al leerlo, mismo patrón que `damaged_lines`/`reset_damage` de Task 12)
+- Modify: `monkeycode/src/main.rs`/`monkeycode_renderer/src/lib.rs` (al detectar el flag, flash breve — invertir brevemente el fondo de toda la ventana por ~100-150ms, mismo mecanismo de quad que ya existe, sin nuevo estado de animación complejo: guardar un `Instant` de cuándo sonó y comparar contra "ahora" en cada frame mientras dibuja)
+
+**Steps:**
+- [ ] Step 1: confirmar el callback real de BEL en el trait `Handler` de `vte::ansi` (debería ser directo, `vte` ya lo parsea).
+- [ ] Step 2: wrapper en `Vt`.
+- [ ] Step 3: flash visual en el renderer/main con un timer simple, sin crear un sistema de animación nuevo para esto.
+- [ ] Step 4: tests — feed de BEL prende el flag, se resetea al leerlo; lógica pura del timer (dado un `Instant` de inicio y "ahora", ¿sigue activo el flash?) testeable sin GPU.
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 6: verificación manual (Nestor, pendiente): `echo -e '\a'` o un comando que falle con bell audible configurado en el shell, confirmar el flash.
+
+**Nota de secuencia:** independiente, la más chica de las 4 nuevas — buena candidata para ir sola si hay que evitar sumar más agentes en paralelo sobre el mismo archivo.
+
+---
+
+## Roadmap más allá de M1 (dirección decidida, sin tasks todavía)
+
+Nestor pidió explícito pensar esto "orientado a cómo el agente usa la terminal hoy" — no solo pulir lo humano. Dirección para un M2 (no se empieza hasta que M1 cierre):
+
+- **OSC 133 / shell integration real ("Blocks" estilo Warp):** requiere un pequeño script para sourcear en `.zshrc` (como ya hacen Warp/WezTerm/Ghostty) que emita marcas antes/después de cada prompt y comando. Esto es la feature de mayor apalancamiento real: separa limpiamente dónde empieza/termina cada comando y su exit code — útil para un humano (navegar comandos, un click para copiar todo el output, resaltar en rojo el que falló) Y para un agente que corra adentro (Claude Code u otro) leyendo el estado del terminal sin tener que adivinar parseando texto crudo. Es además la base real de los puntos 7/8 ya anotados en el design doc (capa Claude, quick-terminal).
+- **Protocolo de teclado Kitty (`kitty keyboard protocol`):** varios TUIs/REPLs modernos (incluido Claude Code) lo usan para distinguir teclas que un terminal clásico no puede (ej. Shift+Enter vs Enter). Sin esto, ciertas apps que corran adentro de MonkeyCode van a comportarse peor que en una terminal que sí lo soporta.
+- **Capa Claude Code integrada** (ya en el design doc, punto 7): tomar el block activo y pasarlo como contexto a `claude -p`, respuesta en panel lateral — tiene mucho más sentido una vez que existan Blocks (ítem anterior) para saber qué es "el comando activo" de forma confiable.
+
 ## Self-Review
 
-1. **Cobertura:** cubre los 4 pedidos explícitos de Nestor en el mensaje que abrió este plan (splits, tabs, menú contextual más completo, preferencias/colores) — el color de selección puntual ya se arregló aparte (commit `f16c25f`), este plan lo vuelve configurable de verdad.
-2. **Fuera de alcance a propósito:** quick-terminal + hotkey global (línea 72 del design doc) y la capa de integración con Claude (línea 71) — no pedidos ahora, quedan para un plan M2 si Nestor los pide.
+1. **Cobertura:** cubre los 4 pedidos explícitos de Nestor (splits, tabs, menú contextual más completo, preferencias/colores) + 4 gaps reales encontrados por iniciativa propia tras pedirle que yo decida qué falta (título de ventana, forma de cursor, itálica/tachado, bell) — el color de selección puntual ya se arregló aparte (commit `f16c25f`/`db8843d`), este plan lo vuelve configurable de verdad.
+2. **Fuera de alcance de M1 a propósito:** quick-terminal + hotkey global, capa de integración con Claude, OSC 133/Blocks, protocolo de teclado Kitty — dirección decidida para M2 (ver sección de roadmap arriba), no se arrancan hasta que M1 cierre.
 3. **Riesgo más alto:** Task 22 (multiplexar N Ptys en el event loop sin bloquear) — es el punto donde "funciona con 1 pane" y "funciona con N paneles reales" pueden divergir; por eso tiene su propio step de investigación antes de prometer diseño.
 4. **Proporción:** 5 tasks, cada una con límite de archivo claro; las únicas 2 verdaderamente paralelizables desde el día 1 son Task 20 y Task 24 (no comparten ni un archivo); el resto es cadena por dependencia real de tipos, no por archivo compartido.
