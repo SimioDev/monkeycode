@@ -221,6 +221,39 @@ impl Default for Theme {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Features {
+    #[serde(default = "default_true")]
+    pub agent_status_indicator: bool,
+    #[serde(default = "default_true")]
+    pub external_input_flash: bool,
+    #[serde(default = "default_true")]
+    pub bell_flash: bool,
+    #[serde(default = "default_true")]
+    pub agent_notifications: bool,
+    #[serde(default = "default_true")]
+    pub clickable_urls: bool,
+    #[serde(default = "default_true")]
+    pub control_socket: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Features {
+            agent_status_indicator: true,
+            external_input_flash: true,
+            bell_flash: true,
+            agent_notifications: true,
+            clickable_urls: true,
+            control_socket: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub font_family: String,
@@ -228,6 +261,7 @@ pub struct Config {
     pub colors: Theme,
     pub active_profile: Option<String>,
     pub keybindings: Keybindings,
+    pub features: Features,
 }
 
 impl Default for Config {
@@ -238,6 +272,7 @@ impl Default for Config {
             colors: Theme::default(),
             active_profile: None,
             keybindings: Keybindings::default(),
+            features: Features::default(),
         }
     }
 }
@@ -257,6 +292,8 @@ struct RawConfig {
     active_profile: Option<String>,
     #[serde(default)]
     keybindings: BTreeMap<String, String>,
+    #[serde(default)]
+    features: Features,
 }
 
 fn default_font_family() -> String {
@@ -385,6 +422,7 @@ impl TryFrom<RawConfig> for Config {
             },
             active_profile: raw.active_profile,
             keybindings,
+            features: raw.features,
         })
     }
 }
@@ -426,6 +464,7 @@ impl Config {
                 .iter()
                 .map(|(action, combo)| (action.config_key().to_string(), combo.format()))
                 .collect(),
+            features: self.features,
         }
     }
 
@@ -544,6 +583,96 @@ pub fn rename_profile(profiles_dir: &Path, old_name: &str, new_name: &str) -> io
         ));
     }
     std::fs::rename(&old_path, &new_path)
+}
+
+#[cfg(test)]
+mod features_tests {
+    use super::*;
+
+    #[test]
+    fn features_default_is_all_true() {
+        let features = Features::default();
+        assert!(features.agent_status_indicator);
+        assert!(features.external_input_flash);
+        assert!(features.bell_flash);
+        assert!(features.agent_notifications);
+        assert!(features.clickable_urls);
+        assert!(features.control_socket);
+    }
+
+    #[test]
+    fn config_default_has_all_features_enabled() {
+        assert_eq!(Config::default().features, Features::default());
+    }
+
+    #[test]
+    fn loading_a_config_with_no_features_table_at_all_defaults_every_flag_to_true() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkeycode_config_features_missing_table_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeycode.toml");
+        std::fs::write(
+            &path,
+            "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n",
+        )
+        .unwrap();
+
+        let cfg = Config::load_or_default(&path);
+        assert_eq!(cfg.features, Features::default());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn loading_a_config_with_a_partial_features_table_keeps_the_other_flags_true() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkeycode_config_features_partial_table_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeycode.toml");
+        std::fs::write(
+            &path,
+            "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n\
+             [features]\nbell_flash = false\n",
+        )
+        .unwrap();
+
+        let cfg = Config::load_or_default(&path);
+        assert!(!cfg.features.bell_flash);
+        assert!(cfg.features.agent_status_indicator);
+        assert!(cfg.features.external_input_flash);
+        assert!(cfg.features.agent_notifications);
+        assert!(cfg.features.clickable_urls);
+        assert!(cfg.features.control_socket);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn config_save_then_load_round_trips_disabled_features() {
+        let dir = std::env::temp_dir().join(format!(
+            "monkeycode_config_features_roundtrip_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeycode.toml");
+
+        let mut config = Config::default();
+        config.features.control_socket = false;
+        config.features.agent_notifications = false;
+        config.save(&path).expect("save should succeed");
+
+        let loaded = Config::load_or_default(&path);
+        assert_eq!(loaded, config);
+        assert!(!loaded.features.control_socket);
+        assert!(!loaded.features.agent_notifications);
+        assert!(loaded.features.bell_flash);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]

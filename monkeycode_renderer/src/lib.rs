@@ -85,7 +85,7 @@ pub struct PanelView<'a> {
     pub bell_flash: bool,
     pub external_input_flash: bool,
     pub focused: bool,
-    pub agent_status: monkeycode_vt::AgentStatus,
+    pub agent_status: Option<monkeycode_vt::AgentStatus>,
 }
 
 pub struct TabBarView<'a> {
@@ -1645,6 +1645,9 @@ impl<'window> Renderer<'window> {
             }
         }
         for panel in panels.iter() {
+            let Some(agent_status) = panel.agent_status else {
+                continue;
+            };
             let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
                 panel.x + panel.width - AGENT_STATUS_INDICATOR_MARGIN_PX - AGENT_STATUS_INDICATOR_SIZE_PX,
                 panel.y + AGENT_STATUS_INDICATOR_MARGIN_PX,
@@ -1656,7 +1659,7 @@ impl<'window> Renderer<'window> {
             bg_instances.push(QuadInstance {
                 ndc_offset,
                 ndc_size,
-                color: Self::rgb_to_color(agent_status_color(panel.agent_status), 1.0, self.premultiplied_alpha),
+                color: Self::rgb_to_color(agent_status_color(agent_status), 1.0, self.premultiplied_alpha),
             });
         }
         let mut custom_glyphs = Self::collect_frame_glyphs(

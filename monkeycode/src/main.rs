@@ -112,6 +112,22 @@ fn should_notify_agent_status_transition(previous: AgentStatus, current: AgentSt
         && matches!(current, AgentStatus::Done | AgentStatus::Blocked | AgentStatus::Error)
 }
 
+fn should_fire_agent_status_notification(
+    notifications_enabled: bool,
+    previous: AgentStatus,
+    current: AgentStatus,
+) -> bool {
+    notifications_enabled && should_notify_agent_status_transition(previous, current)
+}
+
+fn agent_status_for_panel(indicator_enabled: bool, status: AgentStatus) -> Option<AgentStatus> {
+    indicator_enabled.then_some(status)
+}
+
+fn ctrl_click_url_to_open(clickable_urls_enabled: bool, url_at_point: Option<String>) -> Option<String> {
+    if clickable_urls_enabled { url_at_point } else { None }
+}
+
 fn notify_agent_status_change(pane_title: Option<&str>, status: AgentStatus) {
     let title = pane_title.unwrap_or("Pane");
     let body = format!("{title} is now {}", agent_status_label(status));
@@ -254,6 +270,7 @@ impl MenuAction {
 enum PreferencesSection {
     #[default]
     Global,
+    Features,
     Profiles,
     Layouts,
     Agents,
@@ -263,8 +280,9 @@ enum PreferencesSection {
 }
 
 impl PreferencesSection {
-    const ALL: [PreferencesSection; 7] = [
+    const ALL: [PreferencesSection; 8] = [
         PreferencesSection::Global,
+        PreferencesSection::Features,
         PreferencesSection::Profiles,
         PreferencesSection::Layouts,
         PreferencesSection::Agents,
@@ -276,6 +294,7 @@ impl PreferencesSection {
     fn label(self) -> &'static str {
         match self {
             PreferencesSection::Global => "Global",
+            PreferencesSection::Features => "Features",
             PreferencesSection::Profiles => "Profiles",
             PreferencesSection::Layouts => "Layouts",
             PreferencesSection::Agents => "Agents",
@@ -309,6 +328,7 @@ mod preferences_section_tests {
             PreferencesSection::ALL,
             [
                 PreferencesSection::Global,
+                PreferencesSection::Features,
                 PreferencesSection::Profiles,
                 PreferencesSection::Layouts,
                 PreferencesSection::Agents,
@@ -936,7 +956,7 @@ type PanelRenderData = (
     bool,
     bool,
     bool,
-    monkeycode_vt::AgentStatus,
+    Option<monkeycode_vt::AgentStatus>,
 );
 
 struct App {
@@ -989,6 +1009,7 @@ impl App {
     fn new(config: Config, config_path: PathBuf) -> App {
         let profiles_dir = monkeycode_config::profiles_dir(&config_path);
         let cell_size = Renderer::measure_cell_size(&config.font_family, config.font_size);
+        let control_socket_enabled = config.features.control_socket;
 
         // Default starting grid before we have a real window size; the
         // first Resized event (always delivered before first draw on
@@ -1041,9 +1062,11 @@ impl App {
             about_icon_texture: None,
             clipboard: None,
             window_title: DEFAULT_WINDOW_TITLE.to_string(),
-            control_socket: ControlSocketServer::spawn()
-                .inspect_err(|err| eprintln!("monkeycode: control socket disabled: {err}"))
-                .ok(),
+            control_socket: control_socket_enabled.then(ControlSocketServer::spawn).and_then(|result| {
+                result
+                    .inspect_err(|err| eprintln!("monkeycode: control socket disabled: {err}"))
+                    .ok()
+            }),
             control_subscriptions: Vec::new(),
             activity_log: VecDeque::new(),
         }
@@ -1231,6 +1254,7 @@ impl App {
         let mut selection_enabled = self.config.colors.selection_background.is_some();
         let fallback_selection = self.config.colors.selection_background.unwrap_or(self.config.colors.foreground);
         let mut selection = [fallback_selection.r, fallback_selection.g, fallback_selection.b];
+        let mut features = self.config.features;
         let mut should_close = false;
         let mut section = self.preferences_section;
         let mut layout_name_input = self.layout_name_input.clone();
@@ -1329,6 +1353,28 @@ impl App {
                                         ui.color_edit_button_srgb(&mut selection);
                                     }
                                 });
+                            }
+                            PreferencesSection::Features => {
+                                ui.heading("Features");
+                                ui.checkbox(
+                                    &mut features.agent_status_indicator,
+                                    "Agent status indicator",
+                                );
+                                ui.checkbox(&mut features.external_input_flash, "External input flash");
+                                ui.checkbox(&mut features.bell_flash, "Bell flash");
+                                ui.checkbox(
+                                    &mut features.agent_notifications,
+                                    "Desktop notifications on agent status change",
+                                );
+                                ui.checkbox(&mut features.clickable_urls, "Clickable URLs (Ctrl+click)");
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.checkbox(&mut features.control_socket, "Control socket");
+                                ui.label(
+                                    "Lets other processes running as you read/write panes over \
+                                     a local Unix socket (same-user only). Takes effect on the \
+                                     next restart.",
+                                );
                             }
                             PreferencesSection::Profiles => {
                                 ui.heading("Profiles");
@@ -1589,6 +1635,9 @@ impl App {
         self.keybinding_last_swap = keybinding_last_swap;
         if keybindings_draft != self.config.keybindings {
             self.config.keybindings = keybindings_draft;
+        }
+        if features != self.config.features {
+            self.config.features = features;
         }
         self.layout_name_input = layout_name_input;
         self.agent_branch_input = agent_branch_input;
@@ -2156,7 +2205,7 @@ impl App {
                     Ok(0) => break, // child exited; nothing more to read right now
                     Ok(n) => {
                         pane.vt.feed(&buf[..n]);
-                        if pane.vt.bell_rung() {
+                        if pane.vt.bell_rung() && self.config.features.bell_flash {
                             pane.bell_flash_started = Some(Instant::now());
                         }
                         let pending_writes = pane.vt.take_pending_writes();
@@ -2169,7 +2218,11 @@ impl App {
                 }
             }
             let status = pane.vt.agent_status();
-            if should_notify_agent_status_transition(pane.last_notified_agent_status, status) {
+            if should_fire_agent_status_notification(
+                self.config.features.agent_notifications,
+                pane.last_notified_agent_status,
+                status,
+            ) {
                 notify_agent_status_change(pane.vt.title(), status);
             }
             pane.last_notified_agent_status = status;
@@ -2291,11 +2344,14 @@ impl App {
     }
 
     fn control_send_input(&mut self, pane_id: u64, bytes: &[u8]) -> Value {
+        let external_input_flash_enabled = self.config.features.external_input_flash;
         let Some(pane) = self.find_pane_mut(pane_id) else {
             return json!({ "ok": false, "error": "pane not found" });
         };
         let _ = pane.pty.write(bytes);
-        pane.external_input_flash_started = Some(Instant::now());
+        if external_input_flash_enabled {
+            pane.external_input_flash_started = Some(Instant::now());
+        }
         self.record_external_input_activity(pane_id, bytes.len());
         json!({ "ok": true, "result": {} })
     }
@@ -2533,7 +2589,8 @@ impl App {
                 }
             }
             let focused = *pane_id == focused_pane_id;
-            let agent_status = pane.vt.agent_status();
+            let agent_status =
+                agent_status_for_panel(self.config.features.agent_status_indicator, pane.vt.agent_status());
             panel_cells.push((
                 rect,
                 cells,
@@ -2845,7 +2902,9 @@ impl ApplicationHandler for App {
                             let (row, col, edge) =
                                 pixel_to_cell(x, y, self.cell_size, pane.rows, pane.cols);
                             if self.modifiers.control_key() {
-                                if let Some(url) = pane.vt.url_at(row, col) {
+                                if let Some(url) =
+                                    ctrl_click_url_to_open(self.config.features.clickable_urls, pane.vt.url_at(row, col))
+                                {
                                     open_url_in_browser(&url);
                                 }
                                 return;
@@ -3337,6 +3396,50 @@ mod key_event_tests {
     #[test]
     fn should_notify_agent_status_transition_ignores_error_to_idle() {
         assert!(!should_notify_agent_status_transition(AgentStatus::Error, AgentStatus::Idle));
+    }
+
+    #[test]
+    fn should_fire_agent_status_notification_matches_the_transition_rule_when_enabled() {
+        assert!(should_fire_agent_status_notification(true, AgentStatus::Working, AgentStatus::Done));
+        assert!(!should_fire_agent_status_notification(true, AgentStatus::Idle, AgentStatus::Working));
+    }
+
+    #[test]
+    fn should_fire_agent_status_notification_is_false_when_disabled_even_on_a_real_transition() {
+        assert!(!should_fire_agent_status_notification(false, AgentStatus::Working, AgentStatus::Done));
+        assert!(!should_fire_agent_status_notification(false, AgentStatus::Working, AgentStatus::Error));
+        assert!(!should_fire_agent_status_notification(false, AgentStatus::Working, AgentStatus::Blocked));
+    }
+
+    #[test]
+    fn agent_status_for_panel_passes_the_real_status_through_when_enabled() {
+        assert_eq!(agent_status_for_panel(true, AgentStatus::Working), Some(AgentStatus::Working));
+        assert_eq!(agent_status_for_panel(true, AgentStatus::Idle), Some(AgentStatus::Idle));
+    }
+
+    #[test]
+    fn agent_status_for_panel_is_none_when_disabled_regardless_of_the_real_status() {
+        assert_eq!(agent_status_for_panel(false, AgentStatus::Working), None);
+        assert_eq!(agent_status_for_panel(false, AgentStatus::Error), None);
+    }
+
+    #[test]
+    fn ctrl_click_url_to_open_passes_the_url_through_when_enabled() {
+        assert_eq!(
+            ctrl_click_url_to_open(true, Some("https://example.com".to_string())),
+            Some("https://example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn ctrl_click_url_to_open_is_none_when_disabled_even_with_a_real_url() {
+        assert_eq!(ctrl_click_url_to_open(false, Some("https://example.com".to_string())), None);
+    }
+
+    #[test]
+    fn ctrl_click_url_to_open_is_none_when_there_is_no_url_regardless_of_the_feature() {
+        assert_eq!(ctrl_click_url_to_open(true, None), None);
+        assert_eq!(ctrl_click_url_to_open(false, None), None);
     }
 
     #[test]
@@ -4415,6 +4518,20 @@ mod control_socket_app_tests {
     }
 
     #[test]
+    fn control_socket_is_spawned_by_default() {
+        let app = test_app();
+        assert!(app.control_socket.is_some());
+    }
+
+    #[test]
+    fn control_socket_is_never_spawned_when_the_feature_is_disabled() {
+        let mut config = Config::default();
+        config.features.control_socket = false;
+        let app = App::new(config, std::env::temp_dir().join("monkeycode-control-test-config-no-socket.toml"));
+        assert!(app.control_socket.is_none());
+    }
+
+    #[test]
     fn list_tabs_reports_the_single_starting_tab() {
         let app = test_app();
         let response = app.control_list_tabs();
@@ -4512,6 +4629,51 @@ mod control_socket_app_tests {
 
         let pane = app.panes.get(&pane_id).unwrap();
         assert!(pane.external_input_flash_started.is_some());
+    }
+
+    #[test]
+    fn send_input_never_starts_the_external_input_flash_when_the_feature_is_disabled() {
+        let mut config = Config::default();
+        config.features.external_input_flash = false;
+        let mut app = App::new(config, std::env::temp_dir().join("monkeycode-control-test-config-no-flash.toml"));
+        let pane_id = app.tabs[0].focused;
+        app.control_send_input(pane_id.raw(), b"echo hi\n");
+
+        let pane = app.panes.get(&pane_id).unwrap();
+        assert!(pane.external_input_flash_started.is_none());
+    }
+
+    #[test]
+    fn a_real_bell_starts_the_bell_flash_when_the_feature_is_enabled() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.control_send_input(pane_id.raw(), b"printf '\\a'\n");
+
+        let mut started = false;
+        for _ in 0..200 {
+            app.pump_pty();
+            if app.panes.get(&pane_id).unwrap().bell_flash_started.is_some() {
+                started = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(started, "expected a real bell to start the bell flash when the feature is enabled");
+    }
+
+    #[test]
+    fn a_real_bell_never_starts_the_bell_flash_when_the_feature_is_disabled() {
+        let mut config = Config::default();
+        config.features.bell_flash = false;
+        let mut app = App::new(config, std::env::temp_dir().join("monkeycode-control-test-config-no-bell.toml"));
+        let pane_id = app.tabs[0].focused;
+        app.control_send_input(pane_id.raw(), b"printf '\\a'\n");
+
+        for _ in 0..200 {
+            app.pump_pty();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app.panes.get(&pane_id).unwrap().bell_flash_started.is_none());
     }
 
     #[test]
