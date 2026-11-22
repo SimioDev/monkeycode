@@ -36,6 +36,10 @@ Ver la sección correspondiente en `docs/2026-11-20-monkeycode-design.md` y `doc
 - Selección de texto fuerza `Damage::Full` (más caro de lo estrictamente necesario, pero correcto — el motor vendoreado documenta explícito que selección no es parte de su damage tracking).
 - Glyph cache acotado (actualmente 16384 entradas) con eviction LRU — previene el panic de wraparound de id que existió en una versión temprana, no es ilimitado.
 
+## Nota sobre el perfil `release`
+
+`strip = true, lto = true, codegen-units = 1` — reduce el binario final ~40% (24MB → 15MB) pero el build de `cargo build --release` tarda ~10 minutos (antes ~10-20s). `cargo run`/`cargo build` sin `--release` siguen rápidos (el `[profile.dev.package."*"]` de arriba no cambia). No esperar un release rápido.
+
 ## Testing — nota sobre un test flaky conocido
 
 `monkeycode_pty/tests/spawn_echo.rs::spawn_shell_and_run_command` tiene un deadline ajustado (2s) esperando que un shell real (zsh+starship) arranque y haga echo de un marker. Falla intermitente bajo carga de CPU alta (ej. varios `cargo build`/agentes en paralelo corriendo al mismo tiempo) porque el prompt de starship (con `git status`) puede tardar más que el deadline. Si falla, reintentar en aislamiento (`cargo test -p monkeycode_pty --test spawn_echo`) antes de asumir que es una regresión real.

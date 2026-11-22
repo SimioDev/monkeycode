@@ -18,3 +18,8 @@ members = [
 # is usable day to day.
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
