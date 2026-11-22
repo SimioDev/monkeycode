@@ -57,6 +57,22 @@ const AGENT_STATUS_ERROR_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
 };
 const AGENT_STATUS_INDICATOR_SIZE_PX: f32 = 8.0;
 const AGENT_STATUS_INDICATOR_MARGIN_PX: f32 = 4.0;
+const BLOCK_DIVIDER_THICKNESS_PX: f32 = 2.0;
+const BLOCK_DIVIDER_NEUTRAL_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x80,
+    g: 0x80,
+    b: 0x80,
+};
+const BLOCK_DIVIDER_SUCCESS_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x4c,
+    g: 0xaf,
+    b: 0x50,
+};
+const BLOCK_DIVIDER_FAILURE_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0xe5,
+    g: 0x39,
+    b: 0x35,
+};
 
 fn agent_status_color(status: monkeycode_vt::AgentStatus) -> monkeycode_vt::Rgb {
     match status {
@@ -65,6 +81,14 @@ fn agent_status_color(status: monkeycode_vt::AgentStatus) -> monkeycode_vt::Rgb 
         monkeycode_vt::AgentStatus::Done => AGENT_STATUS_DONE_COLOR,
         monkeycode_vt::AgentStatus::Blocked => AGENT_STATUS_BLOCKED_COLOR,
         monkeycode_vt::AgentStatus::Error => AGENT_STATUS_ERROR_COLOR,
+    }
+}
+
+fn block_divider_color(previous_exit_code: Option<i32>) -> monkeycode_vt::Rgb {
+    match previous_exit_code {
+        None => BLOCK_DIVIDER_NEUTRAL_COLOR,
+        Some(0) => BLOCK_DIVIDER_SUCCESS_COLOR,
+        Some(_) => BLOCK_DIVIDER_FAILURE_COLOR,
     }
 }
 
@@ -81,6 +105,7 @@ pub struct PanelView<'a> {
     pub bell_flash: bool,
     pub focused: bool,
     pub agent_status: monkeycode_vt::AgentStatus,
+    pub block_dividers: &'a [(u16, Option<i32>)],
 }
 
 pub struct TabBarView<'a> {
@@ -1629,6 +1654,27 @@ impl<'window> Renderer<'window> {
                 ndc_size,
                 color: Self::rgb_to_color(agent_status_color(panel.agent_status), 1.0, self.premultiplied_alpha),
             });
+        }
+        for panel in panels.iter() {
+            for &(row, previous_exit_code) in panel.block_dividers {
+                let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                    panel.x,
+                    panel.y + row as f32 * self.cell_height - BLOCK_DIVIDER_THICKNESS_PX / 2.0,
+                    panel.width,
+                    BLOCK_DIVIDER_THICKNESS_PX,
+                    self.surface_config.width as f32,
+                    self.surface_config.height as f32,
+                );
+                bg_instances.push(QuadInstance {
+                    ndc_offset,
+                    ndc_size,
+                    color: Self::rgb_to_color(
+                        block_divider_color(previous_exit_code),
+                        1.0,
+                        self.premultiplied_alpha,
+                    ),
+                });
+            }
         }
         let mut custom_glyphs = Self::collect_frame_glyphs(
             self.panel_caches.iter().flat_map(|cache| cache.rows.iter()),

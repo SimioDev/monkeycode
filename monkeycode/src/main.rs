@@ -485,6 +485,7 @@ type PanelRenderData = (
     bool,
     bool,
     monkeycode_vt::AgentStatus,
+    Vec<(u16, Option<i32>)>,
 );
 
 struct App {
@@ -1158,26 +1159,52 @@ impl App {
             }
             let focused = *pane_id == focused_pane_id;
             let agent_status = pane.vt.agent_status();
-            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage, bell_flash, focused, agent_status));
+            let block_dividers = pane.vt.block_divider_rows();
+            panel_cells.push((
+                rect,
+                cells,
+                pane.rows,
+                pane.cols,
+                cursor,
+                damage,
+                bell_flash,
+                focused,
+                agent_status,
+                block_dividers,
+            ));
             pane.vt.reset_damage();
         }
 
         let panels: Vec<PanelView<'_>> = panel_cells
             .iter()
             .map(
-                |(rect, cells, rows, cols, cursor, damage, bell_flash, focused, agent_status)| PanelView {
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.width,
-                    height: rect.height,
-                    cells: cells.as_slice(),
-                    rows: *rows,
-                    cols: *cols,
-                    cursor: *cursor,
-                    damage: damage.clone(),
-                    bell_flash: *bell_flash,
-                    focused: *focused,
-                    agent_status: *agent_status,
+                |(
+                    rect,
+                    cells,
+                    rows,
+                    cols,
+                    cursor,
+                    damage,
+                    bell_flash,
+                    focused,
+                    agent_status,
+                    block_dividers,
+                )| {
+                    PanelView {
+                        x: rect.x,
+                        y: rect.y,
+                        width: rect.width,
+                        height: rect.height,
+                        cells: cells.as_slice(),
+                        rows: *rows,
+                        cols: *cols,
+                        cursor: *cursor,
+                        damage: damage.clone(),
+                        bell_flash: *bell_flash,
+                        focused: *focused,
+                        agent_status: *agent_status,
+                        block_dividers: block_dividers.as_slice(),
+                    }
                 },
             )
             .collect();

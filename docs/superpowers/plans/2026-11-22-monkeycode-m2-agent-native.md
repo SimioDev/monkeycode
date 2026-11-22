@@ -56,12 +56,12 @@
 - Modify: `monkeycode/src/main.rs` (atajo para "copiar el bloque completo" / navegar entre bloques — con criterio, no inventar más de lo que el plan pide)
 
 **Steps:**
-- [ ] Step 1: confirmar el formato real de las 4 marcas OSC 133 (A/B/C/D) contra lo que Warp/WezTerm documentan públicamente — es un cuasi-estándar, no inventarlo.
-- [ ] Step 2: script de shell integration para zsh (el shell real de Nestor) — probar que no rompe el prompt de starship existente.
-- [ ] Step 3: parsing en `Vt` + estructura de `Block`.
-- [ ] Step 4: dibujo de separadores/color por resultado en el renderer.
-- [ ] Step 5: tests — feed de una sesión completa (prompt→comando→output→exit code) produce los bloques esperados con sus límites y exit code correctos.
-- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: confirmar el formato real de las 4 marcas OSC 133 (A/B/C/D) contra lo que Warp/WezTerm documentan públicamente — es un cuasi-estándar, no inventarlo.
+- [x] Step 2: script de shell integration para zsh (el shell real de Nestor) — probar que no rompe el prompt de starship existente.
+- [x] Step 3: parsing en `Vt` + estructura de `Block`.
+- [x] Step 4: dibujo de separadores/color por resultado en el renderer.
+- [x] Step 5: tests — feed de una sesión completa (prompt→comando→output→exit code) produce los bloques esperados con sus límites y exit code correctos.
+- [x] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 7: verificación manual (Nestor, pendiente): sourcear el script, correr varios comandos (algunos que fallen a propósito), confirmar los separadores/colores.
 
 **Nota de secuencia:** depende conceptualmente de nada técnico de Task 33, pero es la base real de Task 35 (el socket necesita saber "qué es un bloque" para poder exponerlo) — va antes del socket.

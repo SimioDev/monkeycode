@@ -347,6 +347,191 @@ impl AgentStatusScanner {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Block {
+    pub start_line: i64,
+    pub end_line: Option<i64>,
+    pub exit_code: Option<i32>,
+    pub in_progress: bool,
+}
+
+const BLOCK_MARK_OSC_CODE: &[u8] = b"133";
+const BLOCK_MARK_SCAN_CODE_CAP: usize = 16;
+const BLOCK_MARK_SCAN_PAYLOAD_CAP: usize = 64;
+const MAX_TRACKED_BLOCKS: usize = 10_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockMark {
+    PromptStart,
+    CommandStart,
+    CommandExecuted,
+    CommandFinished(Option<i32>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockMarkScanState {
+    Ground,
+    Escape,
+    OscCode,
+    OscPayload,
+    OscPayloadEscape,
+    OscPayloadOther,
+    OscPayloadOtherEscape,
+}
+
+#[derive(Clone)]
+struct BlockMarkScanner {
+    state: BlockMarkScanState,
+    code_buf: Vec<u8>,
+    payload_buf: Vec<u8>,
+}
+
+impl Default for BlockMarkScanner {
+    fn default() -> Self {
+        BlockMarkScanner {
+            state: BlockMarkScanState::Ground,
+            code_buf: Vec::new(),
+            payload_buf: Vec::new(),
+        }
+    }
+}
+
+impl BlockMarkScanner {
+    fn feed_byte(&mut self, byte: u8) -> Option<BlockMark> {
+        match self.state {
+            BlockMarkScanState::Ground => {
+                if byte == 0x1b {
+                    self.state = BlockMarkScanState::Escape;
+                }
+                None
+            }
+            BlockMarkScanState::Escape => {
+                if byte == b']' {
+                    self.code_buf.clear();
+                    self.state = BlockMarkScanState::OscCode;
+                } else {
+                    self.state = BlockMarkScanState::Ground;
+                }
+                None
+            }
+            BlockMarkScanState::OscCode => self.feed_osc_code_byte(byte),
+            BlockMarkScanState::OscPayload => self.feed_osc_payload_byte(byte),
+            BlockMarkScanState::OscPayloadEscape => self.feed_osc_payload_escape_byte(byte),
+            BlockMarkScanState::OscPayloadOther => {
+                match byte {
+                    0x07 | 0x18 | 0x1a => {
+                        self.state = BlockMarkScanState::Ground;
+                    }
+                    0x1b => {
+                        self.state = BlockMarkScanState::OscPayloadOtherEscape;
+                    }
+                    _ => {}
+                }
+                None
+            }
+            BlockMarkScanState::OscPayloadOtherEscape => {
+                self.state = if byte == b'\\' {
+                    BlockMarkScanState::Ground
+                } else if byte == 0x1b {
+                    BlockMarkScanState::Escape
+                } else if byte == b']' {
+                    self.code_buf.clear();
+                    BlockMarkScanState::OscCode
+                } else {
+                    BlockMarkScanState::Ground
+                };
+                None
+            }
+        }
+    }
+
+    fn feed_osc_code_byte(&mut self, byte: u8) -> Option<BlockMark> {
+        match byte {
+            b';' => {
+                self.payload_buf.clear();
+                if self.code_buf == BLOCK_MARK_OSC_CODE {
+                    self.state = BlockMarkScanState::OscPayload;
+                } else {
+                    self.state = BlockMarkScanState::OscPayloadOther;
+                }
+            }
+            0x07 | 0x18 | 0x1a => {
+                self.state = BlockMarkScanState::Ground;
+            }
+            0x1b => {
+                self.state = BlockMarkScanState::Escape;
+            }
+            _ => {
+                if self.code_buf.len() < BLOCK_MARK_SCAN_CODE_CAP {
+                    self.code_buf.push(byte);
+                } else {
+                    self.state = BlockMarkScanState::Ground;
+                }
+            }
+        }
+        None
+    }
+
+    fn feed_osc_payload_byte(&mut self, byte: u8) -> Option<BlockMark> {
+        match byte {
+            0x07 => {
+                let mark = Self::parse_payload(&self.payload_buf);
+                self.state = BlockMarkScanState::Ground;
+                mark
+            }
+            0x18 | 0x1a => {
+                self.state = BlockMarkScanState::Ground;
+                None
+            }
+            0x1b => {
+                self.state = BlockMarkScanState::OscPayloadEscape;
+                None
+            }
+            _ => {
+                if self.payload_buf.len() < BLOCK_MARK_SCAN_PAYLOAD_CAP {
+                    self.payload_buf.push(byte);
+                } else {
+                    self.state = BlockMarkScanState::Ground;
+                }
+                None
+            }
+        }
+    }
+
+    fn feed_osc_payload_escape_byte(&mut self, byte: u8) -> Option<BlockMark> {
+        let mark = if byte == b'\\' {
+            Self::parse_payload(&self.payload_buf)
+        } else if byte == b']' {
+            self.code_buf.clear();
+            self.state = BlockMarkScanState::OscCode;
+            return None;
+        } else {
+            None
+        };
+        self.state = if byte == 0x1b {
+            BlockMarkScanState::Escape
+        } else {
+            BlockMarkScanState::Ground
+        };
+        mark
+    }
+
+    fn parse_payload(payload: &[u8]) -> Option<BlockMark> {
+        let text = str::from_utf8(payload).ok()?;
+        let mut parts = text.split(';');
+        match parts.next()? {
+            "A" => Some(BlockMark::PromptStart),
+            "B" => Some(BlockMark::CommandStart),
+            "C" => Some(BlockMark::CommandExecuted),
+            "D" => {
+                let exit_code = parts.next().and_then(|value| value.parse::<i32>().ok());
+                Some(BlockMark::CommandFinished(exit_code))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl EventListener for TermEventSink {
     fn send_event(&self, event: Event) {
         match event {
@@ -369,6 +554,8 @@ pub struct Vt {
     title: Option<String>,
     agent_status: AgentStatus,
     agent_status_scanner: AgentStatusScanner,
+    block_mark_scanner: BlockMarkScanner,
+    blocks: Vec<Block>,
 }
 
 impl Vt {
@@ -387,6 +574,8 @@ impl Vt {
             title: None,
             agent_status: AgentStatus::default(),
             agent_status_scanner: AgentStatusScanner::default(),
+            block_mark_scanner: BlockMarkScanner::default(),
+            blocks: Vec::new(),
         }
     }
 
@@ -394,9 +583,86 @@ impl Vt {
     /// sequences split across calls; the underlying parser carries decoder
     /// state between calls.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+        let mut cursor = 0usize;
+        for (idx, &byte) in bytes.iter().enumerate() {
+            if let Some(mark) = self.block_mark_scanner.feed_byte(byte) {
+                self.parser.advance(&mut self.term, &bytes[cursor..=idx]);
+                cursor = idx + 1;
+                self.apply_block_mark(mark);
+            }
+        }
+        self.parser.advance(&mut self.term, &bytes[cursor..]);
         self.title = self.events.title.borrow().clone();
         self.agent_status_scanner.feed(bytes, &mut self.agent_status);
+    }
+
+    fn current_absolute_cursor_line(&self) -> i64 {
+        let grid = self.term.grid();
+        grid.cursor.point.line.0 as i64 + grid.history_size() as i64
+    }
+
+    fn apply_block_mark(&mut self, mark: BlockMark) {
+        match mark {
+            BlockMark::PromptStart => {
+                let abs = self.current_absolute_cursor_line();
+                if let Some(last) = self.blocks.last_mut()
+                    && last.in_progress
+                {
+                    last.end_line = Some(abs);
+                    last.in_progress = false;
+                }
+                self.blocks.push(Block {
+                    start_line: abs,
+                    end_line: None,
+                    exit_code: None,
+                    in_progress: true,
+                });
+                if self.blocks.len() > MAX_TRACKED_BLOCKS {
+                    self.blocks.remove(0);
+                }
+            }
+            BlockMark::CommandStart | BlockMark::CommandExecuted => {}
+            BlockMark::CommandFinished(exit_code) => {
+                let abs = self.current_absolute_cursor_line();
+                if let Some(last) = self.blocks.last_mut()
+                    && last.in_progress
+                {
+                    last.end_line = Some(abs);
+                    last.exit_code = exit_code;
+                    last.in_progress = false;
+                }
+            }
+        }
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    pub fn block_viewport_line(&self, absolute_line: i64) -> Option<u16> {
+        let grid = self.term.grid();
+        let history_size = grid.history_size() as i64;
+        let display_offset = grid.display_offset() as i64;
+        let viewport_line = absolute_line - history_size + display_offset;
+        if viewport_line < 0 {
+            return None;
+        }
+        let viewport_line = viewport_line as usize;
+        if viewport_line >= grid.screen_lines() {
+            return None;
+        }
+        Some(viewport_line as u16)
+    }
+
+    pub fn block_divider_rows(&self) -> Vec<(u16, Option<i32>)> {
+        self.blocks
+            .windows(2)
+            .filter_map(|pair| {
+                let (previous, current) = (&pair[0], &pair[1]);
+                self.block_viewport_line(current.start_line)
+                    .map(|row| (row, previous.exit_code))
+            })
+            .collect()
     }
 
     pub fn title(&self) -> Option<&str> {
@@ -590,6 +856,7 @@ impl Vt {
     pub fn clear_scrollback(&mut self) {
         self.term.clear_screen(ClearMode::Saved);
         self.selection_damaged = true;
+        self.blocks.clear();
     }
 
     pub fn set_default_colors(&mut self, fg: Rgb, bg: Rgb) {
