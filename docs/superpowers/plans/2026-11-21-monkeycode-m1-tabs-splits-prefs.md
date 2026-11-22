@@ -173,10 +173,10 @@
 - Modify: `monkeycode_renderer/src/lib.rs` (dibujar el cursor según la forma: Block ya existe, Beam = quad angosto a la izquierda de la celda, Underline = quad fino abajo, mismo mecanismo que ya usa el subrayado de Task 19)
 
 **Steps:**
-- [ ] Step 1: confirmar contra el source vendoreado real qué tipo trackea la forma de cursor y si DECSCUSR ya actualiza ese estado sin cambios (probable, es parsing estándar de `vte`) o si falta cablear algo.
-- [ ] Step 2: wrapper en `Vt` + pintar las 3 formas en el renderer.
-- [ ] Step 3: tests — feed de la secuencia DECSCUSR real para cada forma, el renderer dibuja el quad correcto por forma.
-- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: confirmar contra el source vendoreado real qué tipo trackea la forma de cursor y si DECSCUSR ya actualiza ese estado sin cambios (probable, es parsing estándar de `vte`) o si falta cablear algo.
+- [x] Step 2: wrapper en `Vt` + pintar las 3 formas en el renderer.
+- [x] Step 3: tests — feed de la secuencia DECSCUSR real para cada forma, el renderer dibuja el quad correcto por forma.
+- [x] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 5: verificación manual (Nestor, pendiente): abrir `vim`, cambiar entre modo normal/insert, confirmar que el cursor cambia de forma.
 
 **Nota de secuencia:** independiente de todo lo demás de este plan — toca `build_row`/el pintado de cursor, zona de código distinta a la de selección/dim/underline ya existentes. Candidata a correr en paralelo con Task 27/28 (misma familia de cambios chicos en VT+renderer), evaluar colisión de archivo al momento de despachar.
