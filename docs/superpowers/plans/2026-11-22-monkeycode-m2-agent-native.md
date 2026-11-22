@@ -95,6 +95,31 @@
 
 **Nota de secuencia:** depende de Task 33 (agent_status) y Task 34 (blocks) para que `list_panes`/`read_block` tengan datos reales que exponer — va al final. Es la task de mayor riesgo/tamaño de todo M2, candidata a su propia ronda de review dedicada (no solo el ciclo normal implementer→reviewer) dado que es la primera vez que este proyecto abre una superficie de IPC real.
 
+### Task 36: URLs clickeables (pedido explícito de Nestor)
+
+**Contexto:** feature estándar en terminales modernas (Ghostty/Kitty/WezTerm/iTerm2 la tienen) — detectar URLs en el texto de la grilla y permitir abrirlas con click (normalmente Ctrl+click para no interferir con selección normal de texto).
+
+**Riesgo de seguridad real (ya lo advirtió la auditoría — docs/2026-11-21-monkeycode-security-review.md — para cualquier feature que actúe sobre texto no confiable del PTY):**
+- Nunca abrir nada automáticamente — solo ante un click explícito del usuario.
+- Restringir esquemas a `http://`/`https://` por defecto (nunca `file://`, `javascript:`, ni esquemas custom que podrían disparar otra app con efectos no deseados) — un programa malicioso corriendo adentro (ej. `cat` de un archivo con contenido armado) no debería poder hacer que un click "inocente" dispare algo más que abrir un navegador a una URL web.
+- Abrir con `xdg-open` (el mecanismo estándar de Linux que ya respeta la configuración del usuario de qué navegador usar) en un proceso separado, nunca con `sh -c`/interpolación de shell de la URL cruda (evitar inyección de shell si la URL tiene caracteres raros — usar `std::process::Command` con el argumento como string separado, nunca concatenado a un comando de shell).
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (detección de URLs en una fila/rango de celdas — regex o parser simple para `http(s)://` seguido de caracteres válidos de URL hasta el primer whitespace/control char; exponer algo como `Vt::url_at(row, col) -> Option<String>`, función pura sobre el contenido de la grilla, no un escaneo de toda la pantalla en cada frame si se puede evitar con criterio)
+- Modify: `monkeycode/src/main.rs` (Ctrl+click detecta la URL bajo el cursor vía `pixel_to_cell` ya existente + `Vt::url_at`, la abre con `xdg-open` en un proceso separado si el esquema es http/https)
+- Modify: `monkeycode_renderer/src/lib.rs` (opcional, con criterio: subrayado visual de la URL bajo el cursor mientras se mantiene Ctrl — mismo mecanismo de quad que el subrayado de texto ya existente — para que el usuario sepa que ahí hay algo clickeable antes de hacer click)
+
+**Steps:**
+- [ ] Step 1: función pura de detección de URL en un string (celdas de una fila convertidas a texto) — tests con URLs al principio/medio/final de la línea, con texto antes y después, URLs incompletas/malformadas no deben crashear ni matchear basura.
+- [ ] Step 2: `Vt::url_at(row, col)` usando esa función sobre el contenido real de la grilla en esa fila.
+- [ ] Step 3: Ctrl+click en `main.rs` → `xdg-open` del esquema http/https únicamente, vía `std::process::Command::new("xdg-open").arg(url).spawn()` (nunca por shell), ignorando silenciosamente cualquier otro esquema (sin abrir nada, sin crashear).
+- [ ] Step 4 (opcional): subrayado visual con Ctrl sostenido sobre una URL.
+- [ ] Step 5: tests — detección de URL con casos borde (URL pegada a texto, URL con query string/fragmentos `?`/`#`, URL truncada por el ancho de la terminal que sigue en la fila siguiente — decidir con criterio si se soporta cruce de línea o se deja para después, documentarlo), Ctrl+click en texto que no es URL no hace nada, esquema no-http/https nunca dispara `xdg-open`.
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente): `echo https://ejemplo.com` en un pane, Ctrl+click, confirmar que abre el navegador.
+
+**Nota de secuencia:** independiente de Task 35 (socket) — zona de código distinta en su mayoría (detección de URL + click handling vs IPC), bajo riesgo de colisión real.
+
 ## Self-Review
 
 1. **Cobertura:** las 3 piezas que Nestor aprobó explícitamente, en el orden que pidió.
