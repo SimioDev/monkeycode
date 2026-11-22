@@ -30,6 +30,11 @@ const BELL_FLASH_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     b: 0xff,
 };
 const BELL_FLASH_ALPHA: f32 = 0.35;
+const EXTERNAL_INPUT_FLASH_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x9c,
+    g: 0x27,
+    b: 0xb0,
+};
 const AGENT_STATUS_IDLE_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     r: 0x80,
     g: 0x80,
@@ -78,6 +83,7 @@ pub struct PanelView<'a> {
     pub cursor: Option<(u16, u16, monkeycode_vt::CursorShape)>,
     pub damage: monkeycode_vt::Damage,
     pub bell_flash: bool,
+    pub external_input_flash: bool,
     pub focused: bool,
     pub agent_status: monkeycode_vt::AgentStatus,
 }
@@ -1613,6 +1619,25 @@ impl<'window> Renderer<'window> {
                 ndc_size,
                 color: Self::rgb_to_color(BELL_FLASH_COLOR, BELL_FLASH_ALPHA, self.premultiplied_alpha),
             });
+        }
+        for panel in panels.iter().filter(|panel| panel.external_input_flash) {
+            for rect in
+                compute_focus_border_quads(panel.x, panel.y, panel.width, panel.height, FOCUS_BORDER_THICKNESS_PX)
+            {
+                let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                    rect.0,
+                    rect.1,
+                    rect.2,
+                    rect.3,
+                    self.surface_config.width as f32,
+                    self.surface_config.height as f32,
+                );
+                bg_instances.push(QuadInstance {
+                    ndc_offset,
+                    ndc_size,
+                    color: Self::rgb_to_color(EXTERNAL_INPUT_FLASH_COLOR, 1.0, self.premultiplied_alpha),
+                });
+            }
         }
         for panel in panels.iter() {
             let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
@@ -3992,6 +4017,15 @@ mod tests {
         ];
         let dividers = compute_dividers(&panels, 100.0, 100.0);
         assert_eq!(dividers.len(), 4);
+    }
+
+    #[test]
+    fn external_input_flash_color_is_distinct_from_agent_status_colors() {
+        assert_ne!(EXTERNAL_INPUT_FLASH_COLOR, AGENT_STATUS_IDLE_COLOR);
+        assert_ne!(EXTERNAL_INPUT_FLASH_COLOR, AGENT_STATUS_WORKING_COLOR);
+        assert_ne!(EXTERNAL_INPUT_FLASH_COLOR, AGENT_STATUS_DONE_COLOR);
+        assert_ne!(EXTERNAL_INPUT_FLASH_COLOR, AGENT_STATUS_BLOCKED_COLOR);
+        assert_ne!(EXTERNAL_INPUT_FLASH_COLOR, AGENT_STATUS_ERROR_COLOR);
     }
 
     #[test]
