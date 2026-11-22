@@ -867,6 +867,73 @@ impl Vt {
     pub fn bell_rung(&mut self) -> bool {
         self.events.bell.replace(false)
     }
+
+    pub fn url_at(&self, row: u16, col: u16) -> Option<String> {
+        let (screen_lines, cols) = {
+            let grid = self.term.grid();
+            (grid.screen_lines(), grid.columns())
+        };
+        if row as usize >= screen_lines || cols == 0 {
+            return None;
+        }
+        let mut line = String::with_capacity(cols);
+        for c in 0..cols as u16 {
+            let cell = self.cell(row, c);
+            line.push(if cell.wide_spacer { ' ' } else { cell.c });
+        }
+        url_in_text(&line, col as usize)
+    }
+}
+
+const URL_SCHEMES: [&str; 2] = ["https://", "http://"];
+const URL_TRAILING_TRIM: &str = ".,;:!?'\"";
+
+fn is_url_body_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-._~:/?#@!$&'*+,;=%".contains(c)
+}
+
+fn find_url_matches(text: &str) -> Vec<(usize, usize, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut matches = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let scheme_len = URL_SCHEMES.iter().find_map(|scheme| {
+            let scheme_chars: Vec<char> = scheme.chars().collect();
+            if chars[i..].starts_with(scheme_chars.as_slice()) {
+                Some(scheme_chars.len())
+            } else {
+                None
+            }
+        });
+        let Some(scheme_len) = scheme_len else {
+            i += 1;
+            continue;
+        };
+        let host_start = i + scheme_len;
+        let mut end = host_start;
+        while end < chars.len() && is_url_body_char(chars[end]) {
+            end += 1;
+        }
+        let mut trimmed_end = end;
+        while trimmed_end > host_start && URL_TRAILING_TRIM.contains(chars[trimmed_end - 1]) {
+            trimmed_end -= 1;
+        }
+        if trimmed_end > host_start {
+            let url: String = chars[i..trimmed_end].iter().collect();
+            matches.push((i, trimmed_end, url));
+            i = trimmed_end;
+        } else {
+            i += scheme_len;
+        }
+    }
+    matches
+}
+
+fn url_in_text(text: &str, col: usize) -> Option<String> {
+    find_url_matches(text)
+        .into_iter()
+        .find(|(start, end, _)| col >= *start && col < *end)
+        .map(|(_, _, url)| url)
 }
 
 fn resolve_color(color: Color, default_fg: Rgb, default_bg: Rgb) -> Rgb {
@@ -966,5 +1033,99 @@ fn named_color_for_index(index: u8) -> NamedColor {
         13 => NamedColor::BrightMagenta,
         14 => NamedColor::BrightCyan,
         _ => NamedColor::BrightWhite,
+    }
+}
+
+#[cfg(test)]
+mod url_detection_tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_url_at_the_start_of_the_line() {
+        assert_eq!(
+            url_in_text("https://example.com is the site", 0),
+            Some("https://example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn finds_a_url_in_the_middle_of_the_line() {
+        let text = "check out https://example.com/path for details";
+        let col = text.find("https").unwrap();
+        assert_eq!(
+            url_in_text(text, col),
+            Some("https://example.com/path".to_string())
+        );
+    }
+
+    #[test]
+    fn finds_a_url_at_the_end_of_the_line() {
+        let text = "the site is https://example.com";
+        let col = text.find("https").unwrap();
+        assert_eq!(url_in_text(text, col), Some("https://example.com".to_string()));
+    }
+
+    #[test]
+    fn a_column_outside_any_url_match_returns_none() {
+        assert_eq!(url_in_text("hello world", 2), None);
+        assert_eq!(url_in_text("", 0), None);
+    }
+
+    #[test]
+    fn trims_trailing_sentence_punctuation() {
+        assert_eq!(
+            url_in_text("visit https://example.com.", 6),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(
+            url_in_text("is this it? https://example.com!", 12),
+            Some("https://example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn keeps_query_strings_and_fragments() {
+        let text = "https://example.com/search?q=a&b=2#section";
+        assert_eq!(url_in_text(text, 0), Some(text.to_string()));
+    }
+
+    #[test]
+    fn a_bare_scheme_with_no_host_is_not_a_match() {
+        assert_eq!(url_in_text("https://", 0), None);
+        assert_eq!(url_in_text("see https:// nothing here", 4), None);
+    }
+
+    #[test]
+    fn only_http_and_https_schemes_are_ever_matched() {
+        assert_eq!(url_in_text("file:///etc/passwd", 0), None);
+        assert_eq!(url_in_text("javascript:alert(1)", 0), None);
+        assert_eq!(url_in_text("mailto:a@b.com", 0), None);
+        assert_eq!(url_in_text("ftp://example.com", 0), None);
+    }
+
+    #[test]
+    fn a_url_wrapped_in_parentheses_does_not_swallow_the_closing_paren() {
+        assert_eq!(
+            url_in_text("(https://example.com)", 1),
+            Some("https://example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn picks_the_url_that_actually_contains_the_requested_column() {
+        let text = "https://a.example and https://b.example";
+        let second_start = text.rfind("https").unwrap();
+        assert_eq!(
+            url_in_text(text, second_start),
+            Some("https://b.example".to_string())
+        );
+        assert_eq!(url_in_text(text, second_start - 1), None);
+    }
+
+    #[test]
+    fn never_panics_on_malformed_or_unicode_input() {
+        assert_eq!(url_in_text("😀😀😀 https://example.com 🎉", 100), None);
+        let _ = url_in_text("https://exámple.com", 0);
+        let _ = url_in_text(&"a".repeat(10_000), 9_999);
     }
 }

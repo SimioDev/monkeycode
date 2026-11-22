@@ -134,6 +134,17 @@ fn read_clipboard(clipboard: &mut Option<arboard::Clipboard>) -> Option<String> 
     clipboard_handle(clipboard)?.get_text().ok()
 }
 
+fn is_openable_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn open_url_in_browser(url: &str) {
+    if !is_openable_url(url) {
+        return;
+    }
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
 const MENU_ITEM_HEIGHT_SCALE: f32 = 1.6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1423,6 +1434,12 @@ impl ApplicationHandler for App {
                         ElementState::Pressed => {
                             let (row, col, edge) =
                                 pixel_to_cell(x, y, self.cell_size, pane.rows, pane.cols);
+                            if self.modifiers.control_key() {
+                                if let Some(url) = pane.vt.url_at(row, col) {
+                                    open_url_in_browser(&url);
+                                }
+                                return;
+                            }
                             if self.modifiers.shift_key() && pane.vt.has_selection() {
                                 pane.vt.update_selection(row, col, edge);
                             } else {
@@ -2138,6 +2155,27 @@ mod key_event_tests {
         assert!(menu.x >= 0.0);
     }
 
+}
+
+#[cfg(test)]
+mod link_open_tests {
+    use super::*;
+
+    #[test]
+    fn allows_http_and_https() {
+        assert!(is_openable_url("https://example.com"));
+        assert!(is_openable_url("http://example.com"));
+    }
+
+    #[test]
+    fn rejects_every_other_scheme() {
+        assert!(!is_openable_url("file:///etc/passwd"));
+        assert!(!is_openable_url("javascript:alert(1)"));
+        assert!(!is_openable_url("mailto:a@b.com"));
+        assert!(!is_openable_url("ftp://example.com"));
+        assert!(!is_openable_url(""));
+        assert!(!is_openable_url("not a url at all"));
+    }
 }
 
 #[cfg(test)]
