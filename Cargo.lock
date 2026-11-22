@@ -1604,6 +1604,7 @@ dependencies = [
  "monkeycode_config",
  "monkeycode_vt",
  "pollster",
+ "ttf-parser",
  "wgpu",
  "winit",
 ]

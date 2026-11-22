@@ -146,7 +146,7 @@ pub struct GlyphCache {
     last_used: Vec<u64>,
     tick: u64,
     evicted_this_pass: bool,
-    nerd_font_families: Option<Vec<String>>,
+    fallback_families_by_char: HashMap<char, Vec<String>>,
 }
 
 #[repr(C)]
@@ -834,15 +834,21 @@ impl<'window> Renderer<'window> {
         })
     }
 
-    fn find_nerd_font_fallback_families(db: &glyphon::fontdb::Database) -> Vec<String> {
+    fn face_has_char(db: &glyphon::fontdb::Database, face_id: glyphon::fontdb::ID, c: char) -> bool {
+        db.with_face_data(face_id, |data, face_index| {
+            ttf_parser::Face::parse(data, face_index)
+                .ok()
+                .and_then(|face| face.glyph_index(c))
+                .is_some()
+        })
+        .unwrap_or(false)
+    }
+
+    fn find_fallback_families_for_char(db: &glyphon::fontdb::Database, c: char) -> Vec<String> {
         let mut names: Vec<String> = db
             .faces()
-            .filter_map(|face| {
-                face.families
-                    .iter()
-                    .find(|(name, _)| name.to_lowercase().contains("nerd font"))
-                    .map(|(name, _)| name.clone())
-            })
+            .filter(|face| Self::face_has_char(db, face.id, c))
+            .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
             .collect();
         names.sort();
         names.dedup();
@@ -873,21 +879,20 @@ impl<'window> Renderer<'window> {
         let mut rasterized = Self::rasterize_char(c, font_system, swash_cache, metrics, attrs);
 
         if rasterized.is_none() {
-            if glyph_cache.nerd_font_families.is_none() {
-                let families = Self::find_nerd_font_fallback_families(font_system.db());
-                glyph_cache.nerd_font_families = Some(families);
-            }
-            if let Some(families) = glyph_cache.nerd_font_families.as_ref() {
-                for family_name in families {
-                    let fallback_attrs = glyphon::Attrs::new()
-                        .family(glyphon::Family::Name(family_name.as_str()))
-                        .weight(attrs.weight)
-                        .style(attrs.style);
-                    rasterized =
-                        Self::rasterize_char(c, font_system, swash_cache, metrics, &fallback_attrs);
-                    if rasterized.is_some() {
-                        break;
-                    }
+            let families = glyph_cache
+                .fallback_families_by_char
+                .entry(c)
+                .or_insert_with(|| Self::find_fallback_families_for_char(font_system.db(), c))
+                .clone();
+            for family_name in &families {
+                let fallback_attrs = glyphon::Attrs::new()
+                    .family(glyphon::Family::Name(family_name.as_str()))
+                    .weight(attrs.weight)
+                    .style(attrs.style);
+                rasterized =
+                    Self::rasterize_char(c, font_system, swash_cache, metrics, &fallback_attrs);
+                if rasterized.is_some() {
+                    break;
                 }
             }
         }
@@ -3485,7 +3490,10 @@ mod tests {
             &attrs,
         );
         assert!(first.is_some());
-        let families_after_first_lookup = glyph_cache.nerd_font_families.clone();
+        let families_after_first_lookup = glyph_cache
+            .fallback_families_by_char
+            .get(&NERD_FONT_GEAR_ICON)
+            .cloned();
         assert!(families_after_first_lookup.is_some());
 
         let second = Renderer::glyph_id_for_char(
@@ -3499,19 +3507,22 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(glyph_cache.entries.len(), 1);
-        assert_eq!(glyph_cache.nerd_font_families, families_after_first_lookup);
+        assert_eq!(
+            glyph_cache.fallback_families_by_char.get(&NERD_FONT_GEAR_ICON).cloned(),
+            families_after_first_lookup
+        );
     }
 
     #[test]
-    fn glyph_id_for_char_degrades_gracefully_with_no_nerd_font_installed() {
+    fn glyph_id_for_char_degrades_gracefully_with_no_fallback_font_installed() {
         let mut font_system = glyphon::FontSystem::new();
         let metrics = glyphon::Metrics::new(16.0, 20.0);
         let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
         let mut swash_cache = glyphon::SwashCache::new();
-        let mut glyph_cache = GlyphCache {
-            nerd_font_families: Some(Vec::new()),
-            ..GlyphCache::default()
-        };
+        let mut glyph_cache = GlyphCache::default();
+        glyph_cache
+            .fallback_families_by_char
+            .insert(NERD_FONT_GEAR_ICON, Vec::new());
 
         let id = Renderer::glyph_id_for_char(
             &mut glyph_cache,
@@ -3551,6 +3562,96 @@ mod tests {
             .expect("a resolved glyph id must have a cached entry");
         assert!(entry.width > 0);
         assert!(entry.height > 0);
+    }
+
+    const CJK_CHARACTER: char = '\u{4f60}';
+    const EMOJI_CHARACTER: char = '\u{1f680}';
+
+    #[test]
+    fn glyph_id_for_char_falls_back_to_a_cjk_font_for_a_cjk_character() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            CJK_CHARACTER,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        let id = id.expect("a charset-based fallback should resolve a real glyph for this CJK character");
+        let entry = glyph_cache.entries[id as usize]
+            .as_ref()
+            .expect("a resolved glyph id must have a cached entry");
+        assert!(entry.width > 0);
+        assert!(entry.height > 0);
+    }
+
+    #[test]
+    fn glyph_id_for_char_falls_back_to_an_emoji_font_for_an_emoji_character() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            EMOJI_CHARACTER,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        let id = id.expect("a charset-based fallback should resolve a real glyph for this emoji");
+        let entry = glyph_cache.entries[id as usize]
+            .as_ref()
+            .expect("a resolved glyph id must have a cached entry");
+        assert!(entry.width > 0);
+        assert!(entry.height > 0);
+    }
+
+    #[test]
+    fn glyph_id_for_char_degrades_gracefully_with_no_cjk_font_installed() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+        glyph_cache
+            .fallback_families_by_char
+            .insert(CJK_CHARACTER, Vec::new());
+
+        let id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            CJK_CHARACTER,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+        );
+
+        assert_eq!(id, None);
+    }
+
+    #[test]
+    fn find_fallback_families_for_char_is_specific_to_the_requested_character() {
+        let font_system = glyphon::FontSystem::new();
+
+        let cjk_families =
+            Renderer::find_fallback_families_for_char(font_system.db(), CJK_CHARACTER);
+        let emoji_families =
+            Renderer::find_fallback_families_for_char(font_system.db(), EMOJI_CHARACTER);
+
+        assert!(!cjk_families.is_empty());
+        assert!(!emoji_families.is_empty());
+        assert_ne!(cjk_families, emoji_families);
     }
 
     #[test]
