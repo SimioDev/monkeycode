@@ -264,11 +264,11 @@
 - Modify: `monkeycode_config/src/lib.rs` (`Theme.focus_border_color`, default razonable — algo con contraste real contra el `divider_color` ya existente de Task 21, para que se note la diferencia entre "borde entre paneles" y "este panel tiene foco")
 
 **Steps:**
-- [ ] Step 1: `focused: bool` en `PanelView` + borde de foco en el renderer (reusar el mecanismo de quad del divisor de Task 21, 4 quads delgados en los 4 bordes del panel en vez de 1).
-- [ ] Step 2: reparto de ancho de tabs — función pura `distribute_tab_widths(available_width, label_widths, min_width) -> Vec<f32>` (testeable sin GPU: 1 tab ocupa todo el ancho menos el botón "+", 2 tabs lo reparten mitad y mitad si ambos labels entran, N tabs con un label muy largo no aplastan a las demás por debajo del mínimo).
-- [ ] Step 3: `Theme.focus_border_color` + default, wireado igual que `divider_color`.
-- [ ] Step 4: tests — borde de foco solo en el panel correcto quando hay 2+, nunca cuando hay 1 solo panel (no tiene sentido con 1 solo); reparto de ancho con 1/2/3 tabs y con un label desproporcionadamente largo.
-- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: `focused: bool` en `PanelView` + borde de foco en el renderer (reusar el mecanismo de quad del divisor de Task 21, 4 quads delgados en los 4 bordes del panel en vez de 1).
+- [x] Step 2: reparto de ancho de tabs — función pura `distribute_tab_widths(available_width, label_widths, min_width) -> Vec<f32>` (testeable sin GPU: 1 tab ocupa todo el ancho menos el botón "+", 2 tabs lo reparten mitad y mitad si ambos labels entran, N tabs con un label muy largo no aplastan a las demás por debajo del mínimo).
+- [x] Step 3: `Theme.focus_border_color` + default, wireado igual que `divider_color`.
+- [x] Step 4: tests — borde de foco solo en el panel correcto quando hay 2+, nunca cuando hay 1 solo panel (no tiene sentido con 1 solo); reparto de ancho con 1/2/3 tabs y con un label desproporcionadamente largo.
+- [x] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 6: verificación manual (Nestor, pendiente): split y confirmar que se ve claro cuál panel tiene el foco; abrir 2-3 tabs y confirmar que reparten el espacio como Terminator.
 
 **Nota de secuencia:** independiente en los hechos de Task 23 (menú)/25 (título)/28 (bell) salvo que las 3 tocan zonas de `main.rs`/renderer que pueden solaparse en el merge — despachar después de que esas 3 cierren para no multiplicar conflictos de 4 agentes simultáneos sobre el mismo archivo.
