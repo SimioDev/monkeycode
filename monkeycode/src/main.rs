@@ -1,5 +1,6 @@
 mod control_socket;
 mod layout;
+mod saved_layouts;
 mod session;
 
 use std::collections::HashMap;
@@ -627,6 +628,7 @@ struct App {
     preferences_open: bool,
     preferences_dirty: bool,
     preferences_section: PreferencesSection,
+    layout_name_input: String,
     about_icon_texture: Option<egui::TextureHandle>,
     clipboard: Option<arboard::Clipboard>,
     window_title: String,
@@ -672,6 +674,7 @@ impl App {
             preferences_open: false,
             preferences_dirty: false,
             preferences_section: PreferencesSection::default(),
+            layout_name_input: String::new(),
             about_icon_texture: None,
             clipboard: None,
             window_title: DEFAULT_WINDOW_TITLE.to_string(),
@@ -804,6 +807,11 @@ impl App {
         let mut selection = [fallback_selection.r, fallback_selection.g, fallback_selection.b];
         let mut should_close = false;
         let mut section = self.preferences_section;
+        let mut layout_name_input = self.layout_name_input.clone();
+        let layouts_dir = layouts_dir_for(&self.config_path);
+        let saved_layout_names = saved_layouts::list_layout_names(&layouts_dir);
+        let mut save_layout_requested = false;
+        let mut load_layout_requested: Option<String> = None;
 
         let about_icon_texture = self.about_icon_texture.get_or_insert_with(|| {
             ctx.load_texture(
@@ -878,9 +886,36 @@ impl App {
                             PreferencesSection::Layouts => {
                                 ui.heading("Layouts");
                                 ui.label(
-                                    "Saving and restoring tab/split layouts is not implemented \
-                                     yet (planned for Task 39).",
+                                    "Saves the structure of your tabs and splits, and each \
+                                     pane's working directory. Loading a layout opens it as \
+                                     new tabs - it cannot restore shell history or a running \
+                                     program, only where things were and what was divided \
+                                     how.",
                                 );
+                                ui.horizontal(|ui| {
+                                    ui.label("Name");
+                                    ui.text_edit_singleline(&mut layout_name_input);
+                                    let can_save = !layout_name_input.trim().is_empty();
+                                    if ui
+                                        .add_enabled(can_save, egui::Button::new("Save current layout"))
+                                        .clicked()
+                                    {
+                                        save_layout_requested = true;
+                                    }
+                                });
+                                ui.separator();
+                                if saved_layout_names.is_empty() {
+                                    ui.label("No saved layouts yet.");
+                                } else {
+                                    for name in &saved_layout_names {
+                                        ui.horizontal(|ui| {
+                                            ui.label(name);
+                                            if ui.button("Load").clicked() {
+                                                load_layout_requested = Some(name.clone());
+                                            }
+                                        });
+                                    }
+                                }
                             }
                             PreferencesSection::Keybindings => {
                                 ui.heading("Keybindings");
@@ -930,8 +965,19 @@ impl App {
         });
 
         self.preferences_section = section;
+        self.layout_name_input = layout_name_input;
 
         renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
+
+        if save_layout_requested {
+            let name = self.layout_name_input.trim().to_string();
+            if !name.is_empty() {
+                self.save_current_layout_as(name);
+            }
+        }
+        if let Some(name) = load_layout_requested {
+            self.load_saved_layout(&name);
+        }
 
         let new_font_size = monkeycode_config::clamp_font_size(font_size);
         if new_font_size != self.config.font_size {
@@ -1195,6 +1241,50 @@ impl App {
         self.active_tab = self.tabs.len() - 1;
         self.layout_dirty = true;
         self.relayout_active_tab_to_window();
+    }
+
+    fn layouts_dir(&self) -> PathBuf {
+        layouts_dir_for(&self.config_path)
+    }
+
+    fn save_current_layout_as(&mut self, name: String) {
+        let layout = saved_layouts::capture_layout(name, &self.tabs, &|id| {
+            self.panes.get(&id).and_then(|pane| pane.vt.cwd()).map(str::to_string)
+        });
+        let _ = saved_layouts::save_layout(&self.layouts_dir(), &layout);
+    }
+
+    fn load_saved_layout(&mut self, name: &str) {
+        let dir = self.layouts_dir();
+        let Ok(saved) = saved_layouts::load_layout(&dir, name) else {
+            return;
+        };
+        let (rows, cols) = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| tab.focused)
+            .and_then(|id| self.panes.get(&id))
+            .map(|pane| (pane.rows, pane.cols))
+            .unwrap_or((24, 80));
+        let first_new_index = self.tabs.len();
+        for saved_tab in &saved.tabs {
+            let Ok(tab) = saved_layouts::spawn_tab(
+                saved_tab,
+                rows,
+                cols,
+                &self.config,
+                &mut self.next_pane_id,
+                &mut self.panes,
+            ) else {
+                break;
+            };
+            self.tabs.push(tab);
+        }
+        if self.tabs.len() > first_new_index {
+            self.active_tab = first_new_index;
+            self.layout_dirty = true;
+            self.relayout_active_tab_to_window();
+        }
     }
 
     fn toggle_broadcast(&mut self) {
@@ -2043,6 +2133,13 @@ fn dirs_config_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config/monkeycode/monkeycode.toml"))
 }
 
+fn layouts_dir_for(config_path: &std::path::Path) -> PathBuf {
+    config_path
+        .parent()
+        .map(|parent| parent.join("layouts"))
+        .unwrap_or_else(|| PathBuf::from("layouts"))
+}
+
 #[cfg(test)]
 mod key_event_tests {
     use super::*;
@@ -2697,6 +2794,37 @@ mod app_wiring_tests {
             }
             SplitNode::Leaf(_) => panic!("expected the root to become a split after split_focused"),
         }
+    }
+
+    #[test]
+    fn save_and_load_layout_round_trips_the_split_structure_as_new_tabs() {
+        let config_dir =
+            std::env::temp_dir().join(format!("monkeycode-layout-apptest-{}", std::process::id()));
+        let config_path = config_dir.join("monkeycode.toml");
+        let mut app = App::new(Config::default(), config_path);
+
+        app.split_focused(Orientation::Horizontal);
+        assert_eq!(app.tabs[0].panes.len(), 2);
+
+        app.save_current_layout_as("app-level-test".to_string());
+        let names = saved_layouts::list_layout_names(&app.layouts_dir());
+        assert!(names.contains(&"app-level-test".to_string()));
+
+        let tabs_before = app.tabs.len();
+        app.load_saved_layout("app-level-test");
+
+        assert_eq!(app.tabs.len(), tabs_before + 1);
+        assert_eq!(app.active_tab, tabs_before);
+        assert_eq!(app.tabs[app.active_tab].panes.len(), 2);
+        match &app.tabs[app.active_tab].root {
+            SplitNode::Split { orientation, children } => {
+                assert_eq!(*orientation, Orientation::Horizontal);
+                assert_eq!(children.len(), 2);
+            }
+            SplitNode::Leaf(_) => panic!("expected the restored tab's root to be a split"),
+        }
+
+        let _ = std::fs::remove_dir_all(&config_dir);
     }
 
     #[test]
