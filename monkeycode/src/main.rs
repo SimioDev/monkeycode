@@ -257,7 +257,6 @@ fn new_tab_button_width(cell_width: f32) -> f32 {
     cell_width * NEW_TAB_BUTTON_WIDTH_SCALE
 }
 
-#[allow(dead_code)]
 fn tab_label_width(cell_width: f32, label: &str) -> f32 {
     label.chars().count() as f32 * cell_width + cell_width
 }
@@ -282,7 +281,6 @@ fn build_tab_bar(tabs: &[Tab], window_width: f32, cell_width: f32, cell_height: 
     }
 }
 
-#[allow(dead_code)]
 fn tab_bar_new_tab_button_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> bool {
     let mx = mouse_x as f32;
     let my = mouse_y as f32;
@@ -295,7 +293,6 @@ fn tab_bar_new_tab_button_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> 
         && my < bar.y + bar.height
 }
 
-#[allow(dead_code)]
 fn tab_bar_tab_hit_test(bar: &TabBar, cell_width: f32, mouse_x: f64, mouse_y: f64) -> Option<usize> {
     let mx = mouse_x as f32;
     let my = mouse_y as f32;
@@ -503,6 +500,26 @@ fn key_event_to_bytes(event: &winit::event::KeyEvent) -> Option<Vec<u8>> {
         .map(|text| text.as_bytes().to_vec())
 }
 
+fn window_rect_below_tab_bar(cell_height: f32, width: f32, height: f32) -> PixelRect {
+    let bar_height = tab_bar_height(cell_height);
+    PixelRect {
+        x: 0.0,
+        y: bar_height,
+        width,
+        height: (height - bar_height).max(0.0),
+    }
+}
+
+fn alt_arrow_direction(named: &NamedKey) -> Option<layout::Direction> {
+    match named {
+        NamedKey::ArrowUp => Some(layout::Direction::Up),
+        NamedKey::ArrowDown => Some(layout::Direction::Down),
+        NamedKey::ArrowLeft => Some(layout::Direction::Left),
+        NamedKey::ArrowRight => Some(layout::Direction::Right),
+        _ => None,
+    }
+}
+
 type PanelRenderData = (
     PixelRect,
     Vec<Cell>,
@@ -520,10 +537,14 @@ struct App {
     tabs: Vec<Tab>,
     active_tab: usize,
     panes: HashMap<PaneId, Pane>,
+    next_pane_id: u64,
+    next_tab_number: u64,
+    broadcast_input: bool,
     cell_size: (f32, f32),
     resize_dirty: bool,
     scroll_dirty: bool,
     selection_dirty: bool,
+    layout_dirty: bool,
     modifiers: ModifiersState,
     scale_factor: f64,
     mouse_pos: (f64, f64),
@@ -556,10 +577,14 @@ impl App {
             tabs: vec![tab],
             active_tab: 0,
             panes,
+            next_pane_id: 0,
+            next_tab_number: 1,
+            broadcast_input: false,
             cell_size,
             resize_dirty: false,
             scroll_dirty: false,
             selection_dirty: false,
+            layout_dirty: false,
             modifiers: ModifiersState::empty(),
             scale_factor: 1.0,
             mouse_pos: (0.0, 0.0),
@@ -740,6 +765,215 @@ impl App {
         }
     }
 
+    fn alloc_pane_id(&mut self) -> PaneId {
+        self.next_pane_id += 1;
+        PaneId::new(self.next_pane_id)
+    }
+
+    fn next_tab_label(&mut self) -> String {
+        self.next_tab_number += 1;
+        self.next_tab_number.to_string()
+    }
+
+    fn pane_rects_for_active_tab(&self, width: f32, height: f32) -> HashMap<PaneId, PixelRect> {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return HashMap::new();
+        };
+        let window_rect = window_rect_below_tab_bar(self.cell_size.1, width, height);
+        compute_rects(&tab.root, window_rect, tab.zoomed)
+    }
+
+    fn pane_id_at(&self, x: f64, y: f64, width: f32, height: f32) -> Option<PaneId> {
+        let rects = self.pane_rects_for_active_tab(width, height);
+        layout::hit_test_pane(&rects, x as f32, y as f32)
+            .or_else(|| self.tabs.get(self.active_tab).map(|tab| tab.focused))
+    }
+
+    fn pane_id_under_or_focused(&self, x: f64, y: f64) -> Option<PaneId> {
+        let Some(window) = self.window.as_ref() else {
+            return self.tabs.get(self.active_tab).map(|tab| tab.focused);
+        };
+        let size = window.inner_size();
+        self.pane_id_at(x, y, size.width as f32, size.height as f32)
+    }
+
+    fn focus_pane_at_with_size(&mut self, x: f64, y: f64, width: f32, height: f32) {
+        let rects = self.pane_rects_for_active_tab(width, height);
+        let Some(hit_pane) = layout::hit_test_pane(&rects, x as f32, y as f32) else {
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active_tab)
+            && tab.focused != hit_pane
+        {
+            tab.focused = hit_pane;
+            self.layout_dirty = true;
+        }
+    }
+
+    fn focus_pane_at(&mut self, x: f64, y: f64) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let size = window.inner_size();
+        self.focus_pane_at_with_size(x, y, size.width as f32, size.height as f32);
+    }
+
+    fn handle_tab_bar_click_with_width(&mut self, x: f64, y: f64, width: f32) {
+        let bar = build_tab_bar(&self.tabs, width, self.cell_size.0, self.cell_size.1);
+        if tab_bar_new_tab_button_hit_test(&bar, x, y) {
+            self.new_tab();
+            return;
+        }
+        if let Some(index) = tab_bar_tab_hit_test(&bar, self.cell_size.0, x, y)
+            && index != self.active_tab
+        {
+            self.active_tab = index;
+            self.layout_dirty = true;
+        }
+    }
+
+    fn handle_tab_bar_click(&mut self, x: f64, y: f64) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let size = window.inner_size();
+        self.handle_tab_bar_click_with_width(x, y, size.width as f32);
+    }
+
+    fn relayout_active_tab(&mut self, width: f32, height: f32) {
+        let rects = self.pane_rects_for_active_tab(width, height);
+        for (pane_id, rect) in rects {
+            if let Some(pane) = self.panes.get_mut(&pane_id) {
+                let (rows, cols) = size_to_grid(rect.width as u32, rect.height as u32, self.cell_size);
+                if (rows, cols) != (pane.rows, pane.cols) {
+                    pane.rows = rows;
+                    pane.cols = cols;
+                    pane.vt.resize(rows, cols);
+                    pane.pty.resize(rows, cols);
+                }
+            }
+        }
+    }
+
+    fn relayout_active_tab_to_window(&mut self) {
+        if let Some(window) = self.window.as_ref() {
+            let size = window.inner_size();
+            self.relayout_active_tab(size.width as f32, size.height as f32);
+        }
+    }
+
+    fn split_focused(&mut self, orientation: layout::Orientation) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let focused = tab.focused;
+        let (rows, cols) = self
+            .panes
+            .get(&focused)
+            .map(|pane| (pane.rows, pane.cols))
+            .unwrap_or((24, 80));
+        let Ok(new_pane) = Pane::spawn(rows, cols, &self.config) else {
+            return;
+        };
+        let new_id = self.alloc_pane_id();
+        self.panes.insert(new_id, new_pane);
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            self.panes.remove(&new_id);
+            return;
+        };
+        if !tab.root.split(focused, orientation, new_id) {
+            self.panes.remove(&new_id);
+            return;
+        }
+        tab.panes = tab.root.panes();
+        tab.focused = new_id;
+        self.layout_dirty = true;
+        self.relayout_active_tab_to_window();
+    }
+
+    fn close_focused_pane(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let focused = tab.focused;
+        self.close_pane(focused);
+        if self.tabs.is_empty() {
+            event_loop.exit();
+            return;
+        }
+        self.layout_dirty = true;
+        self.relayout_active_tab_to_window();
+    }
+
+    fn toggle_zoom_focused(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let focused = tab.focused;
+        tab.zoomed = layout::toggle_zoom(tab.zoomed, focused);
+        self.layout_dirty = true;
+        self.relayout_active_tab_to_window();
+    }
+
+    fn navigate_focus_with_size(&mut self, direction: layout::Direction, width: f32, height: f32) {
+        let rects = self.pane_rects_for_active_tab(width, height);
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let focused = tab.focused;
+        let Some(next) = layout::navigate(&rects, focused, direction) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        tab.focused = next;
+        self.layout_dirty = true;
+    }
+
+    fn navigate_focus(&mut self, direction: layout::Direction) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let size = window.inner_size();
+        self.navigate_focus_with_size(direction, size.width as f32, size.height as f32);
+    }
+
+    fn new_tab(&mut self) {
+        let current_pane = self.tabs.get(self.active_tab).map(|tab| tab.focused);
+        let (rows, cols) = current_pane
+            .and_then(|id| self.panes.get(&id))
+            .map(|pane| (pane.rows, pane.cols))
+            .unwrap_or((24, 80));
+        let Ok(new_pane) = Pane::spawn(rows, cols, &self.config) else {
+            return;
+        };
+        let pane_id = self.alloc_pane_id();
+        self.panes.insert(pane_id, new_pane);
+        let name = self.next_tab_label();
+        self.tabs.push(Tab::single_pane(name, pane_id));
+        self.active_tab = self.tabs.len() - 1;
+        self.layout_dirty = true;
+        self.relayout_active_tab_to_window();
+    }
+
+    fn toggle_broadcast(&mut self) {
+        self.broadcast_input = !self.broadcast_input;
+        self.layout_dirty = true;
+    }
+
+    fn write_to_tab_panes(&mut self, bytes: &[u8]) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let pane_ids: Vec<PaneId> = tab.panes.clone();
+        for id in pane_ids {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                let _ = pane.pty.write(bytes);
+            }
+        }
+    }
+
     fn pump_pty(&mut self) -> bool {
         let mut dirty = false;
         for pane in self.panes.values_mut() {
@@ -819,13 +1053,7 @@ impl App {
         };
 
         let size = window.inner_size();
-        let bar_height = tab_bar_height(self.cell_size.1);
-        let window_rect = PixelRect {
-            x: 0.0,
-            y: bar_height,
-            width: size.width as f32,
-            height: (size.height as f32 - bar_height).max(0.0),
-        };
+        let window_rect = window_rect_below_tab_bar(self.cell_size.1, size.width as f32, size.height as f32);
         let rects = compute_rects(&tab.root, window_rect, tab.zoomed);
         let mut pane_ids: Vec<PaneId> = rects.keys().copied().collect();
         pane_ids.sort();
@@ -941,29 +1169,7 @@ impl App {
             renderer.resize(width, height);
         }
         self.resize_dirty = true;
-
-        let Some(tab) = self.tabs.get(self.active_tab) else {
-            return;
-        };
-        let bar_height = tab_bar_height(self.cell_size.1);
-        let window_rect = PixelRect {
-            x: 0.0,
-            y: bar_height,
-            width: width as f32,
-            height: (height as f32 - bar_height).max(0.0),
-        };
-        let rects = compute_rects(&tab.root, window_rect, tab.zoomed);
-        for (pane_id, rect) in rects {
-            if let Some(pane) = self.panes.get_mut(&pane_id) {
-                let (rows, cols) = size_to_grid(rect.width as u32, rect.height as u32, self.cell_size);
-                if (rows, cols) != (pane.rows, pane.cols) {
-                    pane.rows = rows;
-                    pane.cols = cols;
-                    pane.vt.resize(rows, cols);
-                    pane.pty.resize(rows, cols);
-                }
-            }
-        }
+        self.relayout_active_tab(width as f32, height as f32);
     }
 }
 
@@ -1039,7 +1245,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+                let (x, y) = self.mouse_pos;
+                let Some(pane_id) = self.pane_id_under_or_focused(x, y) else {
                     return;
                 };
                 let Some(pane) = self.panes.get_mut(&pane_id) else {
@@ -1095,6 +1302,13 @@ impl ApplicationHandler for App {
                         return;
                     }
                     let (x, y) = self.mouse_pos;
+                    if state == ElementState::Pressed {
+                        if y < tab_bar_height(self.cell_size.1) as f64 {
+                            self.handle_tab_bar_click(x, y);
+                            return;
+                        }
+                        self.focus_pane_at(x, y);
+                    }
                     let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
                         return;
                     };
@@ -1136,6 +1350,8 @@ impl ApplicationHandler for App {
                     if self.preferences_open.is_some() {
                         return;
                     }
+                    let (click_x, click_y) = self.mouse_pos;
+                    self.focus_pane_at(click_x, click_y);
                     let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
                         return;
                     };
@@ -1208,13 +1424,42 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if s.eq_ignore_ascii_case("w") {
-                        event_loop.exit();
+                        self.close_focused_pane(event_loop);
                         return;
                     }
                     if s.eq_ignore_ascii_case("p") {
                         self.open_preferences();
                         return;
                     }
+                    if s.eq_ignore_ascii_case("e") {
+                        self.split_focused(layout::Orientation::Vertical);
+                        return;
+                    }
+                    if s.eq_ignore_ascii_case("o") {
+                        self.split_focused(layout::Orientation::Horizontal);
+                        return;
+                    }
+                    if s.eq_ignore_ascii_case("x") {
+                        self.toggle_zoom_focused();
+                        return;
+                    }
+                    if s.eq_ignore_ascii_case("t") {
+                        self.new_tab();
+                        return;
+                    }
+                    if s.eq_ignore_ascii_case("g") {
+                        self.toggle_broadcast();
+                        return;
+                    }
+                }
+                if self.modifiers.alt_key()
+                    && !self.modifiers.control_key()
+                    && !self.modifiers.shift_key()
+                    && let Key::Named(named) = &event.logical_key
+                    && let Some(direction) = alt_arrow_direction(named)
+                {
+                    self.navigate_focus(direction);
+                    return;
                 }
                 if self.modifiers.shift_key()
                     && let Key::Named(named) = &event.logical_key
@@ -1233,7 +1478,11 @@ impl ApplicationHandler for App {
                         pane.vt.scroll(Scroll::Bottom);
                         self.scroll_dirty = true;
                     }
-                    let _ = pane.pty.write(&bytes);
+                    if self.broadcast_input {
+                        self.write_to_tab_panes(&bytes);
+                    } else {
+                        let _ = pane.pty.write(&bytes);
+                    }
                 }
             }
             _ => {}
@@ -1254,12 +1503,14 @@ impl ApplicationHandler for App {
         let selection_dirty = std::mem::take(&mut self.selection_dirty);
         let context_menu_dirty = std::mem::take(&mut self.context_menu_dirty);
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
+        let layout_dirty = std::mem::take(&mut self.layout_dirty);
         if (pty_dirty
             || resize_dirty
             || scroll_dirty
             || selection_dirty
             || context_menu_dirty
-            || preferences_dirty)
+            || preferences_dirty
+            || layout_dirty)
             && let Some(window) = self.window.as_ref()
         {
             window.request_redraw();
@@ -1831,5 +2082,239 @@ mod app_pane_lifecycle_tests {
 
         assert_eq!(app.tabs.len(), before_tabs);
         assert_eq!(app.panes.len(), before_panes);
+    }
+}
+
+#[cfg(test)]
+mod app_wiring_tests {
+    use super::*;
+    use layout::{Direction, Orientation, SplitNode};
+
+    const WINDOW_W: f32 = 800.0;
+    const WINDOW_H: f32 = 600.0;
+
+    fn test_app() -> App {
+        App::new(Config::default(), std::env::temp_dir().join("monkeycode-test-config.toml"))
+    }
+
+    #[test]
+    fn alt_arrow_direction_maps_the_four_arrow_keys() {
+        assert_eq!(alt_arrow_direction(&NamedKey::ArrowUp), Some(Direction::Up));
+        assert_eq!(alt_arrow_direction(&NamedKey::ArrowDown), Some(Direction::Down));
+        assert_eq!(alt_arrow_direction(&NamedKey::ArrowLeft), Some(Direction::Left));
+        assert_eq!(alt_arrow_direction(&NamedKey::ArrowRight), Some(Direction::Right));
+    }
+
+    #[test]
+    fn alt_arrow_direction_ignores_non_arrow_keys() {
+        assert_eq!(alt_arrow_direction(&NamedKey::Enter), None);
+        assert_eq!(alt_arrow_direction(&NamedKey::Escape), None);
+    }
+
+    #[test]
+    fn window_rect_below_tab_bar_reserves_the_tab_bar_strip() {
+        let cell_height = 20.0;
+        let rect = window_rect_below_tab_bar(cell_height, 800.0, 600.0);
+        assert_eq!(rect.x, 0.0);
+        assert_eq!(rect.y, tab_bar_height(cell_height));
+        assert_eq!(rect.width, 800.0);
+        assert_eq!(rect.height, 600.0 - tab_bar_height(cell_height));
+    }
+
+    #[test]
+    fn window_rect_below_tab_bar_never_goes_negative_on_a_tiny_window() {
+        let rect = window_rect_below_tab_bar(20.0, 800.0, 1.0);
+        assert_eq!(rect.height, 0.0);
+    }
+
+    #[test]
+    fn split_focused_adds_a_second_pane_and_focuses_it() {
+        let mut app = test_app();
+        let original_focused = app.tabs[0].focused;
+
+        app.split_focused(Orientation::Vertical);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.panes.len(), 2);
+        assert_eq!(app.tabs[0].panes.len(), 2);
+        assert_ne!(app.tabs[0].focused, original_focused);
+        assert!(app.tabs[0].panes.contains(&original_focused));
+        assert!(app.tabs[0].panes.contains(&app.tabs[0].focused));
+        match &app.tabs[0].root {
+            SplitNode::Split { orientation, children } => {
+                assert_eq!(*orientation, Orientation::Vertical);
+                assert_eq!(children.len(), 2);
+            }
+            SplitNode::Leaf(_) => panic!("expected the root to become a split after split_focused"),
+        }
+    }
+
+    #[test]
+    fn split_focused_then_relayout_gives_both_panes_a_narrower_grid() {
+        let mut app = test_app();
+        let first_id = app.tabs[0].focused;
+
+        app.split_focused(Orientation::Vertical);
+        let second_id = app.tabs[0].focused;
+        app.relayout_active_tab(WINDOW_W, WINDOW_H);
+
+        let first_cols = app.panes[&first_id].cols;
+        let second_cols = app.panes[&second_id].cols;
+        let (_, full_cols) = size_to_grid(WINDOW_W as u32, WINDOW_H as u32, app.cell_size);
+        assert!(first_cols < full_cols);
+        assert!(second_cols < full_cols);
+    }
+
+    #[test]
+    fn toggle_zoom_focused_zooms_in_then_back_out() {
+        let mut app = test_app();
+        app.split_focused(Orientation::Horizontal);
+        let focused = app.tabs[0].focused;
+        assert_eq!(app.tabs[0].zoomed, None);
+
+        app.toggle_zoom_focused();
+        assert_eq!(app.tabs[0].zoomed, Some(focused));
+
+        app.toggle_zoom_focused();
+        assert_eq!(app.tabs[0].zoomed, None);
+    }
+
+    #[test]
+    fn zoomed_pane_rects_collapse_to_a_single_full_size_entry() {
+        let mut app = test_app();
+        app.split_focused(Orientation::Vertical);
+        app.toggle_zoom_focused();
+
+        let rects = app.pane_rects_for_active_tab(WINDOW_W, WINDOW_H);
+        assert_eq!(rects.len(), 1);
+        assert!(rects.contains_key(&app.tabs[0].focused));
+    }
+
+    #[test]
+    fn navigate_focus_moves_between_a_left_and_right_split() {
+        let mut app = test_app();
+        let left_id = app.tabs[0].focused;
+        app.split_focused(Orientation::Vertical);
+        let right_id = app.tabs[0].focused;
+
+        app.navigate_focus_with_size(Direction::Left, WINDOW_W, WINDOW_H);
+        assert_eq!(app.tabs[0].focused, left_id);
+
+        app.navigate_focus_with_size(Direction::Right, WINDOW_W, WINDOW_H);
+        assert_eq!(app.tabs[0].focused, right_id);
+    }
+
+    #[test]
+    fn navigate_focus_with_no_neighbor_leaves_focus_unchanged() {
+        let mut app = test_app();
+        let only_pane = app.tabs[0].focused;
+
+        app.navigate_focus_with_size(Direction::Up, WINDOW_W, WINDOW_H);
+
+        assert_eq!(app.tabs[0].focused, only_pane);
+    }
+
+    #[test]
+    fn pane_id_at_resolves_to_the_pane_under_each_half_of_a_vertical_split() {
+        let mut app = test_app();
+        let left_id = app.tabs[0].focused;
+        app.split_focused(Orientation::Vertical);
+        let right_id = app.tabs[0].focused;
+
+        assert_eq!(app.pane_id_at(1.0, 100.0, WINDOW_W, WINDOW_H), Some(left_id));
+        assert_eq!(
+            app.pane_id_at(WINDOW_W as f64 - 1.0, 100.0, WINDOW_W, WINDOW_H),
+            Some(right_id)
+        );
+    }
+
+    #[test]
+    fn focus_pane_at_with_size_moves_focus_to_the_clicked_pane() {
+        let mut app = test_app();
+        let left_id = app.tabs[0].focused;
+        app.split_focused(Orientation::Vertical);
+        let right_id = app.tabs[0].focused;
+        assert_eq!(app.tabs[0].focused, right_id);
+
+        app.focus_pane_at_with_size(1.0, 100.0, WINDOW_W, WINDOW_H);
+
+        assert_eq!(app.tabs[0].focused, left_id);
+    }
+
+    #[test]
+    fn new_tab_appends_a_tab_and_switches_to_it() {
+        let mut app = test_app();
+
+        app.new_tab();
+
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.panes.len(), 2);
+        assert_eq!(app.tabs[1].name, "2");
+    }
+
+    #[test]
+    fn handle_tab_bar_click_on_the_new_tab_button_opens_a_tab() {
+        let mut app = test_app();
+
+        app.handle_tab_bar_click_with_width(1.0, 1.0, WINDOW_W);
+
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+    }
+
+    #[test]
+    fn handle_tab_bar_click_on_an_existing_tab_activates_it() {
+        let mut app = test_app();
+        app.new_tab();
+        assert_eq!(app.active_tab, 1);
+
+        let bar = build_tab_bar(&app.tabs, WINDOW_W, app.cell_size.0, app.cell_size.1);
+        let first_tab_x = (bar.new_tab_button_width + 1.0) as f64;
+        app.handle_tab_bar_click_with_width(first_tab_x, 1.0, WINDOW_W);
+
+        assert_eq!(app.active_tab, 0);
+    }
+
+    #[test]
+    fn toggle_broadcast_flips_the_flag() {
+        let mut app = test_app();
+        assert!(!app.broadcast_input);
+        app.toggle_broadcast();
+        assert!(app.broadcast_input);
+        app.toggle_broadcast();
+        assert!(!app.broadcast_input);
+    }
+
+    #[test]
+    fn write_to_tab_panes_broadcasts_the_same_bytes_to_every_pane_in_the_active_tab() {
+        let mut app = test_app();
+        let first_id = app.tabs[0].focused;
+        app.split_focused(Orientation::Vertical);
+        let second_id = app.tabs[0].focused;
+        assert_ne!(first_id, second_id);
+
+        app.write_to_tab_panes(b"monkeycode_broadcast_test\n");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut seen_first = false;
+        let mut seen_second = false;
+        let mut buf = [0u8; 4096];
+        while std::time::Instant::now() < deadline && !(seen_first && seen_second) {
+            if let Some(pane) = app.panes.get_mut(&first_id)
+                && let Ok(n) = pane.pty.read(&mut buf)
+                && String::from_utf8_lossy(&buf[..n]).contains("monkeycode_broadcast_test")
+            {
+                seen_first = true;
+            }
+            if let Some(pane) = app.panes.get_mut(&second_id)
+                && let Ok(n) = pane.pty.read(&mut buf)
+                && String::from_utf8_lossy(&buf[..n]).contains("monkeycode_broadcast_test")
+            {
+                seen_second = true;
+            }
+        }
+        assert!(seen_first, "el primer pane nunca vio el input broadcast");
+        assert!(seen_second, "el segundo pane nunca vio el input broadcast");
     }
 }
