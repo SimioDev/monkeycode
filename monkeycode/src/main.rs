@@ -1,3 +1,4 @@
+mod agent_worktree;
 mod control_socket;
 mod layout;
 mod saved_layouts;
@@ -221,6 +222,7 @@ enum MenuAction {
     SplitVertical,
     ClosePane,
     NewTab,
+    NewAgentWorktree,
     Preferences,
 }
 
@@ -235,6 +237,7 @@ impl MenuAction {
             MenuAction::SplitVertical => "Split Vertical",
             MenuAction::ClosePane => "Close Pane",
             MenuAction::NewTab => "New Tab",
+            MenuAction::NewAgentWorktree => "New Agent Worktree…",
             MenuAction::Preferences => "Preferences",
         }
     }
@@ -253,16 +256,18 @@ enum PreferencesSection {
     Global,
     Profiles,
     Layouts,
+    Agents,
     Keybindings,
     Plugins,
     About,
 }
 
 impl PreferencesSection {
-    const ALL: [PreferencesSection; 6] = [
+    const ALL: [PreferencesSection; 7] = [
         PreferencesSection::Global,
         PreferencesSection::Profiles,
         PreferencesSection::Layouts,
+        PreferencesSection::Agents,
         PreferencesSection::Keybindings,
         PreferencesSection::Plugins,
         PreferencesSection::About,
@@ -273,6 +278,7 @@ impl PreferencesSection {
             PreferencesSection::Global => "Global",
             PreferencesSection::Profiles => "Profiles",
             PreferencesSection::Layouts => "Layouts",
+            PreferencesSection::Agents => "Agents",
             PreferencesSection::Keybindings => "Keybindings",
             PreferencesSection::Plugins => "Plugins",
             PreferencesSection::About => "About",
@@ -305,6 +311,7 @@ mod preferences_section_tests {
                 PreferencesSection::Global,
                 PreferencesSection::Profiles,
                 PreferencesSection::Layouts,
+                PreferencesSection::Agents,
                 PreferencesSection::Keybindings,
                 PreferencesSection::Plugins,
                 PreferencesSection::About,
@@ -426,7 +433,7 @@ mod profile_tests {
 }
 
 fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
-    let mut actions = Vec::with_capacity(9);
+    let mut actions = Vec::with_capacity(10);
     if has_selection {
         actions.push(MenuAction::Copy);
     }
@@ -437,6 +444,7 @@ fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
     actions.push(MenuAction::SplitVertical);
     actions.push(MenuAction::ClosePane);
     actions.push(MenuAction::NewTab);
+    actions.push(MenuAction::NewAgentWorktree);
     actions.push(MenuAction::Preferences);
     actions
 }
@@ -966,6 +974,9 @@ struct App {
     keybinding_capture: Option<KeyAction>,
     keybinding_last_swap: Option<(KeyAction, KeyAction)>,
     layout_name_input: String,
+    agent_branch_input: String,
+    agent_task_input: String,
+    agent_worktree_error: Option<String>,
     about_icon_texture: Option<egui::TextureHandle>,
     clipboard: Option<arboard::Clipboard>,
     window_title: String,
@@ -1024,6 +1035,9 @@ impl App {
             keybinding_capture: None,
             keybinding_last_swap: None,
             layout_name_input: String::new(),
+            agent_branch_input: String::new(),
+            agent_task_input: String::new(),
+            agent_worktree_error: None,
             about_icon_texture: None,
             clipboard: None,
             window_title: DEFAULT_WINDOW_TITLE.to_string(),
@@ -1058,6 +1072,10 @@ impl App {
             }
             MenuAction::NewTab => {
                 self.new_tab();
+                return;
+            }
+            MenuAction::NewAgentWorktree => {
+                self.open_agent_worktrees();
                 return;
             }
             MenuAction::Preferences => {
@@ -1103,6 +1121,7 @@ impl App {
             | MenuAction::SplitVertical
             | MenuAction::ClosePane
             | MenuAction::NewTab
+            | MenuAction::NewAgentWorktree
             | MenuAction::Preferences => unreachable!(),
         }
     }
@@ -1219,6 +1238,28 @@ impl App {
         let saved_layout_names = saved_layouts::list_layout_names(&layouts_dir);
         let mut save_layout_requested = false;
         let mut load_layout_requested: Option<String> = None;
+
+        let mut agent_branch_input = self.agent_branch_input.clone();
+        let mut agent_task_input = self.agent_task_input.clone();
+        let agent_worktree_error = self.agent_worktree_error.clone();
+        let focused_pane_cwd_for_agents = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| tab.focused)
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|pane| pane.vt.cwd())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let agent_repo_root = (section == PreferencesSection::Agents)
+            .then(|| agent_worktree::repo_toplevel(&focused_pane_cwd_for_agents))
+            .flatten();
+        let agent_worktrees = agent_repo_root
+            .as_deref()
+            .map(agent_worktree::list_agent_worktrees)
+            .unwrap_or_default();
+        let mut agent_create_requested = false;
+        let mut agent_open_requested: Option<PathBuf> = None;
 
         let profiles = monkeycode_config::list_profiles(&self.profiles_dir);
         let active_profile = self.config.active_profile.clone();
@@ -1383,6 +1424,53 @@ impl App {
                                     }
                                 }
                             }
+                            PreferencesSection::Agents => {
+                                ui.heading("Agents");
+                                ui.label(
+                                    "Creates a git worktree for a new branch, then opens a new \
+                                     tab in it. With a task description, types (but does not \
+                                     run) `claude -p \"...\"` in that tab so you can review it \
+                                     before pressing Enter.",
+                                );
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label("Branch");
+                                    ui.text_edit_singleline(&mut agent_branch_input);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Task (optional)");
+                                    ui.text_edit_singleline(&mut agent_task_input);
+                                });
+                                let can_create = !agent_branch_input.trim().is_empty();
+                                if ui
+                                    .add_enabled(can_create, egui::Button::new("Create worktree + pane"))
+                                    .clicked()
+                                {
+                                    agent_create_requested = true;
+                                }
+                                if let Some(err) = &agent_worktree_error {
+                                    ui.label(format!("Error: {err}"));
+                                }
+                                ui.separator();
+                                if agent_repo_root.is_none() {
+                                    ui.label("The focused pane is not inside a git repository.");
+                                } else if agent_worktrees.is_empty() {
+                                    ui.label("No agent worktrees created yet.");
+                                } else {
+                                    for entry in &agent_worktrees {
+                                        ui.horizontal(|ui| {
+                                            let label = match &entry.branch {
+                                                Some(branch) => format!("{branch} - {}", entry.path.display()),
+                                                None => entry.path.display().to_string(),
+                                            };
+                                            ui.label(label);
+                                            if ui.button("Open pane here").clicked() {
+                                                agent_open_requested = Some(entry.path.clone());
+                                            }
+                                        });
+                                    }
+                                }
+                            }
                             PreferencesSection::Keybindings => {
                                 ui.heading("Keybindings");
                                 ui.label(
@@ -1503,6 +1591,8 @@ impl App {
             self.config.keybindings = keybindings_draft;
         }
         self.layout_name_input = layout_name_input;
+        self.agent_branch_input = agent_branch_input;
+        self.agent_task_input = agent_task_input;
 
         renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
 
@@ -1514,6 +1604,14 @@ impl App {
         }
         if let Some(name) = load_layout_requested {
             self.load_saved_layout(&name);
+        }
+        if agent_create_requested {
+            let branch = self.agent_branch_input.trim().to_string();
+            let task = self.agent_task_input.trim().to_string();
+            self.request_agent_worktree(&branch, &task);
+        }
+        if let Some(path) = agent_open_requested {
+            self.open_pane_for_worktree(path, "");
         }
 
         let new_font_size = monkeycode_config::clamp_font_size(font_size);
@@ -1973,6 +2071,63 @@ impl App {
             self.layout_dirty = true;
             self.relayout_active_tab_to_window();
         }
+    }
+
+    fn open_agent_worktrees(&mut self) {
+        self.preferences_section = PreferencesSection::Agents;
+        self.open_preferences();
+    }
+
+    fn focused_pane_cwd(&self) -> PathBuf {
+        self.tabs
+            .get(self.active_tab)
+            .map(|tab| tab.focused)
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|pane| pane.vt.cwd())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn request_agent_worktree(&mut self, branch: &str, task_description: &str) {
+        self.agent_worktree_error = None;
+        let start_dir = self.focused_pane_cwd();
+        match agent_worktree::create_agent_worktree(&start_dir, branch) {
+            Ok(entry) => {
+                self.open_pane_for_worktree(entry.path, task_description);
+                self.agent_branch_input.clear();
+                self.agent_task_input.clear();
+            }
+            Err(err) => {
+                self.agent_worktree_error = Some(err.to_string());
+            }
+        }
+    }
+
+    fn open_pane_for_worktree(&mut self, worktree_path: PathBuf, task_description: &str) {
+        let (rows, cols) = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| tab.focused)
+            .and_then(|id| self.panes.get(&id))
+            .map(|pane| (pane.rows, pane.cols))
+            .unwrap_or((24, 80));
+        let Ok(mut new_pane) = Pane::spawn_in(rows, cols, &self.config, Some(worktree_path.as_path())) else {
+            self.agent_worktree_error =
+                Some(format!("failed to open a pane in {}", worktree_path.display()));
+            return;
+        };
+        if !task_description.is_empty() {
+            let keystrokes = agent_worktree::claude_launch_keystrokes(task_description);
+            let _ = new_pane.pty.write(&keystrokes);
+        }
+        let pane_id = self.alloc_pane_id();
+        self.panes.insert(pane_id, new_pane);
+        let name = self.next_tab_label();
+        self.tabs.push(Tab::single_pane(name, pane_id));
+        self.active_tab = self.tabs.len() - 1;
+        self.layout_dirty = true;
+        self.relayout_active_tab_to_window();
     }
 
     fn toggle_broadcast(&mut self) {
@@ -3397,6 +3552,7 @@ mod key_event_tests {
                 MenuAction::SplitVertical,
                 MenuAction::ClosePane,
                 MenuAction::NewTab,
+                MenuAction::NewAgentWorktree,
                 MenuAction::Preferences,
             ]
         );
@@ -3412,6 +3568,7 @@ mod key_event_tests {
                 MenuAction::SplitVertical,
                 MenuAction::ClosePane,
                 MenuAction::NewTab,
+                MenuAction::NewAgentWorktree,
                 MenuAction::Preferences,
             ]
         );
@@ -4110,6 +4267,136 @@ mod app_wiring_tests {
         }
         assert!(seen_first, "el primer pane nunca vio el input broadcast");
         assert!(seen_second, "el segundo pane nunca vio el input broadcast");
+    }
+}
+
+#[cfg(test)]
+mod agent_worktree_app_tests {
+    use super::*;
+    use std::path::Path;
+    use std::time::Duration;
+
+    fn test_app() -> App {
+        App::new(Config::default(), std::env::temp_dir().join("monkeycode-agent-worktree-test-config.toml"))
+    }
+
+    struct TempRepo {
+        dir: PathBuf,
+    }
+
+    impl TempRepo {
+        fn new(tag: &str) -> TempRepo {
+            let nanos =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!("monkeycode-app-agent-worktree-{tag}-{nanos}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let run = |args: &[&str]| {
+                let status = std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap();
+                assert!(status.success(), "git {args:?} failed");
+            };
+            run(&["init", "-q"]);
+            run(&["config", "user.email", "test@monkeycode.invalid"]);
+            run(&["config", "user.name", "monkeycode-test"]);
+            std::fs::write(dir.join("f.txt"), b"hi\n").unwrap();
+            run(&["add", "f.txt"]);
+            run(&["commit", "-q", "-m", "init"]);
+            TempRepo { dir }
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn set_focused_pane_cwd(app: &mut App, path: &Path) {
+        let pane_id = app.tabs[app.active_tab].focused;
+        let pane = app.panes.get_mut(&pane_id).unwrap();
+        let osc7 = format!("\x1b]7;file://localhost{}\x07", path.display());
+        pane.vt.feed(osc7.as_bytes());
+    }
+
+    fn read_pty_until_contains(pane: &mut Pane, needle: &str) -> bool {
+        let mut buf = [0u8; 4096];
+        for _ in 0..200 {
+            if let Ok(n) = pane.pty.read(&mut buf)
+                && String::from_utf8_lossy(&buf[..n]).contains(needle)
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn request_agent_worktree_with_an_invalid_branch_name_sets_a_clear_error_and_opens_no_tab() {
+        let mut app = test_app();
+        let tabs_before = app.tabs.len();
+
+        app.request_agent_worktree("../escape", "");
+
+        assert_eq!(app.tabs.len(), tabs_before);
+        assert_eq!(app.agent_worktree_error, Some(agent_worktree::WorktreeError::InvalidBranchName.to_string()));
+    }
+
+    #[test]
+    fn request_agent_worktree_creates_a_real_worktree_and_opens_a_new_tab_there() {
+        let repo = TempRepo::new("happy-path");
+        let mut app = test_app();
+        set_focused_pane_cwd(&mut app, &repo.dir);
+        let tabs_before = app.tabs.len();
+
+        app.request_agent_worktree("fix-the-thing", "");
+
+        assert_eq!(app.tabs.len(), tabs_before + 1);
+        assert_eq!(app.active_tab, tabs_before);
+        assert_eq!(app.agent_worktree_error, None);
+
+        let worktree_path = agent_worktree::agent_worktrees_root(&repo.dir).join("fix-the-thing");
+        assert!(worktree_path.is_dir());
+
+        let pane_id = app.tabs[app.active_tab].focused;
+        let pane = app.panes.get_mut(&pane_id).unwrap();
+        pane.pty.write(b"pwd\n").unwrap();
+        let canonical_worktree = std::fs::canonicalize(&worktree_path).unwrap();
+        let marker = canonical_worktree.display().to_string();
+        assert!(read_pty_until_contains(pane, &marker), "expected the new pane's shell to report the worktree cwd");
+    }
+
+    #[test]
+    fn request_agent_worktree_with_a_task_description_types_but_does_not_submit_the_claude_command() {
+        let repo = TempRepo::new("typed-command");
+        let mut app = test_app();
+        set_focused_pane_cwd(&mut app, &repo.dir);
+
+        app.request_agent_worktree("do-the-task", "fix the login bug");
+
+        assert_eq!(app.agent_worktree_error, None);
+        let pane_id = app.tabs[app.active_tab].focused;
+        let pane = app.panes.get_mut(&pane_id).unwrap();
+        assert!(
+            read_pty_until_contains(pane, "claude -p 'fix the login bug'"),
+            "expected the claude command to be typed into the new pane"
+        );
+    }
+
+    #[test]
+    fn request_agent_worktree_called_twice_with_the_same_branch_reuses_the_worktree_and_opens_a_second_tab() {
+        let repo = TempRepo::new("reuse");
+        let mut app = test_app();
+        set_focused_pane_cwd(&mut app, &repo.dir);
+
+        app.request_agent_worktree("same-branch", "");
+        assert_eq!(app.agent_worktree_error, None);
+        let tabs_after_first = app.tabs.len();
+
+        set_focused_pane_cwd(&mut app, &repo.dir);
+        app.request_agent_worktree("same-branch", "");
+
+        assert_eq!(app.agent_worktree_error, None);
+        assert_eq!(app.tabs.len(), tabs_after_first + 1);
     }
 }
 
