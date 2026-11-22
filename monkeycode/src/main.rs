@@ -1,10 +1,13 @@
+mod control_socket;
 mod layout;
 mod session;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -15,10 +18,36 @@ use winit::window::{Icon, Window, WindowId};
 
 use monkeycode_config::Config;
 use monkeycode_renderer::{PanelView, Renderer, TabBarView, distribute_tab_widths};
-use monkeycode_vt::{Cell, CellEdge, Scroll, SelectionKind};
+use monkeycode_vt::{AgentStatus, Block, Cell, CellEdge, Scroll, SelectionKind};
 
+use control_socket::{ControlRequest, ControlSocketServer};
 use layout::{PaneId, PixelRect, compute_rects};
 use session::{Pane, Tab};
+
+struct ControlSubscription {
+    pane_id: PaneId,
+    events: Sender<Value>,
+    last_status: AgentStatus,
+    last_finished_block_count: usize,
+}
+
+fn agent_status_label(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Idle => "idle",
+        AgentStatus::Working => "working",
+        AgentStatus::Done => "done",
+        AgentStatus::Blocked => "blocked",
+        AgentStatus::Error => "error",
+    }
+}
+
+fn finished_block_count(blocks: &[Block]) -> usize {
+    if blocks.last().is_some_and(|block| block.in_progress) {
+        blocks.len() - 1
+    } else {
+        blocks.len()
+    }
+}
 
 /// Caps how many PTY read chunks we drain per frame tick. `Pty::read` is
 /// non-blocking, so without a cap a command that floods output (`yes`,
@@ -513,6 +542,8 @@ struct App {
     preferences_dirty: bool,
     clipboard: Option<arboard::Clipboard>,
     window_title: String,
+    control_socket: Option<ControlSocketServer>,
+    control_subscriptions: Vec<ControlSubscription>,
 }
 
 impl App {
@@ -554,6 +585,10 @@ impl App {
             preferences_dirty: false,
             clipboard: None,
             window_title: DEFAULT_WINDOW_TITLE.to_string(),
+            control_socket: ControlSocketServer::spawn()
+                .inspect_err(|err| eprintln!("monkeycode: control socket disabled: {err}"))
+                .ok(),
+            control_subscriptions: Vec::new(),
         }
     }
 
@@ -1069,6 +1104,177 @@ impl App {
         if !self.tabs.is_empty() {
             self.active_tab = self.active_tab.min(self.tabs.len() - 1);
         }
+    }
+
+    fn find_pane(&self, pane_id: u64) -> Option<&Pane> {
+        self.panes.get(&PaneId::new(pane_id))
+    }
+
+    fn find_pane_mut(&mut self, pane_id: u64) -> Option<&mut Pane> {
+        self.panes.get_mut(&PaneId::new(pane_id))
+    }
+
+    fn control_list_tabs(&self) -> Value {
+        let tabs: Vec<Value> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(tab_id, tab)| {
+                json!({
+                    "tab_id": tab_id,
+                    "name": tab.name,
+                    "focused_pane_id": tab.focused.raw(),
+                })
+            })
+            .collect();
+        json!({ "ok": true, "result": { "tabs": tabs } })
+    }
+
+    fn control_list_panes(&self, tab_id: usize) -> Value {
+        let Some(tab) = self.tabs.get(tab_id) else {
+            return json!({ "ok": false, "error": "tab not found" });
+        };
+        let panes: Vec<Value> = tab
+            .panes
+            .iter()
+            .filter_map(|pane_id| self.panes.get(pane_id).map(|pane| (pane_id, pane)))
+            .map(|(pane_id, pane)| {
+                json!({
+                    "pane_id": pane_id.raw(),
+                    "title": pane.vt.title(),
+                    "agent_status": agent_status_label(pane.vt.agent_status()),
+                })
+            })
+            .collect();
+        json!({ "ok": true, "result": { "panes": panes } })
+    }
+
+    fn control_read_pane(&self, pane_id: u64, lines: Option<usize>) -> Value {
+        let Some(pane) = self.find_pane(pane_id) else {
+            return json!({ "ok": false, "error": "pane not found" });
+        };
+        json!({ "ok": true, "result": { "text": pane.vt.recent_text(lines) } })
+    }
+
+    fn control_read_block(&self, pane_id: u64, block_id: i64) -> Value {
+        let Some(pane) = self.find_pane(pane_id) else {
+            return json!({ "ok": false, "error": "pane not found" });
+        };
+        let Some(block) = pane.vt.blocks().iter().find(|block| block.start_line == block_id).copied()
+        else {
+            return json!({ "ok": false, "error": "block not found" });
+        };
+        let text = pane.vt.block_text(block_id).unwrap_or_default();
+        json!({ "ok": true, "result": {
+            "text": text,
+            "exit_code": block.exit_code,
+            "in_progress": block.in_progress,
+        } })
+    }
+
+    fn control_send_input(&mut self, pane_id: u64, bytes: &[u8]) -> Value {
+        let Some(pane) = self.find_pane_mut(pane_id) else {
+            return json!({ "ok": false, "error": "pane not found" });
+        };
+        let _ = pane.pty.write(bytes);
+        json!({ "ok": true, "result": {} })
+    }
+
+    fn control_subscribe(&mut self, pane_id: u64, events: Sender<Value>) -> Value {
+        let Some(pane) = self.find_pane(pane_id) else {
+            return json!({ "ok": false, "error": "pane not found" });
+        };
+        let last_finished_block_count = finished_block_count(pane.vt.blocks());
+        let last_status = pane.vt.agent_status();
+        self.control_subscriptions.push(ControlSubscription {
+            pane_id: PaneId::new(pane_id),
+            events,
+            last_status,
+            last_finished_block_count,
+        });
+        json!({ "ok": true, "result": {} })
+    }
+
+    fn handle_control_request(&mut self, request: ControlRequest) {
+        match request {
+            ControlRequest::ListTabs { reply } => {
+                let _ = reply.send(self.control_list_tabs());
+            }
+            ControlRequest::ListPanes { tab_id, reply } => {
+                let _ = reply.send(self.control_list_panes(tab_id));
+            }
+            ControlRequest::ReadPane { pane_id, lines, reply } => {
+                let _ = reply.send(self.control_read_pane(pane_id, lines));
+            }
+            ControlRequest::ReadBlock { pane_id, block_id, reply } => {
+                let _ = reply.send(self.control_read_block(pane_id, block_id));
+            }
+            ControlRequest::SendInput { pane_id, bytes, reply } => {
+                let _ = reply.send(self.control_send_input(pane_id, &bytes));
+            }
+            ControlRequest::Subscribe { pane_id, ack, events } => {
+                let response = self.control_subscribe(pane_id, events);
+                let _ = ack.send(response);
+            }
+        }
+    }
+
+    fn drain_control_requests(&mut self) {
+        let Some(server) = self.control_socket.as_ref() else {
+            return;
+        };
+        let mut pending = Vec::new();
+        while let Ok(request) = server.requests.try_recv() {
+            pending.push(request);
+        }
+        for request in pending {
+            self.handle_control_request(request);
+        }
+    }
+
+    fn broadcast_control_events(&mut self) {
+        if self.control_subscriptions.is_empty() {
+            return;
+        }
+        let panes = &self.panes;
+        self.control_subscriptions.retain_mut(|subscription| {
+            let Some(pane) = panes.get(&subscription.pane_id) else {
+                let _ = subscription.events.send(json!({
+                    "event": "pane_closed",
+                    "pane_id": subscription.pane_id.raw(),
+                }));
+                return false;
+            };
+            let status = pane.vt.agent_status();
+            if status != subscription.last_status {
+                subscription.last_status = status;
+                let sent = subscription.events.send(json!({
+                    "event": "agent_status_changed",
+                    "pane_id": subscription.pane_id.raw(),
+                    "status": agent_status_label(status),
+                }));
+                if sent.is_err() {
+                    return false;
+                }
+            }
+            let blocks = pane.vt.blocks();
+            let finished_count = finished_block_count(blocks);
+            if finished_count > subscription.last_finished_block_count {
+                for block in &blocks[subscription.last_finished_block_count..finished_count] {
+                    let sent = subscription.events.send(json!({
+                        "event": "block_finished",
+                        "pane_id": subscription.pane_id.raw(),
+                        "block_id": block.start_line,
+                        "exit_code": block.exit_code,
+                    }));
+                    if sent.is_err() {
+                        return false;
+                    }
+                }
+                subscription.last_finished_block_count = finished_count;
+            }
+            true
+        });
     }
 
     fn desired_window_title(&self) -> &str {
@@ -1602,10 +1808,12 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.drain_control_requests();
         // Pump the PTY even when no window event arrived this tick, so
         // shell output shows up continuously rather than only on input.
         let pty_dirty = self.pump_pty();
         self.reap_exited_panes();
+        self.broadcast_control_events();
         if self.tabs.is_empty() {
             event_loop.exit();
             return;
@@ -2500,5 +2708,203 @@ mod app_wiring_tests {
         }
         assert!(seen_first, "el primer pane nunca vio el input broadcast");
         assert!(seen_second, "el segundo pane nunca vio el input broadcast");
+    }
+}
+
+#[cfg(test)]
+mod control_socket_app_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn test_app() -> App {
+        App::new(Config::default(), std::env::temp_dir().join("monkeycode-control-test-config.toml"))
+    }
+
+    fn recv_quickly(rx: &std::sync::mpsc::Receiver<Value>) -> Option<Value> {
+        rx.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    #[test]
+    fn list_tabs_reports_the_single_starting_tab() {
+        let app = test_app();
+        let response = app.control_list_tabs();
+        let tabs = response["result"]["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["tab_id"], 0);
+        assert_eq!(tabs[0]["focused_pane_id"], app.tabs[0].focused.raw());
+    }
+
+    #[test]
+    fn list_panes_on_an_unknown_tab_id_reports_tab_not_found() {
+        let app = test_app();
+        let response = app.control_list_panes(99);
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "tab not found");
+    }
+
+    #[test]
+    fn list_panes_reports_the_starting_panes_agent_status() {
+        let app = test_app();
+        let response = app.control_list_panes(0);
+        let panes = response["result"]["panes"].as_array().unwrap();
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0]["agent_status"], "idle");
+    }
+
+    #[test]
+    fn read_pane_on_an_unknown_pane_id_reports_pane_not_found() {
+        let app = test_app();
+        let response = app.control_read_pane(999_999, None);
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "pane not found");
+    }
+
+    #[test]
+    fn read_pane_on_a_real_pane_returns_its_screen_text() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"hello from control socket");
+        let response = app.control_read_pane(pane_id.raw(), None);
+        assert_eq!(response["ok"], true);
+        assert!(response["result"]["text"].as_str().unwrap().contains("hello from control socket"));
+    }
+
+    #[test]
+    fn read_block_on_an_unknown_pane_id_reports_pane_not_found() {
+        let app = test_app();
+        let response = app.control_read_block(999_999, 0);
+        assert_eq!(response["error"], "pane not found");
+    }
+
+    #[test]
+    fn read_block_on_an_unknown_block_id_reports_block_not_found() {
+        let app = test_app();
+        let pane_id = app.tabs[0].focused;
+        let response = app.control_read_block(pane_id.raw(), 123_456);
+        assert_eq!(response["error"], "block not found");
+    }
+
+    #[test]
+    fn send_input_on_an_unknown_pane_id_reports_pane_not_found() {
+        let mut app = test_app();
+        let response = app.control_send_input(999_999, b"echo hi\n");
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "pane not found");
+    }
+
+    #[test]
+    fn send_input_on_a_real_pane_reaches_its_shell() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        let response = app.control_send_input(pane_id.raw(), b"echo monkeycode_control_socket_test\n");
+        assert_eq!(response["ok"], true);
+
+        let pane = app.panes.get_mut(&pane_id).unwrap();
+        let mut buf = [0u8; 4096];
+        let mut seen = false;
+        for _ in 0..200 {
+            if let Ok(n) = pane.pty.read(&mut buf)
+                && String::from_utf8_lossy(&buf[..n]).contains("monkeycode_control_socket_test")
+            {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(seen, "the shell never echoed the input sent via the control socket");
+    }
+
+    #[test]
+    fn subscribe_to_an_unknown_pane_id_reports_pane_not_found() {
+        let mut app = test_app();
+        let (tx, _rx) = mpsc::channel();
+        let response = app.control_subscribe(999_999, tx);
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "pane not found");
+        assert!(app.control_subscriptions.is_empty());
+    }
+
+    #[test]
+    fn subscribe_to_a_real_pane_registers_it() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        let (tx, _rx) = mpsc::channel();
+        let response = app.control_subscribe(pane_id.raw(), tx);
+        assert_eq!(response["ok"], true);
+        assert_eq!(app.control_subscriptions.len(), 1);
+    }
+
+    #[test]
+    fn broadcast_reports_an_agent_status_change_and_keeps_the_subscription_alive() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        let (tx, rx) = mpsc::channel();
+        app.control_subscribe(pane_id.raw(), tx);
+
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]7501;state=working\x07");
+        app.broadcast_control_events();
+
+        let event = recv_quickly(&rx).expect("expected an agent_status_changed event");
+        assert_eq!(event["event"], "agent_status_changed");
+        assert_eq!(event["pane_id"], pane_id.raw());
+        assert_eq!(event["status"], "working");
+        assert_eq!(app.control_subscriptions.len(), 1);
+    }
+
+    #[test]
+    fn broadcast_reports_a_finished_block_exactly_once() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        let (tx, rx) = mpsc::channel();
+        app.control_subscribe(pane_id.raw(), tx);
+
+        app.panes
+            .get_mut(&pane_id)
+            .unwrap()
+            .vt
+            .feed(b"\x1b]133;A\x07$ \x1b]133;B\x07echo hi\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07");
+        app.broadcast_control_events();
+
+        let event = recv_quickly(&rx).expect("expected a block_finished event");
+        assert_eq!(event["event"], "block_finished");
+        assert_eq!(event["pane_id"], pane_id.raw());
+        assert_eq!(event["exit_code"], 0);
+
+        app.broadcast_control_events();
+        assert!(rx.try_recv().is_err(), "the same finished block must not be reported twice");
+    }
+
+    #[test]
+    fn closing_a_subscribed_pane_sends_pane_closed_and_drops_the_subscription() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        let (tx, rx) = mpsc::channel();
+        app.control_subscribe(pane_id.raw(), tx);
+
+        app.close_pane(pane_id);
+        app.broadcast_control_events();
+
+        let event = recv_quickly(&rx).expect("expected a pane_closed event");
+        assert_eq!(event["event"], "pane_closed");
+        assert_eq!(event["pane_id"], pane_id.raw());
+        assert!(
+            app.control_subscriptions.is_empty(),
+            "the subscription must not linger as a phantom pane after close"
+        );
+    }
+
+    #[test]
+    fn a_disconnected_subscriber_is_dropped_on_the_next_broadcast_without_panicking() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        let (tx, rx) = mpsc::channel();
+        app.control_subscribe(pane_id.raw(), tx);
+        drop(rx);
+
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]7501;state=working\x07");
+        app.broadcast_control_events();
+
+        assert!(app.control_subscriptions.is_empty());
     }
 }
