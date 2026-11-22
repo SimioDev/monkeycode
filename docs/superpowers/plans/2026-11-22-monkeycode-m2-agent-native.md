@@ -203,6 +203,56 @@
 
 **Nota de secuencia:** depende de Task 37. Paralelizable con Tasks 38/39 — es la de mayor riesgo de las 3 (toca el path de input existente, más probabilidad de romper algo sutil si no se testea bien el caso default).
 
+### Task 41: protocolo de teclado Kitty (ya estaba en el roadmap M2)
+
+**Contexto:** varios TUIs/REPLs modernos (incluido Claude Code) lo usan para distinguir teclas que un terminal clásico no puede (ej. Shift+Enter vs Enter, releases de tecla). Spec real confirmada leyendo la página oficial (`sw.kovidgoyal.net/kitty/keyboard-protocol/`) completa, no un resumen de blog — citada en detalle en el reporte del subagente que la investigó, usar esa fuente antes de implementar cualquier cosa.
+
+**Alcance v1 (recortado con criterio, no prometer de más):** flags 1 (disambiguate escape codes), 2 (report event types) y 8 (report all keys as CSI u). **Deferido a propósito, documentado como gap conocido:** flag 4 (alternate keys — necesita consciencia real de layout de teclado, más complejo de lo que vale para v1) y flag 16 (associated text — depende de 8, caso de uso más raro). El comportamiento LEGACY (sin que ningún programa active el protocolo) tiene que quedar BIT A BIT idéntico al actual — esta es la regla más importante de la task, mismo espíritu que Task 40.
+
+**Resumen de la spec real (para no tener que releerla, los puntos clave):**
+- Activación: `CSI = flags ; mode u` (`mode` 1=set, 2=merge-on, 3=merge-off, default 1). Consulta: `CSI ? u` → responde `CSI ? flags u`. Push: `CSI > flags u`. Pop: `CSI < number u`. **Stacks separados para pantalla principal y alternativa** (textual de la spec: "Terminals must maintain separate stacks for the main and alternate screens") — el motor vendoreado ya trackea `TermMode::ALT_SCREEN`, reusar eso para saber cuál stack usar.
+- Formato de tecla mejorada: `CSI unicode-key-code:alternate-key-codes ; modifiers:event-type ; text-as-codepoints u`. `unicode-key-code` = codepoint en minúscula sin shift (Ctrl+Shift+A → `97`, no `65`). `modifiers` = `1 + bitmask` (shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, caps_lock=64, num_lock=128). `event-type`: 1=press (default), 2=repeat, 3=release.
+- Teclas funcionales con codepoints de área privada (57344-63743) cuando no tienen codificación legacy — tabla completa en el reporte de investigación, usarla tal cual, no reinventar los códigos.
+- Sin flags activos: comportamiento 100% legacy (press/repeat sin distinguir, texto como UTF-8 plano, mismas secuencias CSI/SS3 de siempre).
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (parsear `CSI =/?/>/< ... u` del output del programa — mismo patrón de scanner propio ya usado para OSC 7501/133/7, ya que `vte` no tiene hook para esto; trackear flags activos + el stack, separado para pantalla principal/alternativa; exponer `Vt::kitty_flags() -> u8` o similar)
+- Modify: `monkeycode/src/main.rs` (el path de traducción de evento de teclado de winit a bytes para el PTY — hoy genera las secuencias legacy fijas; si `kitty_flags` del pane activo tiene algún bit prendido, generar la secuencia CSI u mejorada en su lugar, incluyendo el caso de `event-type` para releases si el flag 2 está activo — winit SÍ entrega eventos de release de tecla, confirmar que ya se reciben o hay que empezar a escucharlos)
+
+**Steps:**
+- [ ] Step 1: scanner de activación/consulta/push/pop en `Vt`, con el stack separado main/alt screen.
+- [ ] Step 2: responder la consulta (`CSI ? u` → `CSI ? flags u`) — esto implica que `Vt`/el pane necesitan poder escribir de vuelta al pty (ya existe el mecanismo, confirmarlo).
+- [ ] Step 3: generación de la secuencia CSI u mejorada en el path de teclado de `main.rs`, solo para flags 1/2/8, con la tabla de codepoints de teclas funcionales confirmada.
+- [ ] Step 4: **test de regresión real, no negociable**: con flags en 0 (default), CADA atajo/tecla que hoy funciona produce EXACTAMENTE los mismos bytes que antes — mismo criterio que el test de regresión de Task 40.
+- [ ] Step 5: tests del protocolo activado: activar flags 1+2+8, teclas comunes (letras, Enter, flechas, F1-F12) producen la secuencia CSI u esperada según la spec real; push/pop del stack; stacks separados main/alt.
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente): correr algo que use el protocolo (Claude Code mismo, o `kitten query-keyboard-protocol` si kitty está instalado) y confirmar que detecta soporte y las teclas especiales (Shift+Enter, etc) se distinguen de verdad.
+
+**Nota de secuencia:** alto riesgo (toca el path de input existente, similar a Task 40) — priorizar no romper nada por sobre avanzar rápido. Independiente de Task 42 en zona de código (distinta parte de `main.rs`/`Vt`), paralelizable con cuidado.
+
+---
+
+### Task 42: buscar en el scrollback (pedido explícito de Nestor)
+
+**Contexto:** feature estándar (Ghostty/Kitty/WezTerm la tienen) — buscar texto en el historial de la terminal, con un atajo (ej. `Ctrl+Shift+F`, confirmar que no choca con nada ya mapeado en `Keybindings` de Task 40) que abre un cuadro de búsqueda, resalta matches, navega entre ellos.
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (función de búsqueda sobre el contenido real de la grilla + scrollback del motor vendoreado — confirmar qué API de búsqueda/iteración sobre scrollback ya expone `alacritty_terminal` antes de escribir una desde cero, puede que ya tengan algo reusable igual que pasó con selección en M1)
+- Modify: `monkeycode_renderer/src/lib.rs` (overlay de búsqueda — mismo mecanismo de quads+texto que el menú contextual/preferencias; resaltado de matches en la grilla, mismo mecanismo que el resaltado de selección)
+- Modify: `monkeycode/src/main.rs` (estado del overlay de búsqueda, atajo para abrir/cerrar, Enter/Shift+Enter o flechas para navegar entre matches, auto-scroll al match activo)
+- Modify: `monkeycode_config/src/lib.rs` (nueva `KeyAction::OpenSearch` o similar en `Keybindings` de Task 40, con su default)
+
+**Steps:**
+- [ ] Step 1: confirmar qué expone el motor vendoreado para iterar/buscar sobre scrollback (ya se usó su mecanismo de `display_iter()`/scrollback para selección en M1 — reusar ese conocimiento).
+- [ ] Step 2: función de búsqueda pura (dado un patrón y el contenido, devuelve posiciones de match) — case-insensitive por default con criterio, sin regex completo en v1 salvo que sea trivial de agregar.
+- [ ] Step 3: overlay de búsqueda en el renderer + estado en `main.rs`.
+- [ ] Step 4: navegación entre matches + auto-scroll (reusar `Vt::scroll`/`Scroll` ya existente de M0 Task 13).
+- [ ] Step 5: tests — función de búsqueda pura con casos borde (sin matches, un match, varios, mayúsculas/minúsculas, patrón vacío no crashea).
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente).
+
+**Nota de secuencia:** independiente de Task 41 en los hechos — zona de código distinta (overlay de búsqueda vs path de input de teclado). Paralelizable.
+
 ## Self-Review
 
 1. **Cobertura:** las 3 piezas que Nestor aprobó explícitamente, en el orden que pidió.
