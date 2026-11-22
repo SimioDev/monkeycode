@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use monkeycode_config::Config;
 use monkeycode_pty::Pty;
-use monkeycode_vt::Vt;
+use monkeycode_vt::{AgentStatus, Vt};
 
 use crate::layout::{PaneId, SplitNode};
 
@@ -17,6 +17,7 @@ pub struct Pane {
     pub mouse_button_down: bool,
     pub last_click: Option<(Instant, f64, f64, u8)>,
     pub bell_flash_started: Option<Instant>,
+    pub last_notified_agent_status: AgentStatus,
 }
 
 impl Pane {
@@ -36,6 +37,7 @@ impl Pane {
             mouse_button_down: false,
             last_click: None,
             bell_flash_started: None,
+            last_notified_agent_status: AgentStatus::default(),
         })
     }
 }
@@ -73,6 +75,7 @@ mod tests {
         assert!(!pane.mouse_button_down);
         assert_eq!(pane.last_click, None);
         assert_eq!(pane.bell_flash_started, None);
+        assert_eq!(pane.last_notified_agent_status, AgentStatus::Idle);
 
         pane.pty.write(b"echo monkeycode_session_test\n").expect("pty should accept input");
         let mut buf = [0u8; 4096];

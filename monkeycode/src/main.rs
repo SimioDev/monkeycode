@@ -98,6 +98,22 @@ fn bell_flash_active(started: Instant, now: Instant) -> bool {
     now.saturating_duration_since(started) < BELL_FLASH_DURATION
 }
 
+fn should_notify_agent_status_transition(previous: AgentStatus, current: AgentStatus) -> bool {
+    previous == AgentStatus::Working
+        && matches!(current, AgentStatus::Done | AgentStatus::Blocked | AgentStatus::Error)
+}
+
+fn notify_agent_status_change(pane_title: Option<&str>, status: AgentStatus) {
+    let title = pane_title.unwrap_or("Pane");
+    let body = format!("{title} is now {}", agent_status_label(status));
+    let _ = std::process::Command::new("notify-send")
+        .arg("-a")
+        .arg("MonkeyCode")
+        .arg("Agent status changed")
+        .arg(body)
+        .spawn();
+}
+
 fn pixel_to_cell(x: f64, y: f64, cell_size: (f32, f32), rows: u16, cols: u16) -> (u16, u16, CellEdge) {
     let (cell_w, cell_h) = cell_size;
     let col_f = if cell_w > 0.0 {
@@ -1982,6 +1998,11 @@ impl App {
                     Err(_) => break, // WouldBlock (no data yet) or a real I/O error either way
                 }
             }
+            let status = pane.vt.agent_status();
+            if should_notify_agent_status_transition(pane.last_notified_agent_status, status) {
+                notify_agent_status_change(pane.vt.title(), status);
+            }
+            pane.last_notified_agent_status = status;
         }
         dirty
     }
@@ -3059,6 +3080,51 @@ mod key_event_tests {
         let started = Instant::now();
         let later = started + BELL_FLASH_DURATION + Duration::from_millis(500);
         assert!(!bell_flash_active(started, later));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_fires_on_working_to_done() {
+        assert!(should_notify_agent_status_transition(AgentStatus::Working, AgentStatus::Done));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_fires_on_working_to_error() {
+        assert!(should_notify_agent_status_transition(AgentStatus::Working, AgentStatus::Error));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_fires_on_working_to_blocked() {
+        assert!(should_notify_agent_status_transition(AgentStatus::Working, AgentStatus::Blocked));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_ignores_idle_to_working() {
+        assert!(!should_notify_agent_status_transition(AgentStatus::Idle, AgentStatus::Working));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_ignores_done_to_done() {
+        assert!(!should_notify_agent_status_transition(AgentStatus::Done, AgentStatus::Done));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_ignores_done_to_working() {
+        assert!(!should_notify_agent_status_transition(AgentStatus::Done, AgentStatus::Working));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_ignores_working_to_working() {
+        assert!(!should_notify_agent_status_transition(AgentStatus::Working, AgentStatus::Working));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_ignores_idle_to_idle() {
+        assert!(!should_notify_agent_status_transition(AgentStatus::Idle, AgentStatus::Idle));
+    }
+
+    #[test]
+    fn should_notify_agent_status_transition_ignores_error_to_idle() {
+        assert!(!should_notify_agent_status_transition(AgentStatus::Error, AgentStatus::Idle));
     }
 
     #[test]
