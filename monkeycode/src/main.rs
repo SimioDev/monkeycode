@@ -14,7 +14,7 @@ use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Icon, Window, WindowId};
 
 use monkeycode_config::Config;
-use monkeycode_renderer::Renderer;
+use monkeycode_renderer::{PanelView, Renderer, TabBarView};
 use monkeycode_vt::{Cell, CellEdge, Scroll, SelectionKind};
 
 use layout::{PaneId, PixelRect, compute_rects};
@@ -246,6 +246,76 @@ fn resolve_context_menu_action(menu: &ContextMenu, mouse_x: f64, mouse_y: f64) -
     menu.actions.get(index).copied()
 }
 
+const TAB_HEIGHT_SCALE: f32 = 1.8;
+const NEW_TAB_BUTTON_WIDTH_SCALE: f32 = 2.0;
+
+fn tab_bar_height(cell_height: f32) -> f32 {
+    cell_height * TAB_HEIGHT_SCALE
+}
+
+fn new_tab_button_width(cell_width: f32) -> f32 {
+    cell_width * NEW_TAB_BUTTON_WIDTH_SCALE
+}
+
+#[allow(dead_code)]
+fn tab_label_width(cell_width: f32, label: &str) -> f32 {
+    label.chars().count() as f32 * cell_width + cell_width
+}
+
+struct TabBar {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    new_tab_button_width: f32,
+    labels: Vec<String>,
+}
+
+fn build_tab_bar(tabs: &[Tab], window_width: f32, cell_width: f32, cell_height: f32) -> TabBar {
+    TabBar {
+        x: 0.0,
+        y: 0.0,
+        width: window_width,
+        height: tab_bar_height(cell_height),
+        new_tab_button_width: new_tab_button_width(cell_width),
+        labels: tabs.iter().map(|tab| tab.name.clone()).collect(),
+    }
+}
+
+#[allow(dead_code)]
+fn tab_bar_new_tab_button_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> bool {
+    let mx = mouse_x as f32;
+    let my = mouse_y as f32;
+    if !mx.is_finite() || !my.is_finite() {
+        return false;
+    }
+    mx >= bar.x
+        && mx < bar.x + bar.new_tab_button_width
+        && my >= bar.y
+        && my < bar.y + bar.height
+}
+
+#[allow(dead_code)]
+fn tab_bar_tab_hit_test(bar: &TabBar, cell_width: f32, mouse_x: f64, mouse_y: f64) -> Option<usize> {
+    let mx = mouse_x as f32;
+    let my = mouse_y as f32;
+    if !mx.is_finite() || !my.is_finite() {
+        return None;
+    }
+    if my < bar.y || my >= bar.y + bar.height {
+        return None;
+    }
+    let mut cursor = bar.x + bar.new_tab_button_width;
+    for (index, label) in bar.labels.iter().enumerate() {
+        let width = tab_label_width(cell_width, label);
+        if mx >= cursor && mx < cursor + width {
+            return Some(index);
+        }
+        cursor += width;
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreferenceRow {
     FontSize,
@@ -432,6 +502,15 @@ fn key_event_to_bytes(event: &winit::event::KeyEvent) -> Option<Vec<u8>> {
         .text_with_all_modifiers()
         .map(|text| text.as_bytes().to_vec())
 }
+
+type PanelRenderData = (
+    PixelRect,
+    Vec<Cell>,
+    u16,
+    u16,
+    Option<(u16, u16, monkeycode_vt::CursorShape)>,
+    monkeycode_vt::Damage,
+);
 
 struct App {
     config: Config,
@@ -656,6 +735,7 @@ impl App {
                 self.config.colors.foreground,
                 self.config.colors.background,
                 self.config.colors.background_opacity,
+                self.config.colors.divider_color,
             );
         }
     }
@@ -731,37 +811,88 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
-        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+        let Some(window) = self.window.as_ref() else {
             return;
         };
-        let Some(pane) = self.panes.get_mut(&pane_id) else {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
 
-        let damage = pane.vt.damaged_lines();
-        let cursor = if pane.vt.cursor_visible() {
-            pane.vt.cursor_position()
-        } else {
-            None
+        let size = window.inner_size();
+        let bar_height = tab_bar_height(self.cell_size.1);
+        let window_rect = PixelRect {
+            x: 0.0,
+            y: bar_height,
+            width: size.width as f32,
+            height: (size.height as f32 - bar_height).max(0.0),
         };
+        let rects = compute_rects(&tab.root, window_rect, tab.zoomed);
+        let mut pane_ids: Vec<PaneId> = rects.keys().copied().collect();
+        pane_ids.sort();
 
-        let mut cells: Vec<Cell> = Vec::with_capacity(pane.rows as usize * pane.cols as usize);
-        for row in 0..pane.rows {
-            for col in 0..pane.cols {
-                let mut cell = pane.vt.cell(row, col);
-                let is_cursor_cell = cursor == Some((row, col));
-                if cell.selected
-                    && !is_cursor_cell
-                    && let Some(sel_bg) = self.config.colors.selection_background
-                {
-                    cell.bg = sel_bg;
-                    cell.selected = false;
+        let selection_background = self.config.colors.selection_background;
+        let mut panel_cells: Vec<PanelRenderData> = Vec::with_capacity(pane_ids.len());
+        for pane_id in &pane_ids {
+            let Some(rect) = rects.get(pane_id).copied() else {
+                continue;
+            };
+            let Some(pane) = self.panes.get_mut(pane_id) else {
+                continue;
+            };
+
+            let damage = pane.vt.damaged_lines();
+            let cursor_pos = if pane.vt.cursor_visible() {
+                pane.vt.cursor_position()
+            } else {
+                None
+            };
+            let cursor = cursor_pos.map(|(row, col)| (row, col, pane.vt.cursor_shape()));
+
+            let mut cells: Vec<Cell> = Vec::with_capacity(pane.rows as usize * pane.cols as usize);
+            for row in 0..pane.rows {
+                for col in 0..pane.cols {
+                    let mut cell = pane.vt.cell(row, col);
+                    let is_cursor_cell = cursor_pos == Some((row, col));
+                    if cell.selected
+                        && !is_cursor_cell
+                        && let Some(sel_bg) = selection_background
+                    {
+                        cell.bg = sel_bg;
+                        cell.selected = false;
+                    }
+                    cells.push(cell);
                 }
-                cells.push(cell);
             }
+            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage));
+            pane.vt.reset_damage();
         }
-        let rows = pane.rows;
-        let cols = pane.cols;
+
+        let panels: Vec<PanelView<'_>> = panel_cells
+            .iter()
+            .map(|(rect, cells, rows, cols, cursor, damage)| PanelView {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                cells: cells.as_slice(),
+                rows: *rows,
+                cols: *cols,
+                cursor: *cursor,
+                damage: damage.clone(),
+            })
+            .collect();
+
+        let tab_bar = build_tab_bar(&self.tabs, size.width as f32, self.cell_size.0, self.cell_size.1);
+        let tab_label_refs: Vec<&str> = tab_bar.labels.iter().map(|label| label.as_str()).collect();
+        let tab_bar_view = TabBarView {
+            x: tab_bar.x,
+            y: tab_bar.y,
+            width: tab_bar.width,
+            height: tab_bar.height,
+            new_tab_button_width: tab_bar.new_tab_button_width,
+            labels: &tab_label_refs,
+            active: self.active_tab,
+        };
 
         let menu_labels: Vec<&str> = self
             .context_menu
@@ -795,21 +926,8 @@ impl App {
             }
         });
 
-        let cursor_shape = pane.vt.cursor_shape();
-        let needs_retry = renderer.render(
-            &cells,
-            rows,
-            cols,
-            cursor,
-            cursor_shape,
-            damage,
-            context_menu_view,
-            preferences_view,
-        );
-        pane.vt.reset_damage();
-        if needs_retry
-            && let Some(window) = self.window.as_ref()
-        {
+        let needs_retry = renderer.render(&panels, Some(tab_bar_view), context_menu_view, preferences_view);
+        if needs_retry {
             window.request_redraw();
         }
     }
@@ -827,7 +945,13 @@ impl App {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        let window_rect = PixelRect { x: 0.0, y: 0.0, width: width as f32, height: height as f32 };
+        let bar_height = tab_bar_height(self.cell_size.1);
+        let window_rect = PixelRect {
+            x: 0.0,
+            y: bar_height,
+            width: width as f32,
+            height: (height as f32 - bar_height).max(0.0),
+        };
         let rects = compute_rects(&tab.root, window_rect, tab.zoomed);
         for (pane_id, rect) in rects {
             if let Some(pane) = self.panes.get_mut(&pane_id) {
@@ -1441,6 +1565,70 @@ mod key_event_tests {
         assert_eq!(width, expected_chars * 10.0 + 10.0);
     }
 
+    fn sample_tab_bar() -> TabBar {
+        TabBar {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 20.0,
+            new_tab_button_width: 20.0,
+            labels: vec!["1".to_string(), "2".to_string()],
+        }
+    }
+
+    #[test]
+    fn build_tab_bar_derives_geometry_from_cell_size_and_tab_names() {
+        let pane_id = PaneId::new(0);
+        let tabs = vec![Tab::single_pane("1", pane_id), Tab::single_pane("2", pane_id)];
+        let bar = build_tab_bar(&tabs, 400.0, 10.0, 10.0);
+        assert_eq!(bar.width, 400.0);
+        assert_eq!(bar.height, tab_bar_height(10.0));
+        assert_eq!(bar.new_tab_button_width, new_tab_button_width(10.0));
+        assert_eq!(bar.labels, vec!["1".to_string(), "2".to_string()]);
+    }
+
+    #[test]
+    fn new_tab_button_hit_test_finds_clicks_inside_its_rect_only() {
+        let bar = sample_tab_bar();
+        assert!(tab_bar_new_tab_button_hit_test(&bar, 5.0, 5.0));
+        assert!(!tab_bar_new_tab_button_hit_test(&bar, 25.0, 5.0));
+        assert!(!tab_bar_new_tab_button_hit_test(&bar, 5.0, 25.0));
+    }
+
+    #[test]
+    fn new_tab_button_hit_test_never_panics_on_non_finite_input() {
+        let bar = sample_tab_bar();
+        assert!(!tab_bar_new_tab_button_hit_test(&bar, f64::NAN, f64::NAN));
+    }
+
+    #[test]
+    fn tab_bar_tab_hit_test_finds_the_tab_after_the_new_tab_button() {
+        let bar = sample_tab_bar();
+        let cell_width = 10.0;
+        let first_tab_width = tab_label_width(cell_width, "1") as f64;
+        assert_eq!(
+            tab_bar_tab_hit_test(&bar, cell_width, bar.new_tab_button_width as f64 + 1.0, 5.0),
+            Some(0)
+        );
+        assert_eq!(
+            tab_bar_tab_hit_test(
+                &bar,
+                cell_width,
+                bar.new_tab_button_width as f64 + first_tab_width + 1.0,
+                5.0
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn tab_bar_tab_hit_test_returns_none_outside_the_bar_or_past_the_last_tab() {
+        let bar = sample_tab_bar();
+        let cell_width = 10.0;
+        assert_eq!(tab_bar_tab_hit_test(&bar, cell_width, 5.0, 100.0), None);
+        assert_eq!(tab_bar_tab_hit_test(&bar, cell_width, 390.0, 5.0), None);
+    }
+
     #[test]
     fn context_menu_width_never_panics_with_no_actions() {
         assert_eq!(context_menu_width(10.0, &[]), 10.0);
@@ -1523,6 +1711,7 @@ mod key_event_tests {
                     b: 0x34,
                 },
                 selection_background: None,
+                divider_color: monkeycode_config::Config::default().colors.divider_color,
             },
             ..Config::default()
         };

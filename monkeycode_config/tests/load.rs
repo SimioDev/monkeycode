@@ -185,6 +185,45 @@ fn default_theme_matches_the_ghostty_palette_cited_in_the_plan() {
 }
 
 #[test]
+fn default_divider_color_is_a_subtle_gray() {
+    let cfg = monkeycode_config::Config::default();
+    assert_eq!(
+        cfg.colors.divider_color,
+        monkeycode_vt::Rgb {
+            r: 0x3a,
+            g: 0x3a,
+            b: 0x3a
+        }
+    );
+}
+
+#[test]
+fn missing_divider_color_key_falls_back_to_the_default() {
+    let cfg = monkeycode_config::Config::load_or_default(Path::new("tests/fixtures/sample.toml"));
+    assert_eq!(cfg.colors.divider_color, monkeycode_config::Config::default().colors.divider_color);
+}
+
+#[test]
+fn custom_divider_color_round_trips_from_toml() {
+    let path = std::env::temp_dir().join("monkeycode_config_divider_color_test.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\ndivider_color = \"#808080\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert_eq!(
+        cfg.colors.divider_color,
+        monkeycode_vt::Rgb {
+            r: 0x80,
+            g: 0x80,
+            b: 0x80
+        }
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn selection_background_round_trips_through_toml_when_set() {
     let path = std::env::temp_dir().join("monkeycode_config_selection_bg_set.toml");
     std::fs::write(
