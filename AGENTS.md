@@ -40,11 +40,9 @@ Ver la sección correspondiente en `docs/2026-11-20-monkeycode-design.md` y `doc
 
 `strip = true, lto = true, codegen-units = 1` — reduce el binario final ~40% (24MB → 15MB) pero el build de `cargo build --release` tarda ~10 minutos (antes ~10-20s). `cargo run`/`cargo build` sin `--release` siguen rápidos (el `[profile.dev.package."*"]` de arriba no cambia). No esperar un release rápido.
 
-## Testing — nota sobre un test flaky conocido
+## Testing — deadline de tests con shell real
 
-`monkeycode_pty/tests/spawn_echo.rs::spawn_shell_and_run_command` tiene un deadline ajustado (2s) esperando que un shell real (zsh+starship) arranque y haga echo de un marker. Falla intermitente bajo carga de CPU alta (ej. varios `cargo build`/agentes en paralelo corriendo al mismo tiempo) porque el prompt de starship (con `git status`) puede tardar más que el deadline. Si falla, reintentar en aislamiento (`cargo test -p monkeycode_pty --test spawn_echo`) antes de asumir que es una regresión real.
-
-Mismo patrón, mismo deadline de 2s, en `monkeycode/src/session.rs::tests::spawn_in_starts_the_pane_in_the_requested_directory` (Task 39) — también falla bajo carga alta esperando un shell real. Reintentar con `cargo test -p monkeycode --bin monkeycode session::tests::spawn_in_starts_the_pane_in_the_requested_directory` cuando la carga baje.
+Varios tests (`monkeycode_pty/tests/spawn_echo.rs`, `monkeycode_pty/tests/spawn_cwd.rs`, `monkeycode/src/session.rs::tests::spawn_in_starts_the_pane_in_the_requested_directory`) spawnean un shell real (zsh+starship) y esperan que imprima un marker dentro de un deadline fijo. Eran flaky con un deadline de 2s bajo carga de CPU alta (varios `cargo build`/agentes en paralelo) — subido a 8s (commit `e5ac9d1`), confirmado estable incluso con load average >20 en esta máquina. Si alguno de estos tests vuelve a fallar, es señal real de algo roto, no asumir que es el flake viejo sin confirmar la carga de la máquina primero.
 
 ## Modelo
 
