@@ -160,11 +160,11 @@
 - Modify: `monkeycode/src/main.rs` (cuando el título cambia, `Window::set_title()`; con tabs ya en el árbol de Task 20, el título también alimenta el label de esa tab específica — un pane por tab por ahora, Task 21 lo usa)
 
 **Steps:**
-- [ ] Step 1: confirmar contra el trait `Handler` real de `vte::ansi` qué callback(s) de título existen (pueden ser 1 o 2 según OSC 0 vs 1 vs 2 — icon name vs window title) y qué tan fino vale la pena distinguirlos.
-- [ ] Step 2: wrapper en `Vt` (mismo patrón que el resto del wrapper — nunca exponer tipos vendoreados).
-- [ ] Step 3: aplicar a `Window::set_title()` cuando cambia, y al label de la tab del pane que lo originó.
-- [ ] Step 4: tests — feed de la secuencia OSC real produce el título esperado, sin título seteado da default razonable ("MonkeyCode" o el shell, decidir con criterio).
-- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: confirmar contra el trait `Handler` real de `vte::ansi` qué callback(s) de título existen (pueden ser 1 o 2 según OSC 0 vs 1 vs 2 — icon name vs window title) y qué tan fino vale la pena distinguirlos.
+- [x] Step 2: wrapper en `Vt` (mismo patrón que el resto del wrapper — nunca exponer tipos vendoreados).
+- [x] Step 3: aplicar a `Window::set_title()` cuando cambia, y al label de la tab del pane que lo originó.
+- [x] Step 4: tests — feed de la secuencia OSC real produce el título esperado, sin título seteado da default razonable ("MonkeyCode" o el shell, decidir con criterio).
+- [x] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 6: verificación manual (Nestor, pendiente): `cd` a un directorio, confirmar que el título/tab refleja algo real si el shell lo reporta (starship no setea título de ventana por defecto en zsh salvo que esté configurado — puede que el resultado visible dependa de su config, no asumir que se ve solo).
 
 **Nota de secuencia:** depende de Task 20 (ya mergeada) para el concepto de tab; el label visual en pantalla espera a Task 21, pero el wrapper de `Vt`/`Window::set_title()` es independiente y se puede hacer ya.

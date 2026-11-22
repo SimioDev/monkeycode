@@ -36,7 +36,7 @@ mod term;
 #[path = "vendored/vi_mode.rs"]
 mod vi_mode;
 
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::rc::Rc;
 
 use event::{Event, EventListener};
@@ -166,39 +166,47 @@ fn to_vendored_side(edge: CellEdge) -> Side {
 }
 
 #[derive(Clone, Default)]
-struct BellListener(Rc<StdCell<bool>>);
+struct TermEventSink {
+    bell: Rc<StdCell<bool>>,
+    title: Rc<RefCell<Option<String>>>,
+}
 
-impl EventListener for BellListener {
+impl EventListener for TermEventSink {
     fn send_event(&self, event: Event) {
-        if matches!(event, Event::Bell) {
-            self.0.set(true);
+        match event {
+            Event::Bell => self.bell.set(true),
+            Event::Title(title) => *self.title.borrow_mut() = Some(title),
+            Event::ResetTitle => *self.title.borrow_mut() = None,
+            _ => {}
         }
     }
 }
 
 /// VT100/xterm engine instance: a grid of cells driven by an ANSI parser.
 pub struct Vt {
-    term: Term<BellListener>,
+    term: Term<TermEventSink>,
     parser: vte::ansi::Processor,
     default_fg: Rgb,
     default_bg: Rgb,
     selection_damaged: bool,
-    bell_rung: Rc<StdCell<bool>>,
+    events: TermEventSink,
+    title: Option<String>,
 }
 
 impl Vt {
     /// Create a new terminal of the given size, blank and in default state.
     pub fn new(rows: u16, cols: u16, default_fg: Rgb, default_bg: Rgb) -> Vt {
         let size = TermSize::new(cols as usize, rows as usize);
-        let bell_rung = Rc::new(StdCell::new(false));
-        let term = Term::new(Config::default(), &size, BellListener(bell_rung.clone()));
+        let events = TermEventSink::default();
+        let term = Term::new(Config::default(), &size, events.clone());
         Vt {
             term,
             parser: vte::ansi::Processor::new(),
             default_fg,
             default_bg,
             selection_damaged: false,
-            bell_rung,
+            events,
+            title: None,
         }
     }
 
@@ -207,6 +215,11 @@ impl Vt {
     /// state between calls.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
+        self.title = self.events.title.borrow().clone();
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// Read the resolved cell at `(row, col)`. Out-of-range coordinates
@@ -400,7 +413,7 @@ impl Vt {
     }
 
     pub fn bell_rung(&mut self) -> bool {
-        self.bell_rung.replace(false)
+        self.events.bell.replace(false)
     }
 }
 
