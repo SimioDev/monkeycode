@@ -1,0 +1,103 @@
+# MonkeyCode M2 — Modo agente nativo — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Nestor pidió explícito pensar qué podría hacer de MonkeyCode algo "que todos los de la competencia quisieran tener" orientado a cómo los agentes de IA usan la terminal hoy. Investigación real hecha antes de proponer nada (no inventado): a noviembre 2026, Warp es un producto cerrado completo de "entorno agéntico"; Mitchell Hashimoto (creador de Ghostty) lanzó **Rex**, una terminal nueva hecha para agentes con un protocolo propio **OSC 7501** (estado de programa: idle/working/done/blocked/error) que **Claude Code ya emite** — Rex es Mac-only/cerrada hoy; **cmux** (Mac-only) expone un socket Unix JSON-RPC para que un agente lea pantalla/mande input/controle otros paneles; **kitty** tiene API de control remoto hace años pero sin nada de estado de agente; Microsoft forkeó Windows Terminal usando el **Agent Client Protocol** (JSON-RPC, el mismo que usa Zed). **Ningún proyecto Linux abierto cubre esto hoy** — es el hueco real.
+
+**Dirección aprobada por Nestor:** las 3 piezas, en este orden — OSC 7501 (rápido, bajo riesgo, interop inmediata), Blocks/OSC 133 (ya estaba en el roadmap M1, es la base de las otras dos), socket de control (la pieza más grande y con más superficie de seguridad, al final).
+
+**Architecture:** Ningún protocolo se inventa de cero sin necesidad — OSC 7501 se adopta tal cual lo publicó Rex (interop real con Claude Code hoy mismo). OSC 133 es el estándar de facto que ya usan Warp/WezTerm/Ghostty/Kitty. El socket de control es la única pieza genuinamente nueva de este proyecto, y se diseña con la superficie de seguridad acotada desde el día 1 (mismo UID, permisos 0600, documentado en el security review ya existente).
+
+**Spec:** este plan + `docs/2026-11-20-monkeycode-design.md` (puntos 7/8) + `docs/2026-11-21-monkeycode-security-review.md` (reglas de diseño ya dejadas para features que tocan input/output no confiable).
+
+## Global Constraints
+
+- Mismas de M0/M1: Linux/Wayland únicamente, sin sudo, `monkeycode_vt/src/vendored/` nunca se toca, cero comentarios nuevos, sin atribución IA en commits, `cargo test --workspace`/`cargo clippy --workspace --all-targets -- -D warnings` limpios siempre, TDD.
+- **Ninguna secuencia de escape de un programa que corre adentro (confiable o no) puede ejecutar código, abrir un socket, o cambiar configuración sin que el usuario lo haya habilitado explícitamente.** OSC 7501 solo cambia un indicador visual — nunca dispara una acción con efecto (ya aprendido en la auditoría de seguridad: un programa no confiable nunca debe poder, vía escape sequence, hacer algo más que pintar un color).
+- **El socket de control (Task 3) es la pieza de mayor riesgo de este plan.** Debe aceptar conexiones SOLO del mismo usuario (socket Unix con permisos `0600`, verificar UID del peer con `SO_PEERCRED`/`getsockopt` antes de procesar cualquier mensaje) — nunca debe ser alcanzable por otro usuario del sistema ni por la red.
+
+## Review Focus
+
+- **OSC 7501 de un programa no confiable no debe poder hacer nada más que cambiar el indicador visual** — nunca ejecutar, nunca escribir a disco, nunca abrir conexiones.
+- **El socket de control debe rechazar cualquier peer que no sea el mismo UID** — confirmado con test real (conectar desde el mismo proceso vs. simular un UID distinto si es posible, o al menos confirmar que el check de `SO_PEERCRED` está ahí y es correcto).
+- **Un pane cerrado/un tab cerrado debe limpiar su suscripción del socket de control sin dejar conexiones colgadas ni paneles fantasma reportando estado.**
+
+---
+
+### Task 33: OSC 7501 — indicador de estado de agente por pane
+
+**Contexto:** protocolo real publicado por Rex/Superlogical (Mitchell Hashimoto), confirmado que Claude Code ya lo emite. Formato real (confirmado por investigación, no inventado): `ESC ] 7501 ; state=<valor> ST` donde `<valor>` es uno de `idle`/`working`/`done`/`blocked`/`error` (nombres exactos a reconfirmar contra la especificación real si aparece publicada formalmente antes de implementar — las fuentes consultadas no son 100% consistentes entre sí en los nombres exactos, confirmar antes de prometer el parsing exacto).
+
+**Files:**
+- Modify: `monkeycode_vt/src/lib.rs` (parsear la secuencia OSC 7501 — confirmar primero si `vte`/el motor vendoreado ya la reconoce como un OSC genérico pasable al wrapper, o si hay que agregar el número 7501 a algún lado; exponer `Vt::agent_status() -> AgentStatus` enum propio `Idle | Working | Done | Blocked | Error`, default `Idle` si nunca se emitió nada)
+- Modify: `monkeycode_renderer/src/lib.rs` (indicador visual por panel — un punto de color pequeño en la esquina del panel o en el label de su tab, mismo mecanismo de quad que el resto; color por estado, confirmar con criterio una paleta razonable — ej. gris=idle, azul=working, verde=done, amarillo=blocked, rojo=error)
+- Modify: `monkeycode/src/main.rs` (leer `pane.vt.agent_status()` en `redraw()`, pasarlo a `PanelView`/al label de tab)
+
+**Steps:**
+- [ ] Step 1: investigar el formato EXACTO real de OSC 7501 (buscar si Rex publicó una spec formal, o inspeccionar qué emite Claude Code realmente — `claude` puede estar corriendo ahora mismo y emitiendo esto, confirmar con un trace/strace o revisando su output crudo si es posible) antes de prometer el parsing — no asumir los nombres de estado de las fuentes de blog, son inconsistentes entre sí.
+- [ ] Step 2: `AgentStatus` en `Vt` + parsing real.
+- [ ] Step 3: indicador visual en el renderer.
+- [ ] Step 4: tests — feed de cada secuencia real produce el estado esperado; secuencia malformada no panikea, cae a `Idle` o al estado anterior (decidir con criterio).
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 6: verificación manual (Nestor, pendiente): correr `claude` (Claude Code) dentro de un pane de MonkeyCode, confirmar que el indicador cambia cuando está pensando/esperando/termina.
+
+**Nota de secuencia:** independiente del resto de M2, bajo riesgo, buena primera pieza.
+
+---
+
+### Task 34: OSC 133 — shell integration real ("Blocks")
+
+**Contexto:** ya estaba en el roadmap de M1 (ver sección de roadmap de ese plan). Marca semántica de dónde empieza/termina el prompt y cada comando, más su exit code — base real tanto para UX humana (navegar comandos, copiar un bloque completo, resaltar el que falló) como para que un agente (o el socket de Task 35) sepa con certeza "cuál es el comando activo" sin adivinar.
+
+**Files:**
+- Create: un script pequeño (zsh) que el usuario sourcea en su `.zshrc` (mismo patrón que Warp/WezTerm/Ghostty) emitiendo las marcas OSC 133 (`A` antes del prompt, `B` después del prompt/antes del input, `C` antes de ejecutar, `D;exit_code` después de ejecutar).
+- Modify: `monkeycode_vt/src/lib.rs` (parsear las 4 marcas, trackear límites de bloque + exit code del último comando, exponer `Vt::blocks() -> &[Block]` o similar — estructura liviana: rango de líneas + exit code + si está en curso)
+- Modify: `monkeycode_renderer/src/lib.rs` (línea divisoria sutil entre bloques, color del borde según exit code — éxito/fallo, mismo mecanismo de quad que ya existe para divisores de panel)
+- Modify: `monkeycode/src/main.rs` (atajo para "copiar el bloque completo" / navegar entre bloques — con criterio, no inventar más de lo que el plan pide)
+
+**Steps:**
+- [ ] Step 1: confirmar el formato real de las 4 marcas OSC 133 (A/B/C/D) contra lo que Warp/WezTerm documentan públicamente — es un cuasi-estándar, no inventarlo.
+- [ ] Step 2: script de shell integration para zsh (el shell real de Nestor) — probar que no rompe el prompt de starship existente.
+- [ ] Step 3: parsing en `Vt` + estructura de `Block`.
+- [ ] Step 4: dibujo de separadores/color por resultado en el renderer.
+- [ ] Step 5: tests — feed de una sesión completa (prompt→comando→output→exit code) produce los bloques esperados con sus límites y exit code correctos.
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 7: verificación manual (Nestor, pendiente): sourcear el script, correr varios comandos (algunos que fallen a propósito), confirmar los separadores/colores.
+
+**Nota de secuencia:** depende conceptualmente de nada técnico de Task 33, pero es la base real de Task 35 (el socket necesita saber "qué es un bloque" para poder exponerlo) — va antes del socket.
+
+---
+
+### Task 35: socket de control local (la pieza más grande y sensible)
+
+**Contexto:** inspirado en el socket de `cmux` (confirmado real, Mac-only hoy) y el API de control remoto de `kitty` (confirmado real, multiplataforma) — ninguno de los dos es exactamente esto, se diseña propio pero con el mismo espíritu: un agente externo (ej. Claude Code corriendo en otra sesión, o un script) puede leer el estado de MonkeyCode y actuar sobre él sin parsear bytes crudos de pantalla.
+
+**Protocolo propio, JSON lines sobre un socket Unix** (decisión de diseño, documentarla al implementar, no es un estándar externo a replicar exacto):
+- `list_tabs` / `list_panes(tab_id)` → metadata (id, cwd si se puede inferir vía OSC 7, título, `agent_status` de Task 33).
+- `read_pane(pane_id, lines?)` → contenido de pantalla/scrollback reciente como texto plano.
+- `read_block(pane_id, block_id)` → de Task 34, contenido + exit code de un bloque específico.
+- `send_input(pane_id, bytes)` → escribe al pty de ese pane (requiere que el pane exista y sea del mismo usuario, obviamente).
+- `subscribe(pane_id)` → stream de eventos (cambios de `agent_status`, nuevo bloque terminado) mientras la conexión esté abierta.
+
+**Files:**
+- Create: módulo nuevo en `monkeycode` (ej. `monkeycode/src/control_socket.rs`) — servidor de socket Unix en un hilo aparte, comunicándose con el loop principal de winit vía un canal (`std::sync::mpsc` o similar, NUNCA tocando `App`/paneles directo desde el hilo del socket sin pasar por el event loop).
+- Modify: `monkeycode/src/main.rs` (arrancar el servidor al iniciar la app, en una ruta de socket bajo `$XDG_RUNTIME_DIR` o `~/.local/state/monkeycode/`, nombre único por instancia si hay más de una ventana abierta — decidir con criterio).
+
+**Steps:**
+- [ ] Step 1: diseño del protocolo JSON-lines exacto (los 5 verbos de arriba, con sus campos reales) — documentarlo en un `docs/2026-11-22-monkeycode-control-socket-protocol.md` antes de implementar, no improvisarlo sobre la marcha.
+- [ ] Step 2: servidor de socket Unix en hilo aparte, con el check de seguridad de `SO_PEERCRED`/UID ANTES de procesar cualquier mensaje (rechazar y cerrar la conexión si el UID no coincide con el del proceso de MonkeyCode) — este es el punto más crítico de todo M2, no se negocia.
+- [ ] Step 3: canal hacia el event loop principal para los verbos de lectura (`list_tabs`/`list_panes`/`read_pane`/`read_block`) — el hilo del socket pide, el loop principal responde con el estado real (nunca estado cacheado/stale sin avisar).
+- [ ] Step 4: `send_input` — mismo canal, valida que el pane exista antes de escribir.
+- [ ] Step 5: `subscribe` — stream de eventos reales (cambios de agent_status de Task 33, bloques terminados de Task 34).
+- [ ] Step 6: tests — protocolo JSON-lines parseable/serializable con tests unitarios puros; el check de UID con un test real (conectar desde el mismo proceso, confirmar que un mensaje bien formado se acepta; si es posible simular un peer con otro UID, confirmar rechazo — si no es posible testear eso sin privilegios especiales, documentarlo honesto en vez de fingir cobertura).
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [ ] Step 8: verificación manual (Nestor, pendiente): un script simple (`socat`/`nc -U` o un cliente de 10 líneas) que se conecte al socket, liste panes, lea uno, mande input, confirme que funciona de punta a punta.
+
+**Nota de secuencia:** depende de Task 33 (agent_status) y Task 34 (blocks) para que `list_panes`/`read_block` tengan datos reales que exponer — va al final. Es la task de mayor riesgo/tamaño de todo M2, candidata a su propia ronda de review dedicada (no solo el ciclo normal implementer→reviewer) dado que es la primera vez que este proyecto abre una superficie de IPC real.
+
+## Self-Review
+
+1. **Cobertura:** las 3 piezas que Nestor aprobó explícitamente, en el orden que pidió.
+2. **Nada inventado sin investigar primero:** OSC 7501 y OSC 133 son protocolos reales ya publicados/cuasi-estándar, no inventados por este proyecto — Task 33 y 34 tienen un step explícito de confirmar el formato exacto antes de prometer el parsing.
+3. **Riesgo más alto, con nombre:** Task 35 (el socket) — superficie de IPC nueva, con el check de UID como gate no negociable antes de cualquier otra cosa.
+4. **Fuera de alcance a propósito:** interoperar DIRECTO con Rex o con el protocolo exacto de `cmux` (son productos cerrados/de otra plataforma) — se adopta el ESTÁNDAR publicado (OSC 7501) pero el socket de control es diseño propio de MonkeyCode, documentado como tal.
