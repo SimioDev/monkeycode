@@ -665,6 +665,58 @@ impl Vt {
             .collect()
     }
 
+    fn line_text(&self, line: Line, cols: usize) -> String {
+        let grid = self.term.grid();
+        let mut text = String::with_capacity(cols);
+        for col in 0..cols {
+            let cell = &grid[Point::new(line, Column(col))];
+            if !cell.flags.contains(term::cell::Flags::WIDE_CHAR_SPACER) {
+                text.push(cell.c);
+            }
+        }
+        text.trim_end().to_string()
+    }
+
+    pub fn recent_text(&self, max_lines: Option<usize>) -> String {
+        let grid = self.term.grid();
+        let bottom = grid.bottommost_line().0 as i64;
+        let top = grid.topmost_line().0 as i64;
+        let cols = grid.columns();
+        let available = (bottom - top + 1).max(0) as usize;
+        let want = max_lines.unwrap_or_else(|| grid.screen_lines()).min(available);
+        if want == 0 {
+            return String::new();
+        }
+        let start = bottom - want as i64 + 1;
+        (start..=bottom)
+            .map(|line| self.line_text(Line(line as i32), cols))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn block_text(&self, start_line: i64) -> Option<String> {
+        let block = *self.blocks.iter().find(|block| block.start_line == start_line)?;
+        let grid = self.term.grid();
+        let history_size = grid.history_size() as i64;
+        let top_native = grid.topmost_line().0 as i64;
+        let bottom_native = grid.bottommost_line().0 as i64;
+        let start_native = (block.start_line - history_size).max(top_native);
+        let end_native = match block.end_line {
+            Some(end) => (end - history_size - 1).min(bottom_native),
+            None => bottom_native,
+        };
+        if start_native > end_native {
+            return Some(String::new());
+        }
+        let cols = grid.columns();
+        Some(
+            (start_native..=end_native)
+                .map(|line| self.line_text(Line(line as i32), cols))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
     }

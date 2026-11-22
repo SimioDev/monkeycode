@@ -84,13 +84,13 @@
 - Modify: `monkeycode/src/main.rs` (arrancar el servidor al iniciar la app, en una ruta de socket bajo `$XDG_RUNTIME_DIR` o `~/.local/state/monkeycode/`, nombre único por instancia si hay más de una ventana abierta — decidir con criterio).
 
 **Steps:**
-- [ ] Step 1: diseño del protocolo JSON-lines exacto (los 5 verbos de arriba, con sus campos reales) — documentarlo en un `docs/2026-11-22-monkeycode-control-socket-protocol.md` antes de implementar, no improvisarlo sobre la marcha.
-- [ ] Step 2: servidor de socket Unix en hilo aparte, con el check de seguridad de `SO_PEERCRED`/UID ANTES de procesar cualquier mensaje (rechazar y cerrar la conexión si el UID no coincide con el del proceso de MonkeyCode) — este es el punto más crítico de todo M2, no se negocia.
-- [ ] Step 3: canal hacia el event loop principal para los verbos de lectura (`list_tabs`/`list_panes`/`read_pane`/`read_block`) — el hilo del socket pide, el loop principal responde con el estado real (nunca estado cacheado/stale sin avisar).
-- [ ] Step 4: `send_input` — mismo canal, valida que el pane exista antes de escribir.
-- [ ] Step 5: `subscribe` — stream de eventos reales (cambios de agent_status de Task 33, bloques terminados de Task 34).
-- [ ] Step 6: tests — protocolo JSON-lines parseable/serializable con tests unitarios puros; el check de UID con un test real (conectar desde el mismo proceso, confirmar que un mensaje bien formado se acepta; si es posible simular un peer con otro UID, confirmar rechazo — si no es posible testear eso sin privilegios especiales, documentarlo honesto en vez de fingir cobertura).
-- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
+- [x] Step 1: diseño del protocolo JSON-lines exacto (los 5 verbos de arriba, con sus campos reales) — documentarlo en un `docs/2026-11-22-monkeycode-control-socket-protocol.md` antes de implementar, no improvisarlo sobre la marcha.
+- [x] Step 2: servidor de socket Unix en hilo aparte, con el check de seguridad de `SO_PEERCRED`/UID ANTES de procesar cualquier mensaje (rechazar y cerrar la conexión si el UID no coincide con el del proceso de MonkeyCode) — este es el punto más crítico de todo M2, no se negocia.
+- [x] Step 3: canal hacia el event loop principal para los verbos de lectura (`list_tabs`/`list_panes`/`read_pane`/`read_block`) — el hilo del socket pide, el loop principal responde con el estado real (nunca estado cacheado/stale sin avisar).
+- [x] Step 4: `send_input` — mismo canal, valida que el pane exista antes de escribir.
+- [x] Step 5: `subscribe` — stream de eventos reales (cambios de agent_status de Task 33, bloques terminados de Task 34).
+- [x] Step 6: tests — protocolo JSON-lines parseable/serializable con tests unitarios puros; el check de UID con un test real (conectar desde el mismo proceso, confirmar que un mensaje bien formado se acepta; si es posible simular un peer con otro UID, confirmar rechazo — si no es posible testear eso sin privilegios especiales, documentarlo honesto en vez de fingir cobertura).
+- [x] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit(s).
 - [ ] Step 8: verificación manual (Nestor, pendiente): un script simple (`socat`/`nc -U` o un cliente de 10 líneas) que se conecte al socket, liste panes, lea uno, mande input, confirme que funciona de punta a punta.
 
 **Nota de secuencia:** depende de Task 33 (agent_status) y Task 34 (blocks) para que `list_panes`/`read_block` tengan datos reales que exponer — va al final. Es la task de mayor riesgo/tamaño de todo M2, candidata a su propia ronda de review dedicada (no solo el ciclo normal implementer→reviewer) dado que es la primera vez que este proyecto abre una superficie de IPC real.
