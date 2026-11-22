@@ -255,6 +255,92 @@
 
 **Nota de secuencia:** independiente de Task 41 en los hechos — zona de código distinta (overlay de búsqueda vs path de input de teclado). Paralelizable.
 
+### Task 43: fallback de fuentes limitado a Nerd Font — CJK/emoji nunca resuelven (bug real, confirmado en código)
+
+**Contexto:** Nestor pidió probar emojis/CJK. No se pudo tomar screenshot real (GNOME bloquea captura de pantalla vía D-Bus desde este contexto, y el compositor no soporta el protocolo `wlr-screencopy` que usa `grim`), pero se confirmó el bug leyendo el código real: `find_nerd_font_fallback_families()` (`monkeycode_renderer/src/lib.rs`) busca ÚNICAMENTE familias cuyo nombre contiene "nerd font". Para un carácter CJK (ej. 你) o un emoji (ej. 🚀), la familia principal (JetBrains Mono Nerd Font Mono) no tiene el glifo, y el fallback tampoco lo va a encontrar nunca porque ninguna fuente CJK/emoji real se llama "nerd font". Confirmado que el sistema SÍ tiene las fuentes correctas instaladas y que fontconfig las resuelve bien (`fc-match ":charset=4f60"` → Noto Sans CJK JP, `fc-match ":charset=1f680"` → Noto Color Emoji) — el bug es 100% de MonkeyCode, no del sistema.
+
+**Files:**
+- Modify: `monkeycode_renderer/src/lib.rs` (generalizar el fallback: en vez de buscar solo "nerd font", cuando `rasterize_char` falla con la familia principal, consultar fontconfig/`fontdb` por charset real del carácter — `glyphon::fontdb::Database` expone consulta de qué cara tiene un codepoint dado, usar eso en vez de filtrar por nombre de familia; mantener el camino de Nerd Font como un caso particular de esto, no una lista separada)
+
+**Steps:**
+- [ ] Step 1: confirmar la API real de `fontdb`/`glyphon` para "qué cara de fuente instalada tiene este codepoint" (debe existir algo tipo `Database::faces().find(|f| f.charset o similar contiene el char)` — confirmar el nombre real del método antes de prometerlo).
+- [ ] Step 2: generalizar `glyph_id_for_char` para que el fallback busque por charset real en vez de por substring "nerd font" en el nombre — el caso de los íconos de Nerd Font sigue funcionando porque esas fuentes también declaran su charset real (el área privada donde viven los íconos), no hace falta un camino separado.
+- [ ] Step 3: tests — un carácter CJK con una fuente CJK instalada resuelve a un glifo real (no notdef); un emoji con Noto Color Emoji instalado idem; sin ninguna fuente de fallback instalada, degrada igual de bien que hoy (no panic, no glifo invisible silencioso sin más).
+- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 5: verificación manual (Nestor, pendiente — yo no pude tomar screenshot real): `echo '🚀 你好世界'` en un pane, confirmar que se ve el emoji/los caracteres reales, no cuadros.
+
+**Nota de secuencia:** independiente, bajo riesgo, zona de código acotada (una función).
+
+---
+
+### Task 44: notificación de escritorio cuando un agente cambia de estado
+
+**Contexto:** inspirado en investigar "Orca" (Stably AI) — un IDE real que corre varios agentes de código en paralelo y notifica cuando cada uno termina. MonkeyCode ya trackea el estado de agente por pane (OSC 7501, Task 33) — falta la notificación cuando ese estado cambia a `Done`/`Error`/`Blocked`, para que Nestor no tenga que estar mirando la ventana todo el tiempo mientras un agente trabaja en un pane de fondo.
+
+**Files:**
+- Modify: `monkeycode/src/main.rs` (detectar la transición `Working → Done/Error/Blocked` por pane, disparar una notificación de escritorio estándar vía `notify-send` — mecanismo freedesktop ya presente en cualquier GNOME, sin dependencia nueva — con el nombre/título del pane y el estado nuevo)
+
+**Steps:**
+- [ ] Step 1: confirmar que `notify-send` está disponible (estándar en GNOME) y el formato real de sus argumentos (título/cuerpo/urgencia) — no asumir, correrlo.
+- [ ] Step 2: trackear el `agent_status` anterior por pane (ya existe el actual, falta guardar el previo para detectar la transición) y disparar `Command::new("notify-send")...spawn()` (nunca por shell, mismo criterio de seguridad que `xdg-open` de Task 36) solo en la transición real, no en cada frame.
+- [ ] Step 3: tests — función pura de "¿esta transición de estado amerita notificar?" (ej. Working→Done sí, Idle→Working no, Done→Done no) testeable sin disparar el proceso real.
+- [ ] Step 4: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 5: verificación manual (Nestor, pendiente): correr `claude` en un pane de fondo (otra tab), confirmar que llega la notificación del sistema cuando termina.
+
+**Nota de secuencia:** independiente, bajo riesgo, construye sobre Task 33 ya existente.
+
+---
+
+### Task 45: panes de agente con worktree automático (idea nueva, inspirada en Orca — Stably AI)
+
+**Contexto:** investigación real (no inventada): "Orca" de Stably AI es un IDE que corre varios agentes de código (Claude Code, Codex) en paralelo, cada uno en su propio git worktree aislado automático, con splits de terminal y notificaciones al terminar. Es exactamente el patrón de trabajo que esta misma sesión usó manualmente decenas de veces (worktree por agente, merge al terminar). MonkeyCode ya tiene TODAS las piezas sueltas para una versión nativa de esto, más liviana que un IDE completo: splits (M1), indicador de estado de agente (Task 33), socket de control (Task 35), notificación de estado (Task 44). Falta la pieza que las une: un comando/atajo que automatice "crear un worktree nuevo + abrir un split ahí + opcionalmente lanzar un agente".
+
+**Alcance v1 (acotado, no un IDE completo):**
+- Comando (desde el menú contextual, o un atajo nuevo, o un verbo más del socket de control — decidir con criterio cuál tiene más sentido) que: (1) pide un nombre de rama/tarea, (2) corre `git worktree add` en el repo del pane actual con esa rama, (3) abre un split/tab nuevo con el cwd apuntando a ese worktree (reusa el mecanismo de cwd de Task 39), (4) opcionalmente tipea `claude -p "<lo que el usuario puso>"` en ese pane nuevo si se le dio una descripción de tarea.
+- Limpieza: un comando compañero para listar/cerrar worktrees de MonkeyCode creados así (no borrar el worktree de git automáticamente al cerrar el pane — eso es destructivo, dejarlo para que el usuario lo limpie con criterio, mismo principio de no-destructivo que ya se usó en Layouts Task 39).
+
+**Files:**
+- Create: `monkeycode/src/agent_worktree.rs` (lógica de crear/listar worktrees vía `git worktree add`/`git worktree list --porcelain`, invocando `git` real vía `std::process::Command`, nunca por shell)
+- Modify: `monkeycode/src/main.rs` (UI/atajo para disparar esto, wiring con `Pane::spawn_in`/split de Task 20/39)
+
+**Steps:**
+- [ ] Step 1: confirmar que el pane actual está dentro de un repo git real (vía `git rev-parse --show-toplevel` o similar) antes de ofrecer la acción — si no es un repo git, el ítem de menú no debe aparecer o debe fallar con un mensaje claro, nunca crashear.
+- [ ] Step 2: `git worktree add` real, con el nombre de rama saneado (mismo criterio de `sanitize_profile_name` de Task 38 — nunca permitir path traversal vía el nombre).
+- [ ] Step 3: abrir el split/tab nuevo en el cwd del worktree recién creado.
+- [ ] Step 4: opcional — si se dio una descripción de tarea, tipear el comando `claude -p "..."` en el pane nuevo (vía el mismo mecanismo de `send_input` que ya existe para el socket, reusado internamente).
+- [ ] Step 5: comando de listar worktrees creados así (no borra nada automáticamente).
+- [ ] Step 6: tests — creación de worktree con nombre válido/inválido/ya existente, el cwd del pane nuevo apunta donde corresponde.
+- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 8: verificación manual (Nestor, pendiente): desde MonkeyCode corriendo en un repo git real, crear un pane de agente nuevo, confirmar que el worktree y la rama existen de verdad y el agente arranca ahí.
+
+**Nota de secuencia:** la más grande y nueva de esta ronda — depende conceptualmente de Task 39 (cwd tracking) y Task 44 (notificación), no de código compartido directo. Candidata a su propia ronda de review dedicada dado que ejecuta comandos reales de git con input del usuario (nombre de rama) — sanitización es no negociable.
+
+### Task 46: visibilidad real de qué hace un agente externo adentro de la terminal (pedido explícito de Nestor)
+
+**Contexto:** Nestor pidió explícito "algo que me permita ver cómo manipulás/abrís/escribís la consola" — transparencia real sobre lo que un agente externo (Claude Code corriendo en otra sesión, un script, lo que sea) hace a través del socket de control (Task 35) cuando le manda `send_input`/abre paneles/etc. Hoy eso pasa de forma totalmente invisible: un `send_input` por el socket escribe al pty exactamente igual que si Nestor hubiera tipeado, sin ninguna marca distintiva en pantalla. Esto es además una brecha de confianza real (ya señalada indirectamente en la auditoría de seguridad: el socket exige mismo UID, pero una vez adentro, nada distingue "lo escribió un humano" de "lo escribió un agente").
+
+**Investigación previa (confirmada en este mismo repo, no inventada):** el mecanismo ya existe parcialmente — `Vt::agent_status()` (Task 33) muestra si el PROGRAMA que corre adentro (ej. `claude`) está trabajando, pero no dice nada sobre si ALGUIEN MÁS (vía el socket) le está mandando teclas a esa sesión. Son 2 señales distintas y complementarias: "el programa de adentro está pensando" vs "algo de afuera me está manipulando ahora mismo".
+
+**Alcance v1 — 2 piezas:**
+1. **Indicador visual en vivo**: cuando un `send_input` llega por el socket de control (Task 35) a un pane, ese pane muestra un borde/indicador distinto (color propio, ej. violeta, distinto del borde de foco de Task 30 y del punto de agent_status de Task 33) durante una ventana corta de tiempo (mismo mecanismo de timer que el bell flash de Task 28) — así Nestor ve EN VIVO, mirando la ventana, que algo externo está tipeando ahí, sin tener que leer logs.
+2. **Log de actividad del socket, consultable**: cada `send_input` real que pasó por el socket queda registrado (timestamp, pane_id, cuántos bytes, nunca el contenido completo si es muy largo — un resumen) en un buffer en memoria acotado (ej. últimas 200 entradas, igual de criterio que `MAX_TRACKED_BLOCKS`), visible desde una fila nueva en el panel de preferencias (sección Global o una nueva, con criterio) o como un verbo nuevo del socket mismo (`op: "activity_log"`) para que un agente externo pueda auditarse a sí mismo también.
+
+**Files:**
+- Modify: `monkeycode/src/control_socket.rs` (cada `send_input` procesado emite también un evento de actividad hacia el canal del event loop, con timestamp+pane_id+byte_count)
+- Modify: `monkeycode/src/session.rs`/`main.rs` (`Pane` gana algo como `external_input_flash_started: Option<Instant>`, mismo patrón que `bell_flash_started` de Task 28; buffer acotado de actividad reciente en `App`)
+- Modify: `monkeycode_renderer/src/lib.rs` (borde/indicador visual distinto para "pane recibiendo input externo ahora", mismo mecanismo de quad que el borde de foco de Task 30 — color distinto, nunca el mismo que foco para no confundir)
+- Modify: `monkeycode/src/main.rs` (fila/sección nueva en preferencias o verbo nuevo del socket para consultar el log)
+
+**Steps:**
+- [ ] Step 1: confirmar el punto exacto donde `send_input` ya procesa la escritura real al pty (Task 35) y enganchar ahí el evento de actividad, sin duplicar lógica.
+- [ ] Step 2: indicador visual con timer (reusar el patrón exacto de `bell_flash_active`/`BELL_FLASH_DURATION` de Task 28, solo con su propio color y su propio campo de estado — no mezclar con el flash de bell).
+- [ ] Step 3: buffer de actividad acotado en `App` + exposición (panel de preferencias y/o verbo del socket — decidir con criterio cuál primero, ídealmente ambos si no cuesta mucho más).
+- [ ] Step 4: tests — la función pura de "¿sigue activo el flash de input externo?" (mismo patrón que bell); el buffer de actividad nunca crece sin límite (igual criterio que `MAX_TRACKED_BLOCKS`); un `send_input` real por el socket en un test de integración (ya existe el patrón, Task 35 lo probó así) deja una entrada en el log.
+- [ ] Step 5: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [ ] Step 6: verificación manual (Nestor, pendiente — yo mismo puedo probar esto parcialmente vía el socket como hice con Task 35, igual queda la parte visual para él): mandar un `send_input` por el socket desde un script externo mientras MonkeyCode está abierto, confirmar que el pane se marca visualmente y que la actividad queda en el log.
+
+**Nota de secuencia:** independiente de Task 43/44/45 en zona de código, pero construye sobre el socket de control (Task 35) y el bell flash (Task 28) ya existentes — bajo riesgo, alto valor de confianza/transparencia.
+
 ## Self-Review
 
 1. **Cobertura:** las 3 piezas que Nestor aprobó explícitamente, en el orden que pidió.
