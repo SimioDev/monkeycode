@@ -243,12 +243,12 @@
 - Modify: `monkeycode_config/src/lib.rs` (nueva `KeyAction::OpenSearch` o similar en `Keybindings` de Task 40, con su default)
 
 **Steps:**
-- [ ] Step 1: confirmar qué expone el motor vendoreado para iterar/buscar sobre scrollback (ya se usó su mecanismo de `display_iter()`/scrollback para selección en M1 — reusar ese conocimiento).
-- [ ] Step 2: función de búsqueda pura (dado un patrón y el contenido, devuelve posiciones de match) — case-insensitive por default con criterio, sin regex completo en v1 salvo que sea trivial de agregar.
-- [ ] Step 3: overlay de búsqueda en el renderer + estado en `main.rs`.
-- [ ] Step 4: navegación entre matches + auto-scroll (reusar `Vt::scroll`/`Scroll` ya existente de M0 Task 13).
-- [ ] Step 5: tests — función de búsqueda pura con casos borde (sin matches, un match, varios, mayúsculas/minúsculas, patrón vacío no crashea).
-- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: confirmar qué expone el motor vendoreado para iterar/buscar sobre scrollback (ya se usó su mecanismo de `display_iter()`/scrollback para selección en M1 — reusar ese conocimiento).
+- [x] Step 2: función de búsqueda pura (dado un patrón y el contenido, devuelve posiciones de match) — case-insensitive por default con criterio, sin regex completo en v1 salvo que sea trivial de agregar.
+- [x] Step 3: overlay de búsqueda en el renderer + estado en `main.rs`.
+- [x] Step 4: navegación entre matches + auto-scroll (reusar `Vt::scroll`/`Scroll` ya existente de M0 Task 13).
+- [x] Step 5: tests — función de búsqueda pura con casos borde (sin matches, un match, varios, mayúsculas/minúsculas, patrón vacío no crashea).
+- [x] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 7: verificación manual (Nestor, pendiente).
 
 **Nota de secuencia:** independiente de Task 41 en los hechos — zona de código distinta (overlay de búsqueda vs path de input de teclado). Paralelizable.
