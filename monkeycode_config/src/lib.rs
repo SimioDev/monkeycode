@@ -17,10 +17,11 @@ pub enum KeyAction {
     ToggleZoom,
     NewTab,
     ToggleBroadcast,
+    OpenSearch,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 9] = [
+    pub const ALL: [KeyAction; 10] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -30,6 +31,7 @@ impl KeyAction {
         KeyAction::ToggleZoom,
         KeyAction::NewTab,
         KeyAction::ToggleBroadcast,
+        KeyAction::OpenSearch,
     ];
 
     pub fn label(self) -> &'static str {
@@ -43,6 +45,7 @@ impl KeyAction {
             KeyAction::ToggleZoom => "Toggle zoom",
             KeyAction::NewTab => "New tab",
             KeyAction::ToggleBroadcast => "Toggle broadcast input",
+            KeyAction::OpenSearch => "Search scrollback",
         }
     }
 
@@ -57,6 +60,7 @@ impl KeyAction {
             KeyAction::ToggleZoom => "toggle_zoom",
             KeyAction::NewTab => "new_tab",
             KeyAction::ToggleBroadcast => "toggle_broadcast",
+            KeyAction::OpenSearch => "open_search",
         }
     }
 
@@ -172,6 +176,7 @@ impl Default for Keybindings {
                 (KeyAction::OpenPreferences, KeyCombo::new(true, true, "p")),
                 (KeyAction::CopySelection, KeyCombo::new(true, true, "c")),
                 (KeyAction::PasteClipboard, KeyCombo::new(true, true, "v")),
+                (KeyAction::OpenSearch, KeyCombo::new(true, true, "f")),
             ],
         }
     }
@@ -565,6 +570,16 @@ mod keybindings_tests {
             assert!(combo.shift, "{action:?} should default to shift held");
             assert_eq!(combo.key, key, "{action:?} should default to key {key:?}");
         }
+    }
+
+    #[test]
+    fn open_search_defaults_to_ctrl_shift_f_and_does_not_collide_with_any_other_default() {
+        let defaults = Keybindings::default();
+        let combo = defaults.get(KeyAction::OpenSearch);
+        assert!(combo.ctrl);
+        assert!(combo.shift);
+        assert_eq!(combo.key, "f");
+        assert_eq!(defaults.action_for(combo), Some(KeyAction::OpenSearch));
     }
 
     #[test]

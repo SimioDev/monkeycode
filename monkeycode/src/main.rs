@@ -60,6 +60,9 @@ const DEFAULT_WINDOW_TITLE: &str = "MonkeyCode";
 const MAX_PTY_READS_PER_TICK: usize = 64;
 const PTY_READ_CHUNK_SIZE: usize = 4096;
 const WAIT_MS: u64 = 10;
+const SEARCH_MATCH_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb { r: 0x8a, g: 0x6d, b: 0x00 };
+const SEARCH_ACTIVE_MATCH_BACKGROUND: monkeycode_vt::Rgb =
+    monkeycode_vt::Rgb { r: 0xe6, g: 0x9a, b: 0x00 };
 
 fn size_to_grid(width: u32, height: u32, cell_size: (f32, f32)) -> (u16, u16) {
     let (cell_w, cell_h) = cell_size;
@@ -754,6 +757,10 @@ struct App {
     preferences_open: bool,
     preferences_dirty: bool,
     preferences_section: PreferencesSection,
+    search_open: bool,
+    search_dirty: bool,
+    search_query: String,
+    search_request_focus: bool,
     keybinding_capture: Option<KeyAction>,
     keybinding_last_swap: Option<(KeyAction, KeyAction)>,
     layout_name_input: String,
@@ -807,6 +814,10 @@ impl App {
             preferences_open: false,
             preferences_dirty: false,
             preferences_section: PreferencesSection::default(),
+            search_open: false,
+            search_dirty: false,
+            search_query: String::new(),
+            search_request_focus: false,
             keybinding_capture: None,
             keybinding_last_swap: None,
             layout_name_input: String::new(),
@@ -905,6 +916,56 @@ impl App {
         self.keybinding_capture = None;
         self.keybinding_last_swap = None;
         let _ = self.config.save(&self.config_path);
+    }
+
+    fn open_search(&mut self) {
+        self.context_menu = None;
+        self.context_menu_dirty = true;
+        self.search_open = true;
+        self.search_request_focus = true;
+        self.search_dirty = true;
+        if !self.search_query.is_empty()
+            && let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+            && let Some(pane) = self.panes.get_mut(&pane_id)
+        {
+            let query = self.search_query.clone();
+            if let Some(m) = pane.vt.set_search_query(&query) {
+                pane.vt.reveal_absolute_line(m.absolute_line);
+                self.scroll_dirty = true;
+            }
+        }
+    }
+
+    fn close_search(&mut self) {
+        self.search_open = false;
+        self.search_dirty = true;
+        if let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+            && let Some(pane) = self.panes.get_mut(&pane_id)
+        {
+            pane.vt.clear_search();
+        }
+    }
+
+    fn search_next(&mut self) {
+        if let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+            && let Some(pane) = self.panes.get_mut(&pane_id)
+            && let Some(m) = pane.vt.search_next_match()
+        {
+            pane.vt.reveal_absolute_line(m.absolute_line);
+            self.scroll_dirty = true;
+        }
+        self.search_dirty = true;
+    }
+
+    fn search_prev(&mut self) {
+        if let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+            && let Some(pane) = self.panes.get_mut(&pane_id)
+            && let Some(m) = pane.vt.search_prev_match()
+        {
+            pane.vt.reveal_absolute_line(m.absolute_line);
+            self.scroll_dirty = true;
+        }
+        self.search_dirty = true;
     }
 
     fn update_preferences_panel(&mut self) -> Option<egui::FullOutput> {
@@ -1291,6 +1352,97 @@ impl App {
             self.close_preferences();
         } else {
             self.preferences_dirty = true;
+        }
+
+        Some(full_output)
+    }
+
+    fn update_search_panel(&mut self) -> Option<egui::FullOutput> {
+        if !self.search_open {
+            return None;
+        }
+        let window = self.window?;
+        let renderer = self.renderer.as_mut()?;
+
+        let raw_input = renderer.egui_take_input(window);
+        let ctx = renderer.egui_context();
+
+        let mut query = self.search_query.clone();
+        let request_focus = self.search_request_focus;
+        let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused);
+        let (match_count, active_index) = pane_id
+            .and_then(|id| self.panes.get(&id))
+            .map(|pane| (pane.vt.search_match_count(), pane.vt.search_active_index()))
+            .unwrap_or((0, None));
+        let mut should_close = false;
+        let mut next_requested = false;
+        let mut prev_requested = false;
+
+        let full_output = ctx.run_pass(raw_input, |ctx| {
+            egui::Window::new("monkeycode-search")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 16.0))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Find:");
+                        let response = ui.text_edit_singleline(&mut query);
+                        if request_focus {
+                            response.request_focus();
+                        }
+                        let status = if match_count == 0 {
+                            "No matches".to_string()
+                        } else {
+                            format!("{}/{match_count}", active_index.map(|i| i + 1).unwrap_or(0))
+                        };
+                        ui.label(status);
+                    });
+                });
+            ctx.input(|input| {
+                if input.key_pressed(egui::Key::Escape) {
+                    should_close = true;
+                }
+                if input.key_pressed(egui::Key::Enter) {
+                    if input.modifiers.shift {
+                        prev_requested = true;
+                    } else {
+                        next_requested = true;
+                    }
+                }
+                if input.key_pressed(egui::Key::ArrowDown) {
+                    next_requested = true;
+                }
+                if input.key_pressed(egui::Key::ArrowUp) {
+                    prev_requested = true;
+                }
+            });
+        });
+
+        renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
+
+        if query != self.search_query {
+            self.search_query = query.clone();
+            if let Some(id) = pane_id
+                && let Some(pane) = self.panes.get_mut(&id)
+                && let Some(m) = pane.vt.set_search_query(&query)
+            {
+                pane.vt.reveal_absolute_line(m.absolute_line);
+                self.scroll_dirty = true;
+            }
+        }
+        self.search_request_focus = false;
+
+        if next_requested {
+            self.search_next();
+        }
+        if prev_requested {
+            self.search_prev();
+        }
+        if should_close {
+            self.close_search();
+        } else {
+            self.search_dirty = true;
         }
 
         Some(full_output)
@@ -1899,7 +2051,13 @@ impl App {
         self.pump_pty();
         self.sync_window_title();
 
-        let egui_output = self.update_preferences_panel();
+        let egui_output = if self.preferences_open {
+            self.update_preferences_panel()
+        } else if self.search_open {
+            self.update_search_panel()
+        } else {
+            None
+        };
 
         let Some(renderer) = self.renderer.as_mut() else {
             return;
@@ -1957,6 +2115,12 @@ impl App {
                     {
                         cell.bg = sel_bg;
                         cell.selected = false;
+                    } else if cell.search_match && !is_cursor_cell {
+                        cell.bg = if cell.search_active_match {
+                            SEARCH_ACTIVE_MATCH_BACKGROUND
+                        } else {
+                            SEARCH_MATCH_BACKGROUND
+                        };
                     }
                     cells.push(cell);
                 }
@@ -2123,6 +2287,22 @@ impl ApplicationHandler for App {
             if !consumed && matches!(event, WindowEvent::MouseInput { state: ElementState::Pressed, .. }) {
                 self.close_preferences();
             }
+            match event {
+                WindowEvent::CloseRequested
+                | WindowEvent::Resized(_)
+                | WindowEvent::RedrawRequested
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ModifiersChanged(_) => {}
+                _ => return,
+            }
+        }
+        if self.search_open {
+            if let Some(window) = self.window
+                && let Some(renderer) = self.renderer.as_mut()
+            {
+                renderer.egui_on_window_event(window, &event);
+            }
+            self.search_dirty = true;
             match event {
                 WindowEvent::CloseRequested
                 | WindowEvent::Resized(_)
@@ -2348,6 +2528,7 @@ impl ApplicationHandler for App {
                         KeyAction::ToggleZoom => self.toggle_zoom_focused(),
                         KeyAction::NewTab => self.new_tab(),
                         KeyAction::ToggleBroadcast => self.toggle_broadcast(),
+                        KeyAction::OpenSearch => self.open_search(),
                     }
                     return;
                 }
@@ -2404,6 +2585,7 @@ impl ApplicationHandler for App {
         let selection_dirty = std::mem::take(&mut self.selection_dirty);
         let context_menu_dirty = std::mem::take(&mut self.context_menu_dirty);
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
+        let search_dirty = std::mem::take(&mut self.search_dirty);
         let layout_dirty = std::mem::take(&mut self.layout_dirty);
         let now = Instant::now();
         let bell_flash_pending = self
@@ -2416,6 +2598,7 @@ impl ApplicationHandler for App {
             || selection_dirty
             || context_menu_dirty
             || preferences_dirty
+            || search_dirty
             || layout_dirty
             || bell_flash_pending)
             && let Some(window) = self.window.as_ref()
@@ -3688,5 +3871,85 @@ mod keybinding_dispatch_tests {
             key_combo_from_egui_key(egui::Key::F1, egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE }),
             None
         );
+    }
+
+    #[test]
+    fn ctrl_shift_f_resolves_to_open_search_by_default() {
+        let defaults = Config::default();
+        let combo = key_combo_from_event(CTRL_SHIFT, &character("f")).unwrap();
+        assert_eq!(defaults.keybindings.action_for(&combo), Some(KeyAction::OpenSearch));
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn unique_config_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("monkeycode-test-search-{tag}-{nanos}/monkeycode.toml"))
+    }
+
+    #[test]
+    fn open_search_sets_the_overlay_state() {
+        let mut app = App::new(Config::default(), unique_config_path("open"));
+
+        app.open_search();
+
+        assert!(app.search_open);
+        assert!(app.search_request_focus);
+    }
+
+    #[test]
+    fn close_search_clears_the_overlay_and_the_focused_panes_matches() {
+        let mut app = App::new(Config::default(), unique_config_path("close"));
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"foo bar foo");
+        app.open_search();
+        app.panes.get_mut(&pane_id).unwrap().vt.set_search_query("foo");
+
+        app.close_search();
+
+        assert!(!app.search_open);
+        assert_eq!(app.panes.get(&pane_id).unwrap().vt.search_match_count(), 0);
+    }
+
+    #[test]
+    fn search_next_and_prev_cycle_through_matches_on_the_focused_pane() {
+        let mut app = App::new(Config::default(), unique_config_path("cycle"));
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"foo bar foo baz foo");
+        app.panes.get_mut(&pane_id).unwrap().vt.set_search_query("foo");
+        assert_eq!(app.panes.get(&pane_id).unwrap().vt.search_active_index(), Some(0));
+
+        app.search_next();
+        assert_eq!(app.panes.get(&pane_id).unwrap().vt.search_active_index(), Some(1));
+
+        app.search_next();
+        assert_eq!(app.panes.get(&pane_id).unwrap().vt.search_active_index(), Some(2));
+
+        app.search_next();
+        assert_eq!(
+            app.panes.get(&pane_id).unwrap().vt.search_active_index(),
+            Some(0),
+            "next from the last match should wrap to the first"
+        );
+
+        app.search_prev();
+        assert_eq!(
+            app.panes.get(&pane_id).unwrap().vt.search_active_index(),
+            Some(2),
+            "prev from the first match should wrap to the last"
+        );
+    }
+
+    #[test]
+    fn search_next_and_prev_never_panic_with_no_matches() {
+        let mut app = App::new(Config::default(), unique_config_path("no_matches"));
+        app.search_next();
+        app.search_prev();
     }
 }

@@ -74,6 +74,15 @@ pub struct Cell {
     pub hidden: bool,
     pub italic: bool,
     pub strikeout: bool,
+    pub search_match: bool,
+    pub search_active_match: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub absolute_line: i64,
+    pub start_col: u16,
+    pub end_col: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +134,8 @@ impl Default for Cell {
             hidden: false,
             italic: false,
             strikeout: false,
+            search_match: false,
+            search_active_match: false,
         }
     }
 }
@@ -729,6 +740,8 @@ pub struct Vt {
     blocks: Vec<Block>,
     cwd: Option<String>,
     cwd_scanner: CwdScanner,
+    search_matches: Vec<SearchMatch>,
+    search_active: Option<usize>,
 }
 
 impl Vt {
@@ -751,6 +764,8 @@ impl Vt {
             blocks: Vec::new(),
             cwd: None,
             cwd_scanner: CwdScanner::default(),
+            search_matches: Vec::new(),
+            search_active: None,
         }
     }
 
@@ -919,6 +934,7 @@ impl Vt {
             .clamp(grid.topmost_line().0, grid.bottommost_line().0);
         let point = Point::new(Line(line), Column(col));
         let cell = &grid[point];
+        let (search_match, search_active_match) = self.point_search_highlight(point);
         Cell {
             c: cell.c,
             fg: resolve_color(cell.fg, self.default_fg, self.default_bg),
@@ -932,6 +948,8 @@ impl Vt {
             hidden: cell.flags.contains(term::cell::Flags::HIDDEN),
             italic: cell.flags.contains(term::cell::Flags::ITALIC),
             strikeout: cell.flags.contains(term::cell::Flags::STRIKEOUT),
+            search_match,
+            search_active_match,
         }
     }
 
@@ -1029,6 +1047,30 @@ impl Vt {
             .is_some_and(|range| range.contains(point))
     }
 
+    fn point_search_highlight(&self, point: Point) -> (bool, bool) {
+        if self.search_matches.is_empty() {
+            return (false, false);
+        }
+        let absolute_line = point.line.0 as i64 + self.term.grid().history_size() as i64;
+        let col = point.column.0 as u16;
+        let start = self
+            .search_matches
+            .partition_point(|m| m.absolute_line < absolute_line);
+        let mut matched = false;
+        for (offset, candidate) in self.search_matches[start..].iter().enumerate() {
+            if candidate.absolute_line != absolute_line {
+                break;
+            }
+            if col >= candidate.start_col && col < candidate.end_col {
+                matched = true;
+                if self.search_active == Some(start + offset) {
+                    return (true, true);
+                }
+            }
+        }
+        (matched, false)
+    }
+
     pub fn start_selection(&mut self, kind: SelectionKind, row: u16, col: u16, edge: CellEdge) {
         let Some(point) = self.screen_point(row, col) else {
             return;
@@ -1115,6 +1157,100 @@ impl Vt {
         }
         url_in_text(&line, col as usize)
     }
+
+    fn compute_search_matches(&self, pattern: &str) -> Vec<SearchMatch> {
+        if pattern.is_empty() {
+            return Vec::new();
+        }
+        let grid = self.term.grid();
+        let history_size = grid.history_size() as i64;
+        let cols = grid.columns();
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        if cols == 0 || top > bottom {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for native in top..=bottom {
+            let text = self.line_text(Line(native), cols);
+            for (start, end) in find_matches(&text, pattern) {
+                matches.push(SearchMatch {
+                    absolute_line: native as i64 + history_size,
+                    start_col: start as u16,
+                    end_col: end as u16,
+                });
+            }
+        }
+        matches
+    }
+
+    pub fn set_search_query(&mut self, pattern: &str) -> Option<SearchMatch> {
+        self.search_matches = self.compute_search_matches(pattern);
+        self.search_active = if self.search_matches.is_empty() { None } else { Some(0) };
+        self.selection_damaged = true;
+        self.active_search_match()
+    }
+
+    pub fn clear_search(&mut self) {
+        if !self.search_matches.is_empty() {
+            self.selection_damaged = true;
+        }
+        self.search_matches.clear();
+        self.search_active = None;
+    }
+
+    pub fn search_match_count(&self) -> usize {
+        self.search_matches.len()
+    }
+
+    pub fn search_active_index(&self) -> Option<usize> {
+        self.search_active
+    }
+
+    pub fn active_search_match(&self) -> Option<SearchMatch> {
+        self.search_active.and_then(|index| self.search_matches.get(index)).copied()
+    }
+
+    pub fn search_next_match(&mut self) -> Option<SearchMatch> {
+        if self.search_matches.is_empty() {
+            return None;
+        }
+        let next = self.search_active.map(|i| (i + 1) % self.search_matches.len()).unwrap_or(0);
+        self.search_active = Some(next);
+        self.selection_damaged = true;
+        self.active_search_match()
+    }
+
+    pub fn search_prev_match(&mut self) -> Option<SearchMatch> {
+        if self.search_matches.is_empty() {
+            return None;
+        }
+        let len = self.search_matches.len();
+        let prev = self.search_active.map(|i| (i + len - 1) % len).unwrap_or(len - 1);
+        self.search_active = Some(prev);
+        self.selection_damaged = true;
+        self.active_search_match()
+    }
+
+    pub fn reveal_absolute_line(&mut self, absolute_line: i64) {
+        let (history_size, display_offset, screen_lines) = {
+            let grid = self.term.grid();
+            (
+                grid.history_size() as i64,
+                grid.display_offset() as i64,
+                grid.screen_lines() as i64,
+            )
+        };
+        let native_line = absolute_line - history_size;
+        let viewport_line = native_line + display_offset;
+        if viewport_line >= 0 && viewport_line < screen_lines {
+            return;
+        }
+        let target_viewport = screen_lines / 2;
+        let new_display_offset = target_viewport - native_line;
+        let delta = (new_display_offset - display_offset) as i32;
+        self.scroll(Scroll::Delta(delta));
+    }
 }
 
 const URL_SCHEMES: [&str; 2] = ["https://", "http://"];
@@ -1166,6 +1302,29 @@ fn url_in_text(text: &str, col: usize) -> Option<String> {
         .into_iter()
         .find(|(start, end, _)| col >= *start && col < *end)
         .map(|(_, _, url)| url)
+}
+
+fn char_fold(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+fn find_matches(text: &str, pattern: &str) -> Vec<(usize, usize)> {
+    let needle: Vec<char> = pattern.chars().map(char_fold).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let haystack: Vec<char> = text.chars().collect();
+    if haystack.len() < needle.len() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for start in 0..=(haystack.len() - needle.len()) {
+        let window = &haystack[start..start + needle.len()];
+        if window.iter().copied().map(char_fold).eq(needle.iter().copied()) {
+            matches.push((start, start + needle.len()));
+        }
+    }
+    matches
 }
 
 fn resolve_color(color: Color, default_fg: Rgb, default_bg: Rgb) -> Rgb {
@@ -1359,5 +1518,61 @@ mod url_detection_tests {
         assert_eq!(url_in_text("😀😀😀 https://example.com 🎉", 100), None);
         let _ = url_in_text("https://exámple.com", 0);
         let _ = url_in_text(&"a".repeat(10_000), 9_999);
+    }
+}
+
+#[cfg(test)]
+mod find_matches_tests {
+    use super::*;
+
+    #[test]
+    fn no_matches_in_text_without_the_pattern() {
+        assert_eq!(find_matches("hello world", "needle"), Vec::new());
+    }
+
+    #[test]
+    fn a_single_match_returns_its_char_range() {
+        assert_eq!(find_matches("hello world", "world"), vec![(6, 11)]);
+    }
+
+    #[test]
+    fn several_matches_on_the_same_line_are_all_found() {
+        assert_eq!(
+            find_matches("foo bar foo baz foo", "foo"),
+            vec![(0, 3), (8, 11), (16, 19)]
+        );
+    }
+
+    #[test]
+    fn matching_is_case_insensitive_by_default() {
+        assert_eq!(find_matches("Hello WORLD", "world"), vec![(6, 11)]);
+        assert_eq!(find_matches("hello world", "WORLD"), vec![(6, 11)]);
+    }
+
+    #[test]
+    fn an_empty_pattern_never_panics_and_matches_nothing() {
+        assert_eq!(find_matches("hello world", ""), Vec::new());
+        assert_eq!(find_matches("", ""), Vec::new());
+    }
+
+    #[test]
+    fn an_empty_haystack_never_panics() {
+        assert_eq!(find_matches("", "needle"), Vec::new());
+    }
+
+    #[test]
+    fn a_pattern_longer_than_the_haystack_never_panics() {
+        assert_eq!(find_matches("hi", "hello"), Vec::new());
+    }
+
+    #[test]
+    fn overlapping_matches_are_all_reported() {
+        assert_eq!(find_matches("aaaa", "aa"), vec![(0, 2), (1, 3), (2, 4)]);
+    }
+
+    #[test]
+    fn never_panics_on_unicode_input() {
+        let _ = find_matches("😀😀😀 hello 🎉", "😀");
+        let _ = find_matches(&"a".repeat(10_000), "aaaa");
     }
 }
