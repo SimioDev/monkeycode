@@ -224,6 +224,25 @@
 
 ---
 
+### Task 29: suite de benchmarks de rendimiento (pedido explícito de Nestor)
+
+**Contexto:** Nestor pidió medir qué tan optimizado está esto realmente, no solo "se siente rápido". Benchmarks reales con `criterion` (agregar como dev-dependency donde haga falta), sobre el estado actual de `main` (post Task 20+24) como baseline — correrlos de nuevo después de Task 21-23 para ver el costo real de multi-pane.
+
+**Files:**
+- Create: `monkeycode_renderer/benches/render.rs` (tiempo de `build_row` para una fila típica de 80/120/200 columnas, con y sin glyph cache en frío vs caliente, con selección/bold/underline/dim activos vs celda plana)
+- Create: `monkeycode_vt/benches/feed.rs` (throughput de `Vt::feed` — bytes/segundo parseando un dump real grande, ej. salida de `yes`/`cat` de un archivo de varios MB, y un dump con muchos códigos SGR como `git diff --color` para medir el costo real de parsing con atributos)
+- Create: `monkeycode_pty/benches/spawn.rs` o un bench simple de latencia real: tiempo entre escribir un comando al Pty y que su output completo aparezca parseado en el Vt (round-trip real con shell, no sintético)
+
+**Steps:**
+- [ ] Step 1: agregar `criterion` como dev-dependency en los crates que lo necesiten.
+- [ ] Step 2: bench de `build_row` (renderer) — reportar ns/fila a distintos anchos de columna y con distintas combinaciones de atributos.
+- [ ] Step 3: bench de `Vt::feed` (vt) — reportar throughput (MB/s) con texto plano vs con SGR denso.
+- [ ] Step 4: bench de latencia real PTY→VT (round-trip con shell real, ya hay precedente de esto en los tests e2e — reusar ese patrón, no inventar uno nuevo).
+- [ ] Step 5: correr todos, guardar los números en un reporte (`docs/2026-11-21-monkeycode-perf-baseline.md` o similar) con metodología (máquina, condiciones) y comparación honesta contra qué sería razonable esperar (ej. Alacritty/Kitty publican sus propios números de referencia en benchmarks públicos — si hay algo comparable citar la fuente, si no, no inventar un número de comparación).
+- [ ] Step 6: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` (los benches no deben romper nada existente), commit.
+
+**Nota de secuencia:** independiente de todo lo demás — mide el estado actual de `main`, no bloquea ni depende de Task 21/22/23/25-28. Buena candidata para correr en paralelo con cualquier otra cosa.
+
 ## Roadmap más allá de M1 (dirección decidida, sin tasks todavía)
 
 Nestor pidió explícito pensar esto "orientado a cómo el agente usa la terminal hoy" — no solo pulir lo humano. Dirección para un M2 (no se empieza hasta que M1 cierre):
