@@ -416,154 +416,6 @@ fn tab_bar_tab_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> Option<usiz
     None
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreferenceRow {
-    FontSize,
-    BackgroundOpacity,
-    Foreground,
-    Background,
-    SelectionBackground,
-}
-
-const PREFERENCE_ROWS: [PreferenceRow; 5] = [
-    PreferenceRow::FontSize,
-    PreferenceRow::BackgroundOpacity,
-    PreferenceRow::Foreground,
-    PreferenceRow::Background,
-    PreferenceRow::SelectionBackground,
-];
-
-const PREFERENCE_COLOR_SWATCHES: [monkeycode_vt::Rgb; 8] = [
-    monkeycode_vt::Rgb {
-        r: 0xff,
-        g: 0xff,
-        b: 0xff,
-    },
-    monkeycode_vt::Rgb {
-        r: 0x28,
-        g: 0x2c,
-        b: 0x34,
-    },
-    monkeycode_vt::Rgb {
-        r: 0xcc,
-        g: 0x66,
-        b: 0x66,
-    },
-    monkeycode_vt::Rgb {
-        r: 0xb5,
-        g: 0xbd,
-        b: 0x68,
-    },
-    monkeycode_vt::Rgb {
-        r: 0xf0,
-        g: 0xc6,
-        b: 0x74,
-    },
-    monkeycode_vt::Rgb {
-        r: 0x81,
-        g: 0xa2,
-        b: 0xbe,
-    },
-    monkeycode_vt::Rgb {
-        r: 0xb2,
-        g: 0x94,
-        b: 0xbb,
-    },
-    monkeycode_vt::Rgb {
-        r: 0x8a,
-        g: 0xbe,
-        b: 0xb7,
-    },
-];
-
-const FONT_SIZE_STEP: f32 = 1.0;
-const OPACITY_STEP: f32 = 0.1;
-
-fn cycle_font_size(current: f32, direction: i32) -> f32 {
-    monkeycode_config::clamp_font_size(current + direction as f32 * FONT_SIZE_STEP)
-}
-
-fn cycle_opacity(current: f32, direction: i32) -> f32 {
-    monkeycode_config::clamp_opacity(current + direction as f32 * OPACITY_STEP)
-}
-
-fn cycle_palette_color(current: monkeycode_vt::Rgb, direction: i32) -> monkeycode_vt::Rgb {
-    let len = PREFERENCE_COLOR_SWATCHES.len() as i32;
-    let index = PREFERENCE_COLOR_SWATCHES
-        .iter()
-        .position(|c| *c == current)
-        .map(|i| i as i32)
-        .unwrap_or(0);
-    let next = (index + direction).rem_euclid(len);
-    PREFERENCE_COLOR_SWATCHES[next as usize]
-}
-
-fn cycle_selection_color(
-    current: Option<monkeycode_vt::Rgb>,
-    direction: i32,
-) -> Option<monkeycode_vt::Rgb> {
-    let len = PREFERENCE_COLOR_SWATCHES.len() as i32 + 1;
-    let index = match current {
-        None => 0,
-        Some(rgb) => PREFERENCE_COLOR_SWATCHES
-            .iter()
-            .position(|c| *c == rgb)
-            .map(|i| i as i32 + 1)
-            .unwrap_or(0),
-    };
-    let next = (index + direction).rem_euclid(len);
-    if next == 0 {
-        None
-    } else {
-        Some(PREFERENCE_COLOR_SWATCHES[(next - 1) as usize])
-    }
-}
-
-fn preferences_navigate(highlighted: usize, direction: i32) -> usize {
-    let len = PREFERENCE_ROWS.len() as i32;
-    ((highlighted as i32 + direction).rem_euclid(len)) as usize
-}
-
-fn format_hex(rgb: monkeycode_vt::Rgb) -> String {
-    format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)
-}
-
-fn preferences_row_label(config: &Config, row: PreferenceRow) -> String {
-    match row {
-        PreferenceRow::FontSize => format!("Font size: {:.0}", config.font_size),
-        PreferenceRow::BackgroundOpacity => format!(
-            "Background opacity: {:.0}%",
-            config.colors.background_opacity * 100.0
-        ),
-        PreferenceRow::Foreground => format!("Foreground: {}", format_hex(config.colors.foreground)),
-        PreferenceRow::Background => format!("Background: {}", format_hex(config.colors.background)),
-        PreferenceRow::SelectionBackground => match config.colors.selection_background {
-            Some(rgb) => format!("Selection: {}", format_hex(rgb)),
-            None => "Selection: default (invert)".to_string(),
-        },
-    }
-}
-
-fn preferences_rows(config: &Config) -> Vec<String> {
-    PREFERENCE_ROWS
-        .iter()
-        .map(|row| preferences_row_label(config, *row))
-        .collect()
-}
-
-fn preferences_width(cell_width: f32, rows: &[String]) -> f32 {
-    let max_chars = rows.iter().map(|row| row.chars().count()).max().unwrap_or(0);
-    max_chars as f32 * cell_width + cell_width
-}
-
-struct PreferencesOverlay {
-    x: f32,
-    y: f32,
-    item_width: f32,
-    item_height: f32,
-    highlighted: usize,
-}
-
 fn shift_scroll_shortcut(named: &NamedKey) -> Option<Scroll> {
     match named {
         NamedKey::PageUp => Some(Scroll::PageUp),
@@ -655,7 +507,7 @@ struct App {
     mouse_pos: (f64, f64),
     context_menu: Option<ContextMenu>,
     context_menu_dirty: bool,
-    preferences_open: Option<PreferencesOverlay>,
+    preferences_open: bool,
     preferences_dirty: bool,
     clipboard: Option<arboard::Clipboard>,
     window_title: String,
@@ -696,7 +548,7 @@ impl App {
             mouse_pos: (0.0, 0.0),
             context_menu: None,
             context_menu_dirty: false,
-            preferences_open: None,
+            preferences_open: false,
             preferences_dirty: false,
             clipboard: None,
             window_title: DEFAULT_WINDOW_TITLE.to_string(),
@@ -778,96 +630,135 @@ impl App {
     fn open_preferences(&mut self) {
         self.context_menu = None;
         self.context_menu_dirty = true;
+        self.preferences_open = true;
+        self.preferences_dirty = true;
+    }
 
-        let rows = preferences_rows(&self.config);
-        let item_width = preferences_width(self.cell_size.0, &rows);
-        let item_height = self.cell_size.1 * MENU_ITEM_HEIGHT_SCALE;
-        let total_height = item_height * PREFERENCE_ROWS.len() as f32;
+    fn close_preferences(&mut self) {
+        self.preferences_open = false;
+        self.preferences_dirty = true;
+        let _ = self.config.save(&self.config_path);
+    }
 
-        let (window_w, window_h) = self
-            .window
-            .as_ref()
-            .map(|window| {
-                let size = window.inner_size();
-                (size.width as f32, size.height as f32)
-            })
-            .unwrap_or((item_width, total_height));
+    fn update_preferences_panel(&mut self) -> Option<egui::FullOutput> {
+        if !self.preferences_open {
+            return None;
+        }
+        let window = self.window?;
+        let renderer = self.renderer.as_mut()?;
 
-        let x = ((window_w - item_width) / 2.0).max(0.0);
-        let y = ((window_h - total_height) / 2.0).max(0.0);
+        let raw_input = renderer.egui_take_input(window);
+        let ctx = renderer.egui_context();
 
-        self.preferences_open = Some(PreferencesOverlay {
-            x,
-            y,
-            item_width,
-            item_height,
-            highlighted: 0,
+        let mut font_size = self.config.font_size;
+        let mut opacity = self.config.colors.background_opacity;
+        let mut foreground = [
+            self.config.colors.foreground.r,
+            self.config.colors.foreground.g,
+            self.config.colors.foreground.b,
+        ];
+        let mut background = [
+            self.config.colors.background.r,
+            self.config.colors.background.g,
+            self.config.colors.background.b,
+        ];
+        let mut divider = [
+            self.config.colors.divider_color.r,
+            self.config.colors.divider_color.g,
+            self.config.colors.divider_color.b,
+        ];
+        let mut focus_border = [
+            self.config.colors.focus_border_color.r,
+            self.config.colors.focus_border_color.g,
+            self.config.colors.focus_border_color.b,
+        ];
+        let mut selection_enabled = self.config.colors.selection_background.is_some();
+        let fallback_selection = self.config.colors.selection_background.unwrap_or(self.config.colors.foreground);
+        let mut selection = [fallback_selection.r, fallback_selection.g, fallback_selection.b];
+        let mut should_close = false;
+
+        let full_output = ctx.run_pass(raw_input, |ctx| {
+            egui::Window::new("Preferences").collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.add(
+                    egui::Slider::new(
+                        &mut font_size,
+                        monkeycode_config::MIN_FONT_SIZE..=monkeycode_config::MAX_FONT_SIZE,
+                    )
+                    .text("Font size"),
+                );
+                ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Background opacity"));
+                ui.horizontal(|ui| {
+                    ui.label("Foreground");
+                    ui.color_edit_button_srgb(&mut foreground);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Background");
+                    ui.color_edit_button_srgb(&mut background);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Divider");
+                    ui.color_edit_button_srgb(&mut divider);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Focus border");
+                    ui.color_edit_button_srgb(&mut focus_border);
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut selection_enabled, "Custom selection color");
+                    if selection_enabled {
+                        ui.color_edit_button_srgb(&mut selection);
+                    }
+                });
+                if ui.button("Close").clicked() {
+                    should_close = true;
+                }
+            });
+            if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                should_close = true;
+            }
         });
-        self.preferences_dirty = true;
-    }
 
-    fn handle_preferences_key(&mut self, event: &winit::event::KeyEvent) {
-        if self.preferences_open.is_none() {
-            return;
-        }
-        match &event.logical_key {
-            Key::Named(NamedKey::Escape) => {
-                self.preferences_open = None;
-                self.preferences_dirty = true;
-                let _ = self.config.save(&self.config_path);
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                if let Some(overlay) = self.preferences_open.as_mut() {
-                    overlay.highlighted = preferences_navigate(overlay.highlighted, -1);
-                }
-                self.preferences_dirty = true;
-            }
-            Key::Named(NamedKey::ArrowDown) => {
-                if let Some(overlay) = self.preferences_open.as_mut() {
-                    overlay.highlighted = preferences_navigate(overlay.highlighted, 1);
-                }
-                self.preferences_dirty = true;
-            }
-            Key::Named(NamedKey::ArrowLeft) => self.cycle_preference_row(-1),
-            Key::Named(NamedKey::ArrowRight) | Key::Named(NamedKey::Enter) => {
-                self.cycle_preference_row(1)
-            }
-            _ => {}
-        }
-    }
+        renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
 
-    fn cycle_preference_row(&mut self, direction: i32) {
-        let Some(highlighted) = self.preferences_open.as_ref().map(|overlay| overlay.highlighted)
-        else {
-            return;
-        };
-        match PREFERENCE_ROWS[highlighted] {
-            PreferenceRow::FontSize => {
-                let new_size = cycle_font_size(self.config.font_size, direction);
-                self.apply_font_size_change(new_size);
-            }
-            PreferenceRow::BackgroundOpacity => {
-                self.config.colors.background_opacity =
-                    cycle_opacity(self.config.colors.background_opacity, direction);
-                self.apply_colors_change();
-            }
-            PreferenceRow::Foreground => {
-                self.config.colors.foreground =
-                    cycle_palette_color(self.config.colors.foreground, direction);
-                self.apply_colors_change();
-            }
-            PreferenceRow::Background => {
-                self.config.colors.background =
-                    cycle_palette_color(self.config.colors.background, direction);
-                self.apply_colors_change();
-            }
-            PreferenceRow::SelectionBackground => {
-                self.config.colors.selection_background =
-                    cycle_selection_color(self.config.colors.selection_background, direction);
-                self.apply_colors_change();
-            }
+        let new_font_size = monkeycode_config::clamp_font_size(font_size);
+        if new_font_size != self.config.font_size {
+            self.apply_font_size_change(new_font_size);
         }
-        self.preferences_dirty = true;
+
+        let new_opacity = monkeycode_config::clamp_opacity(opacity);
+        let new_foreground =
+            monkeycode_vt::Rgb { r: foreground[0], g: foreground[1], b: foreground[2] };
+        let new_background =
+            monkeycode_vt::Rgb { r: background[0], g: background[1], b: background[2] };
+        let new_divider = monkeycode_vt::Rgb { r: divider[0], g: divider[1], b: divider[2] };
+        let new_focus_border =
+            monkeycode_vt::Rgb { r: focus_border[0], g: focus_border[1], b: focus_border[2] };
+        let new_selection = selection_enabled
+            .then(|| monkeycode_vt::Rgb { r: selection[0], g: selection[1], b: selection[2] });
+
+        let colors_changed = new_opacity != self.config.colors.background_opacity
+            || new_foreground != self.config.colors.foreground
+            || new_background != self.config.colors.background
+            || new_divider != self.config.colors.divider_color
+            || new_focus_border != self.config.colors.focus_border_color
+            || new_selection != self.config.colors.selection_background;
+        if colors_changed {
+            self.config.colors.background_opacity = new_opacity;
+            self.config.colors.foreground = new_foreground;
+            self.config.colors.background = new_background;
+            self.config.colors.divider_color = new_divider;
+            self.config.colors.focus_border_color = new_focus_border;
+            self.config.colors.selection_background = new_selection;
+            self.apply_colors_change();
+        }
+
+        if should_close {
+            self.close_preferences();
+        } else {
+            self.preferences_dirty = true;
+        }
+
+        Some(full_output)
     }
 
     fn apply_font_size_change(&mut self, new_size: f32) {
@@ -1202,6 +1093,8 @@ impl App {
         self.pump_pty();
         self.sync_window_title();
 
+        let egui_output = self.update_preferences_panel();
+
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1318,25 +1211,7 @@ impl App {
             separator_before: context_menu_separator_index(&menu.actions),
         });
 
-        let preferences_labels: Vec<String> = self
-            .preferences_open
-            .as_ref()
-            .map(|_| preferences_rows(&self.config))
-            .unwrap_or_default();
-        let preferences_label_refs: Vec<&str> =
-            preferences_labels.iter().map(|label| label.as_str()).collect();
-        let preferences_view = self.preferences_open.as_ref().map(|overlay| {
-            monkeycode_renderer::PreferencesView {
-                x: overlay.x,
-                y: overlay.y,
-                width: overlay.item_width,
-                item_height: overlay.item_height,
-                items: &preferences_label_refs,
-                highlighted: overlay.highlighted,
-            }
-        });
-
-        let needs_retry = renderer.render(&panels, Some(tab_bar_view), context_menu_view, preferences_view);
+        let needs_retry = renderer.render(&panels, Some(tab_bar_view), context_menu_view, egui_output);
         if needs_retry {
             window.request_redraw();
         }
@@ -1405,6 +1280,26 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if self.preferences_open {
+            let mut consumed = false;
+            if let Some(window) = self.window
+                && let Some(renderer) = self.renderer.as_mut()
+            {
+                consumed = renderer.egui_on_window_event(window, &event);
+            }
+            self.preferences_dirty = true;
+            if !consumed && matches!(event, WindowEvent::MouseInput { state: ElementState::Pressed, .. }) {
+                self.close_preferences();
+            }
+            match event {
+                WindowEvent::CloseRequested
+                | WindowEvent::Resized(_)
+                | WindowEvent::RedrawRequested
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ModifiersChanged(_) => {}
+                _ => return,
+            }
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.handle_resize(size.width, size.height),
@@ -1529,9 +1424,6 @@ impl ApplicationHandler for App {
                     }
                 }
                 MouseButton::Right if state == ElementState::Pressed => {
-                    if self.preferences_open.is_some() {
-                        return;
-                    }
                     let (click_x, click_y) = self.mouse_pos;
                     self.focus_pane_at(click_x, click_y);
                     let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
@@ -1572,10 +1464,6 @@ impl ApplicationHandler for App {
             },
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
-                    return;
-                }
-                if self.preferences_open.is_some() {
-                    self.handle_preferences_key(&event);
                     return;
                 }
                 if self.context_menu.is_some() {
@@ -2223,122 +2111,6 @@ mod key_event_tests {
         assert!(menu.x >= 0.0);
     }
 
-    #[test]
-    fn preferences_navigate_wraps_both_directions_across_all_rows() {
-        let last = PREFERENCE_ROWS.len() - 1;
-        assert_eq!(preferences_navigate(0, -1), last);
-        assert_eq!(preferences_navigate(last, 1), 0);
-        assert_eq!(preferences_navigate(0, 1), 1);
-    }
-
-    #[test]
-    fn cycle_font_size_steps_by_one_and_clamps_to_the_shared_bounds() {
-        assert_eq!(cycle_font_size(13.0, 1), 14.0);
-        assert_eq!(cycle_font_size(13.0, -1), 12.0);
-        assert_eq!(
-            cycle_font_size(monkeycode_config::MAX_FONT_SIZE, 1),
-            monkeycode_config::MAX_FONT_SIZE
-        );
-        assert_eq!(
-            cycle_font_size(monkeycode_config::MIN_FONT_SIZE, -1),
-            monkeycode_config::MIN_FONT_SIZE
-        );
-    }
-
-    #[test]
-    fn cycle_opacity_steps_by_a_tenth_and_clamps_to_zero_one() {
-        assert!((cycle_opacity(1.0, -1) - 0.9).abs() < f32::EPSILON);
-        assert_eq!(cycle_opacity(1.0, 1), 1.0);
-        assert_eq!(cycle_opacity(0.0, -1), 0.0);
-    }
-
-    #[test]
-    fn cycle_palette_color_wraps_forward_and_backward_through_every_swatch() {
-        let first = PREFERENCE_COLOR_SWATCHES[0];
-        let last = PREFERENCE_COLOR_SWATCHES[PREFERENCE_COLOR_SWATCHES.len() - 1];
-        assert_eq!(cycle_palette_color(first, -1), last);
-        assert_eq!(cycle_palette_color(last, 1), first);
-        assert_eq!(cycle_palette_color(first, 1), PREFERENCE_COLOR_SWATCHES[1]);
-    }
-
-    #[test]
-    fn cycle_palette_color_starts_from_the_first_swatch_for_an_unlisted_color() {
-        let unlisted = monkeycode_vt::Rgb {
-            r: 1,
-            g: 2,
-            b: 3,
-        };
-        assert_eq!(cycle_palette_color(unlisted, 1), PREFERENCE_COLOR_SWATCHES[1]);
-    }
-
-    #[test]
-    fn cycle_selection_color_toggles_between_default_and_every_swatch() {
-        assert_eq!(cycle_selection_color(None, 1), Some(PREFERENCE_COLOR_SWATCHES[0]));
-        assert_eq!(
-            cycle_selection_color(Some(PREFERENCE_COLOR_SWATCHES[0]), -1),
-            None
-        );
-        let last = PREFERENCE_COLOR_SWATCHES[PREFERENCE_COLOR_SWATCHES.len() - 1];
-        assert_eq!(cycle_selection_color(None, -1), Some(last));
-        assert_eq!(cycle_selection_color(Some(last), 1), None);
-    }
-
-    #[test]
-    fn preferences_rows_formats_every_row_from_the_config() {
-        let mut config = Config {
-            font_size: 16.0,
-            colors: monkeycode_config::Theme {
-                background_opacity: 0.5,
-                foreground: monkeycode_vt::Rgb {
-                    r: 0xff,
-                    g: 0xff,
-                    b: 0xff,
-                },
-                background: monkeycode_vt::Rgb {
-                    r: 0x28,
-                    g: 0x2c,
-                    b: 0x34,
-                },
-                selection_background: None,
-                divider_color: monkeycode_config::Config::default().colors.divider_color,
-                focus_border_color: monkeycode_config::Config::default().colors.focus_border_color,
-            },
-            ..Config::default()
-        };
-
-        let rows = preferences_rows(&config);
-        assert_eq!(
-            rows,
-            vec![
-                "Font size: 16".to_string(),
-                "Background opacity: 50%".to_string(),
-                "Foreground: #ffffff".to_string(),
-                "Background: #282c34".to_string(),
-                "Selection: default (invert)".to_string(),
-            ]
-        );
-
-        config.colors.selection_background = Some(monkeycode_vt::Rgb {
-            r: 0x44,
-            g: 0x47,
-            b: 0x5a,
-        });
-        let rows = preferences_rows(&config);
-        assert_eq!(rows[4], "Selection: #44475a");
-    }
-
-    #[test]
-    fn preferences_width_scales_with_the_longest_row_label() {
-        let rows = vec!["short".to_string(), "a much longer row label".to_string()];
-        let width = preferences_width(10.0, &rows);
-        let expected_chars = "a much longer row label".chars().count() as f32;
-        assert_eq!(width, expected_chars * 10.0 + 10.0);
-    }
-
-    #[test]
-    fn preferences_width_never_panics_with_no_rows() {
-        assert_eq!(preferences_width(10.0, &[]), 10.0);
-    }
 }
 
 #[cfg(test)]
