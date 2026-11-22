@@ -27,7 +27,7 @@ fn loads_valid_toml() {
 fn missing_file_returns_default() {
     let cfg =
         monkeycode_config::Config::load_or_default(Path::new("tests/fixtures/does-not-exist.toml"));
-    assert_eq!(cfg.font_family, "monospace");
+    assert_eq!(cfg.font_family, "JetBrainsMono Nerd Font Mono");
     assert_eq!(cfg.font_size, 13.0);
 }
 
@@ -157,7 +157,69 @@ fn malformed_toml_returns_default_instead_of_panicking() {
     let path = std::env::temp_dir().join("monkeycode_config_malformed_test.toml");
     std::fs::write(&path, "this is not : valid toml [[[").unwrap();
     let cfg = monkeycode_config::Config::load_or_default(&path);
-    assert_eq!(cfg.font_family, "monospace");
+    assert_eq!(cfg.font_family, "JetBrainsMono Nerd Font Mono");
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn default_theme_matches_the_ghostty_palette_cited_in_the_plan() {
+    let cfg = monkeycode_config::Config::default();
+    assert_eq!(
+        cfg.colors.background,
+        monkeycode_vt::Rgb {
+            r: 0x28,
+            g: 0x2c,
+            b: 0x34
+        }
+    );
+    assert_eq!(
+        cfg.colors.foreground,
+        monkeycode_vt::Rgb {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff
+        }
+    );
+    assert_eq!(cfg.colors.selection_background, None);
+    assert_eq!(cfg.font_family, "JetBrainsMono Nerd Font Mono");
+}
+
+#[test]
+fn selection_background_round_trips_through_toml_when_set() {
+    let path = std::env::temp_dir().join("monkeycode_config_selection_bg_set.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\nselection_background = \"#44475a\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert_eq!(
+        cfg.colors.selection_background,
+        Some(monkeycode_vt::Rgb {
+            r: 0x44,
+            g: 0x47,
+            b: 0x5a
+        })
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn missing_selection_background_defaults_to_none() {
+    let cfg = monkeycode_config::Config::load_or_default(Path::new("tests/fixtures/sample.toml"));
+    assert_eq!(cfg.colors.selection_background, None);
+}
+
+#[test]
+fn invalid_selection_background_falls_back_to_default_instead_of_panicking() {
+    let path = std::env::temp_dir().join("monkeycode_config_selection_bg_invalid.toml");
+    std::fs::write(
+        &path,
+        "font_family = \"x\"\n[colors]\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\nselection_background = \"nope\"\n",
+    )
+    .unwrap();
+    let cfg = monkeycode_config::Config::load_or_default(&path);
+    assert_eq!(cfg, monkeycode_config::Config::default());
     std::fs::remove_file(&path).ok();
 }
 

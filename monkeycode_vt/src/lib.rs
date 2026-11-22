@@ -353,6 +353,11 @@ impl Vt {
         self.term.clear_screen(ClearMode::Saved);
         self.selection_damaged = true;
     }
+
+    pub fn set_default_colors(&mut self, fg: Rgb, bg: Rgb) {
+        self.default_fg = fg;
+        self.default_bg = bg;
+    }
 }
 
 fn resolve_color(color: Color, default_fg: Rgb, default_bg: Rgb) -> Rgb {
@@ -367,29 +372,30 @@ fn resolve_color(color: Color, default_fg: Rgb, default_bg: Rgb) -> Rgb {
     }
 }
 
-/// The "Tango" 16-color ANSI palette — the GNOME/VTE default that
-/// Terminator itself ships with, not the harsh saturated-primary palette
-/// (pure 255/0/0 red, 0/255/0 green, 0/0/255 blue) that early terminals
-/// used. Values match Terminator's/GNOME Terminal's default profile.
+/// The Ghostty default 16-color ANSI palette — read from `Name.default` in
+/// Ghostty's own `src/terminal/color.zig` (`main` branch, confirmed
+/// 2026-11-21), not the Tango/GNOME-Terminal palette Terminator ships with
+/// and not the harsh saturated-primary palette (pure 255/0/0 red, 0/255/0
+/// green, 0/0/255 blue) that early terminals used.
 fn named_color(named: NamedColor) -> Rgb {
     let rgb = |r: u8, g: u8, b: u8| Rgb { r, g, b };
     match named {
-        NamedColor::Black => rgb(0x2e, 0x34, 0x36),
-        NamedColor::Red => rgb(0xcc, 0x00, 0x00),
-        NamedColor::Green => rgb(0x4e, 0x9a, 0x06),
-        NamedColor::Yellow => rgb(0xc4, 0xa0, 0x00),
-        NamedColor::Blue => rgb(0x34, 0x65, 0xa4),
-        NamedColor::Magenta => rgb(0x75, 0x50, 0x7b),
-        NamedColor::Cyan => rgb(0x06, 0x98, 0x9a),
-        NamedColor::White => rgb(0xd3, 0xd7, 0xcf),
-        NamedColor::BrightBlack => rgb(0x55, 0x57, 0x53),
-        NamedColor::BrightRed => rgb(0xef, 0x29, 0x29),
-        NamedColor::BrightGreen => rgb(0x8a, 0xe2, 0x34),
-        NamedColor::BrightYellow => rgb(0xfc, 0xe9, 0x4f),
-        NamedColor::BrightBlue => rgb(0x72, 0x9f, 0xcf),
-        NamedColor::BrightMagenta => rgb(0xad, 0x7f, 0xa8),
-        NamedColor::BrightCyan => rgb(0x34, 0xe2, 0xe2),
-        NamedColor::BrightWhite => rgb(0xee, 0xee, 0xec),
+        NamedColor::Black => rgb(0x1d, 0x1f, 0x21),
+        NamedColor::Red => rgb(0xcc, 0x66, 0x66),
+        NamedColor::Green => rgb(0xb5, 0xbd, 0x68),
+        NamedColor::Yellow => rgb(0xf0, 0xc6, 0x74),
+        NamedColor::Blue => rgb(0x81, 0xa2, 0xbe),
+        NamedColor::Magenta => rgb(0xb2, 0x94, 0xbb),
+        NamedColor::Cyan => rgb(0x8a, 0xbe, 0xb7),
+        NamedColor::White => rgb(0xc5, 0xc8, 0xc6),
+        NamedColor::BrightBlack => rgb(0x66, 0x66, 0x66),
+        NamedColor::BrightRed => rgb(0xd5, 0x4e, 0x53),
+        NamedColor::BrightGreen => rgb(0xb9, 0xca, 0x4a),
+        NamedColor::BrightYellow => rgb(0xe7, 0xc5, 0x47),
+        NamedColor::BrightBlue => rgb(0x7a, 0xa6, 0xda),
+        NamedColor::BrightMagenta => rgb(0xc3, 0x97, 0xd8),
+        NamedColor::BrightCyan => rgb(0x70, 0xc0, 0xb1),
+        NamedColor::BrightWhite => rgb(0xea, 0xea, 0xea),
         NamedColor::Foreground | NamedColor::BrightForeground => rgb(0xd3, 0xd7, 0xcf),
         NamedColor::Background => rgb(0x00, 0x00, 0x00),
         NamedColor::Cursor => rgb(0xd3, 0xd7, 0xcf),

@@ -1,29 +1,32 @@
+use std::io;
 use std::path::Path;
 
 use monkeycode_vt::Rgb;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     pub background: Rgb,
     pub foreground: Rgb,
     pub background_opacity: f32,
+    pub selection_background: Option<Rgb>,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Theme {
             background: Rgb {
-                r: 0x00,
-                g: 0x00,
-                b: 0x00,
+                r: 0x28,
+                g: 0x2c,
+                b: 0x34,
             },
             foreground: Rgb {
-                r: 0xd3,
-                g: 0xd7,
-                b: 0xcf,
+                r: 0xff,
+                g: 0xff,
+                b: 0xff,
             },
             background_opacity: 1.0,
+            selection_background: None,
         }
     }
 }
@@ -38,7 +41,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            font_family: "monospace".to_string(),
+            font_family: "JetBrainsMono Nerd Font Mono".to_string(),
             font_size: 13.0,
             colors: Theme::default(),
         }
@@ -48,7 +51,7 @@ impl Default for Config {
 /// Raw TOML shape. Colors are hex strings ("#rrggbb") in the file;
 /// `TryFrom` below converts them to `Rgb` and is where a malformed file
 /// (bad hex, missing `#`) turns into a parse error instead of a panic.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct RawConfig {
     #[serde(default = "default_font_family")]
     font_family: String,
@@ -59,14 +62,14 @@ struct RawConfig {
 }
 
 fn default_font_family() -> String {
-    "monospace".to_string()
+    "JetBrainsMono Nerd Font Mono".to_string()
 }
 
 fn default_font_size() -> f32 {
     13.0
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct RawTheme {
     #[serde(default = "default_background")]
     background: String,
@@ -74,21 +77,23 @@ struct RawTheme {
     foreground: String,
     #[serde(default = "default_background_opacity")]
     background_opacity: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection_background: Option<String>,
 }
 
 fn default_background() -> String {
-    "#000000".to_string()
+    "#282c34".to_string()
 }
 
 fn default_foreground() -> String {
-    "#d3d7cf".to_string()
+    "#ffffff".to_string()
 }
 
 fn default_background_opacity() -> f32 {
     1.0
 }
 
-fn clamp_opacity(value: f32) -> f32 {
+pub fn clamp_opacity(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
     } else {
@@ -96,10 +101,10 @@ fn clamp_opacity(value: f32) -> f32 {
     }
 }
 
-const MIN_FONT_SIZE: f32 = 4.0;
-const MAX_FONT_SIZE: f32 = 200.0;
+pub const MIN_FONT_SIZE: f32 = 4.0;
+pub const MAX_FONT_SIZE: f32 = 200.0;
 
-fn clamp_font_size(value: f32) -> f32 {
+pub fn clamp_font_size(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
     } else {
@@ -113,6 +118,7 @@ impl Default for RawTheme {
             background: default_background(),
             foreground: default_foreground(),
             background_opacity: default_background_opacity(),
+            selection_background: None,
         }
     }
 }
@@ -146,9 +152,19 @@ impl TryFrom<RawConfig> for Config {
                 background: parse_hex_color(&raw.colors.background)?,
                 foreground: parse_hex_color(&raw.colors.foreground)?,
                 background_opacity: clamp_opacity(raw.colors.background_opacity),
+                selection_background: raw
+                    .colors
+                    .selection_background
+                    .as_deref()
+                    .map(parse_hex_color)
+                    .transpose()?,
             },
         })
     }
+}
+
+fn rgb_to_hex(rgb: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)
 }
 
 impl Config {
@@ -164,5 +180,41 @@ impl Config {
             return Config::default();
         };
         Config::try_from(raw).unwrap_or_else(|_| Config::default())
+    }
+
+    fn to_raw(&self) -> RawConfig {
+        RawConfig {
+            font_family: self.font_family.clone(),
+            font_size: self.font_size,
+            colors: RawTheme {
+                background: rgb_to_hex(self.colors.background),
+                foreground: rgb_to_hex(self.colors.foreground),
+                background_opacity: self.colors.background_opacity,
+                selection_background: self.colors.selection_background.map(rgb_to_hex),
+            },
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let text = toml::to_string_pretty(&self.to_raw())
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+
+        let dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(dir)?;
+
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "monkeycode.toml".to_string());
+        let tmp_path = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
+
+        if let Err(err) = std::fs::write(&tmp_path, text.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        std::fs::rename(&tmp_path, path)
     }
 }
