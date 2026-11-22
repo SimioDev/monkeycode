@@ -484,6 +484,7 @@ type PanelRenderData = (
     monkeycode_vt::Damage,
     bool,
     bool,
+    monkeycode_vt::AgentStatus,
 );
 
 struct App {
@@ -1156,25 +1157,29 @@ impl App {
                 }
             }
             let focused = *pane_id == focused_pane_id;
-            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage, bell_flash, focused));
+            let agent_status = pane.vt.agent_status();
+            panel_cells.push((rect, cells, pane.rows, pane.cols, cursor, damage, bell_flash, focused, agent_status));
             pane.vt.reset_damage();
         }
 
         let panels: Vec<PanelView<'_>> = panel_cells
             .iter()
-            .map(|(rect, cells, rows, cols, cursor, damage, bell_flash, focused)| PanelView {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width,
-                height: rect.height,
-                cells: cells.as_slice(),
-                rows: *rows,
-                cols: *cols,
-                cursor: *cursor,
-                damage: damage.clone(),
-                bell_flash: *bell_flash,
-                focused: *focused,
-            })
+            .map(
+                |(rect, cells, rows, cols, cursor, damage, bell_flash, focused, agent_status)| PanelView {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                    cells: cells.as_slice(),
+                    rows: *rows,
+                    cols: *cols,
+                    cursor: *cursor,
+                    damage: damage.clone(),
+                    bell_flash: *bell_flash,
+                    focused: *focused,
+                    agent_status: *agent_status,
+                },
+            )
             .collect();
 
         let tab_bar = build_tab_bar(

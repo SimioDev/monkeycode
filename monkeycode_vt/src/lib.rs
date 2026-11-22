@@ -38,6 +38,7 @@ mod vi_mode;
 
 use std::cell::{Cell as StdCell, RefCell};
 use std::rc::Rc;
+use std::str;
 
 use event::{Event, EventListener};
 use grid::Dimensions;
@@ -128,6 +129,16 @@ impl Default for Cell {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentStatus {
+    #[default]
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
     Block,
@@ -171,6 +182,171 @@ struct TermEventSink {
     title: Rc<RefCell<Option<String>>>,
 }
 
+const AGENT_STATUS_OSC_CODE: &[u8] = b"7501";
+const AGENT_STATUS_SCAN_CODE_CAP: usize = 16;
+const AGENT_STATUS_SCAN_PAYLOAD_CAP: usize = 8192;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentStatusScanState {
+    Ground,
+    Escape,
+    OscCode,
+    OscPayload,
+    OscPayloadEscape,
+    OscPayloadOther,
+    OscPayloadOtherEscape,
+}
+
+#[derive(Clone)]
+struct AgentStatusScanner {
+    state: AgentStatusScanState,
+    code_buf: Vec<u8>,
+    payload_buf: Vec<u8>,
+}
+
+impl Default for AgentStatusScanner {
+    fn default() -> Self {
+        AgentStatusScanner {
+            state: AgentStatusScanState::Ground,
+            code_buf: Vec::new(),
+            payload_buf: Vec::new(),
+        }
+    }
+}
+
+impl AgentStatusScanner {
+    fn feed(&mut self, bytes: &[u8], status: &mut AgentStatus) {
+        for &byte in bytes {
+            self.feed_byte(byte, status);
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8, status: &mut AgentStatus) {
+        match self.state {
+            AgentStatusScanState::Ground => {
+                if byte == 0x1b {
+                    self.state = AgentStatusScanState::Escape;
+                }
+            }
+            AgentStatusScanState::Escape => {
+                if byte == b']' {
+                    self.code_buf.clear();
+                    self.state = AgentStatusScanState::OscCode;
+                } else {
+                    self.state = AgentStatusScanState::Ground;
+                }
+            }
+            AgentStatusScanState::OscCode => match byte {
+                b';' => {
+                    self.payload_buf.clear();
+                    if self.code_buf == AGENT_STATUS_OSC_CODE {
+                        self.state = AgentStatusScanState::OscPayload;
+                    } else {
+                        self.state = AgentStatusScanState::OscPayloadOther;
+                    }
+                }
+                0x07 | 0x18 | 0x1a => {
+                    self.state = AgentStatusScanState::Ground;
+                }
+                0x1b => {
+                    self.state = AgentStatusScanState::Escape;
+                }
+                _ => {
+                    if self.code_buf.len() < AGENT_STATUS_SCAN_CODE_CAP {
+                        self.code_buf.push(byte);
+                    } else {
+                        self.state = AgentStatusScanState::Ground;
+                    }
+                }
+            },
+            AgentStatusScanState::OscPayload => match byte {
+                0x07 => {
+                    Self::apply_payload(&self.payload_buf, status);
+                    self.state = AgentStatusScanState::Ground;
+                }
+                0x18 | 0x1a => {
+                    self.state = AgentStatusScanState::Ground;
+                }
+                0x1b => {
+                    self.state = AgentStatusScanState::OscPayloadEscape;
+                }
+                _ => {
+                    if self.payload_buf.len() < AGENT_STATUS_SCAN_PAYLOAD_CAP {
+                        self.payload_buf.push(byte);
+                    } else {
+                        self.state = AgentStatusScanState::Ground;
+                    }
+                }
+            },
+            AgentStatusScanState::OscPayloadEscape => {
+                if byte == b'\\' {
+                    Self::apply_payload(&self.payload_buf, status);
+                } else if byte == b']' {
+                    self.code_buf.clear();
+                    self.state = AgentStatusScanState::OscCode;
+                    return;
+                }
+                self.state = if byte == 0x1b {
+                    AgentStatusScanState::Escape
+                } else {
+                    AgentStatusScanState::Ground
+                };
+            }
+            AgentStatusScanState::OscPayloadOther => match byte {
+                0x07 | 0x18 | 0x1a => {
+                    self.state = AgentStatusScanState::Ground;
+                }
+                0x1b => {
+                    self.state = AgentStatusScanState::OscPayloadOtherEscape;
+                }
+                _ => {}
+            },
+            AgentStatusScanState::OscPayloadOtherEscape => {
+                self.state = if byte == b'\\' {
+                    AgentStatusScanState::Ground
+                } else if byte == 0x1b {
+                    AgentStatusScanState::Escape
+                } else if byte == b']' {
+                    self.code_buf.clear();
+                    AgentStatusScanState::OscCode
+                } else {
+                    AgentStatusScanState::Ground
+                };
+            }
+        }
+    }
+
+    fn apply_payload(payload: &[u8], status: &mut AgentStatus) {
+        let Ok(text) = str::from_utf8(payload) else {
+            return;
+        };
+        let mut state_value: Option<&str> = None;
+        let mut has_id = false;
+        for field in text.split(':') {
+            let Some((key, value)) = field.split_once('=') else {
+                continue;
+            };
+            match key {
+                "state" => state_value = Some(value),
+                "id" => has_id = true,
+                _ => {}
+            }
+        }
+        if has_id {
+            return;
+        }
+        match state_value {
+            Some("idle") => *status = AgentStatus::Idle,
+            Some("working") => *status = AgentStatus::Working,
+            Some("done") => *status = AgentStatus::Done,
+            Some("blocked") => *status = AgentStatus::Blocked,
+            Some("error") => *status = AgentStatus::Error,
+            Some("clear") => *status = AgentStatus::Idle,
+            _ => {}
+        }
+    }
+}
+
 impl EventListener for TermEventSink {
     fn send_event(&self, event: Event) {
         match event {
@@ -191,6 +367,8 @@ pub struct Vt {
     selection_damaged: bool,
     events: TermEventSink,
     title: Option<String>,
+    agent_status: AgentStatus,
+    agent_status_scanner: AgentStatusScanner,
 }
 
 impl Vt {
@@ -207,6 +385,8 @@ impl Vt {
             selection_damaged: false,
             events,
             title: None,
+            agent_status: AgentStatus::default(),
+            agent_status_scanner: AgentStatusScanner::default(),
         }
     }
 
@@ -216,10 +396,15 @@ impl Vt {
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
         self.title = self.events.title.borrow().clone();
+        self.agent_status_scanner.feed(bytes, &mut self.agent_status);
     }
 
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+
+    pub fn agent_status(&self) -> AgentStatus {
+        self.agent_status
     }
 
     /// Read the resolved cell at `(row, col)`. Out-of-range coordinates

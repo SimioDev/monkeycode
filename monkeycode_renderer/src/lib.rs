@@ -30,6 +30,43 @@ const BELL_FLASH_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     b: 0xff,
 };
 const BELL_FLASH_ALPHA: f32 = 0.35;
+const AGENT_STATUS_IDLE_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x80,
+    g: 0x80,
+    b: 0x80,
+};
+const AGENT_STATUS_WORKING_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x42,
+    g: 0x9e,
+    b: 0xf5,
+};
+const AGENT_STATUS_DONE_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x4c,
+    g: 0xaf,
+    b: 0x50,
+};
+const AGENT_STATUS_BLOCKED_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0xff,
+    g: 0xc1,
+    b: 0x07,
+};
+const AGENT_STATUS_ERROR_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0xe5,
+    g: 0x39,
+    b: 0x35,
+};
+const AGENT_STATUS_INDICATOR_SIZE_PX: f32 = 8.0;
+const AGENT_STATUS_INDICATOR_MARGIN_PX: f32 = 4.0;
+
+fn agent_status_color(status: monkeycode_vt::AgentStatus) -> monkeycode_vt::Rgb {
+    match status {
+        monkeycode_vt::AgentStatus::Idle => AGENT_STATUS_IDLE_COLOR,
+        monkeycode_vt::AgentStatus::Working => AGENT_STATUS_WORKING_COLOR,
+        monkeycode_vt::AgentStatus::Done => AGENT_STATUS_DONE_COLOR,
+        monkeycode_vt::AgentStatus::Blocked => AGENT_STATUS_BLOCKED_COLOR,
+        monkeycode_vt::AgentStatus::Error => AGENT_STATUS_ERROR_COLOR,
+    }
+}
 
 pub struct PanelView<'a> {
     pub x: f32,
@@ -43,6 +80,7 @@ pub struct PanelView<'a> {
     pub damage: monkeycode_vt::Damage,
     pub bell_flash: bool,
     pub focused: bool,
+    pub agent_status: monkeycode_vt::AgentStatus,
 }
 
 pub struct TabBarView<'a> {
@@ -1575,6 +1613,21 @@ impl<'window> Renderer<'window> {
                 ndc_offset,
                 ndc_size,
                 color: Self::rgb_to_color(BELL_FLASH_COLOR, BELL_FLASH_ALPHA, self.premultiplied_alpha),
+            });
+        }
+        for panel in panels.iter() {
+            let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                panel.x + panel.width - AGENT_STATUS_INDICATOR_MARGIN_PX - AGENT_STATUS_INDICATOR_SIZE_PX,
+                panel.y + AGENT_STATUS_INDICATOR_MARGIN_PX,
+                AGENT_STATUS_INDICATOR_SIZE_PX,
+                AGENT_STATUS_INDICATOR_SIZE_PX,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+            );
+            bg_instances.push(QuadInstance {
+                ndc_offset,
+                ndc_size,
+                color: Self::rgb_to_color(agent_status_color(panel.agent_status), 1.0, self.premultiplied_alpha),
             });
         }
         let mut custom_glyphs = Self::collect_frame_glyphs(
