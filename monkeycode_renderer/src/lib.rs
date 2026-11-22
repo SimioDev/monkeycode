@@ -42,6 +42,7 @@ pub struct PanelView<'a> {
     pub cursor: Option<(u16, u16, monkeycode_vt::CursorShape)>,
     pub damage: monkeycode_vt::Damage,
     pub bell_flash: bool,
+    pub focused: bool,
 }
 
 pub struct TabBarView<'a> {
@@ -51,6 +52,7 @@ pub struct TabBarView<'a> {
     pub height: f32,
     pub new_tab_button_width: f32,
     pub labels: &'a [&'a str],
+    pub widths: &'a [f32],
     pub active: usize,
 }
 
@@ -190,6 +192,7 @@ const QUAD_VERTICES: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 
 
 const DIVIDER_THICKNESS_PX: f32 = 2.0;
 const DIVIDER_EPSILON_PX: f32 = 0.5;
+const FOCUS_BORDER_THICKNESS_PX: f32 = 2.0;
 
 const TAB_BAR_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     r: 0x1a,
@@ -223,6 +226,65 @@ fn compute_dividers(
     dividers
 }
 
+fn compute_focus_border_quads(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    thickness: f32,
+) -> [(f32, f32, f32, f32); 4] {
+    [
+        (x, y, width, thickness),
+        (x, y + height - thickness, width, thickness),
+        (x, y, thickness, height),
+        (x + width - thickness, y, thickness, height),
+    ]
+}
+
+fn compute_focus_border_rects(
+    panels: &[(f32, f32, f32, f32, bool)],
+    thickness: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    if panels.len() <= 1 {
+        return Vec::new();
+    }
+    panels
+        .iter()
+        .filter(|&&(_, _, _, _, focused)| focused)
+        .flat_map(|&(x, y, width, height, _)| compute_focus_border_quads(x, y, width, height, thickness))
+        .collect()
+}
+
+pub fn distribute_tab_widths(available_width: f32, label_widths: &[f32], min_width: f32) -> Vec<f32> {
+    let count = label_widths.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let available_width = available_width.max(0.0);
+    let min_width = min_width.max(0.0);
+    if count == 1 {
+        return vec![available_width];
+    }
+
+    let fair_share = (available_width / count as f32).max(min_width);
+    let mut widths: Vec<f32> =
+        label_widths.iter().map(|&natural| natural.max(min_width).min(fair_share)).collect();
+
+    let needs_more: Vec<usize> =
+        (0..count).filter(|&i| label_widths[i] >= fair_share).collect();
+    if !needs_more.is_empty() {
+        let used: f32 = widths.iter().sum();
+        let slack = (available_width - used).max(0.0);
+        let bonus = slack / needs_more.len() as f32;
+        for &i in &needs_more {
+            let natural_cap = label_widths[i].max(min_width);
+            widths[i] = (widths[i] + bonus).min(natural_cap);
+        }
+    }
+
+    widths
+}
+
 pub struct Renderer<'window> {
     surface: wgpu::Surface<'window>,
     device: wgpu::Device,
@@ -254,6 +316,7 @@ pub struct Renderer<'window> {
     panel_caches: Vec<PanelCache>,
     surface_size: (u32, u32),
     divider_color: monkeycode_vt::Rgb,
+    focus_border_color: monkeycode_vt::Rgb,
 }
 
 impl<'window> Renderer<'window> {
@@ -461,6 +524,7 @@ impl<'window> Renderer<'window> {
             panel_caches: Vec::new(),
             surface_size: (0, 0),
             divider_color: config.colors.divider_color,
+            focus_border_color: config.colors.focus_border_color,
         })
     }
 
@@ -542,11 +606,13 @@ impl<'window> Renderer<'window> {
         background: monkeycode_vt::Rgb,
         background_opacity: f32,
         divider_color: monkeycode_vt::Rgb,
+        focus_border_color: monkeycode_vt::Rgb,
     ) {
         self.font_color = glyphon::Color::rgb(foreground.r, foreground.g, foreground.b);
         self.default_bg = background;
         self.background_opacity = background_opacity;
         self.divider_color = divider_color;
+        self.focus_border_color = focus_border_color;
         let color_scale = if self.premultiplied_alpha {
             background_opacity as f64
         } else {
@@ -1116,7 +1182,7 @@ impl<'window> Renderer<'window> {
         let mut tab_x = tab_bar.x + button_width;
 
         for (i, label) in tab_bar.labels.iter().enumerate() {
-            let tab_width = label.chars().count() as f32 * cell_width + cell_width;
+            let tab_width = tab_bar.widths.get(i).copied().unwrap_or(0.0);
 
             if tab_bar.active == i {
                 let (tab_offset, tab_size) = Self::pixel_rect_to_ndc(
@@ -1408,6 +1474,23 @@ impl<'window> Renderer<'window> {
                 ndc_offset,
                 ndc_size,
                 color: Self::rgb_to_color(self.divider_color, 1.0, self.premultiplied_alpha),
+            });
+        }
+        let panel_focus_rects: Vec<(f32, f32, f32, f32, bool)> =
+            panels.iter().map(|panel| (panel.x, panel.y, panel.width, panel.height, panel.focused)).collect();
+        for rect in compute_focus_border_rects(&panel_focus_rects, FOCUS_BORDER_THICKNESS_PX) {
+            let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+            );
+            bg_instances.push(QuadInstance {
+                ndc_offset,
+                ndc_size,
+                color: Self::rgb_to_color(self.focus_border_color, 1.0, self.premultiplied_alpha),
             });
         }
         for panel in panels.iter().filter(|panel| panel.bell_flash) {
@@ -3781,6 +3864,72 @@ mod tests {
     }
 
     #[test]
+    fn compute_focus_border_quads_covers_all_four_edges_of_the_panel() {
+        let quads = compute_focus_border_quads(10.0, 20.0, 100.0, 50.0, 2.0);
+        assert_eq!(quads[0], (10.0, 20.0, 100.0, 2.0));
+        assert_eq!(quads[1], (10.0, 68.0, 100.0, 2.0));
+        assert_eq!(quads[2], (10.0, 20.0, 2.0, 50.0));
+        assert_eq!(quads[3], (108.0, 20.0, 2.0, 50.0));
+    }
+
+    #[test]
+    fn compute_focus_border_rects_is_empty_with_a_single_panel_even_when_focused() {
+        let panels = [(0.0, 0.0, 100.0, 100.0, true)];
+        assert!(compute_focus_border_rects(&panels, 2.0).is_empty());
+    }
+
+    #[test]
+    fn compute_focus_border_rects_is_empty_when_no_panel_is_focused() {
+        let panels = [(0.0, 0.0, 50.0, 100.0, false), (50.0, 0.0, 50.0, 100.0, false)];
+        assert!(compute_focus_border_rects(&panels, 2.0).is_empty());
+    }
+
+    #[test]
+    fn compute_focus_border_rects_draws_only_around_the_focused_panel() {
+        let panels = [(0.0, 0.0, 50.0, 100.0, false), (50.0, 0.0, 50.0, 100.0, true)];
+        let rects = compute_focus_border_rects(&panels, 2.0);
+        assert_eq!(rects.len(), 4);
+        for rect in &rects {
+            assert!(rect.0 >= 50.0);
+        }
+    }
+
+    #[test]
+    fn distribute_tab_widths_gives_a_single_tab_the_entire_available_width() {
+        let widths = distribute_tab_widths(380.0, &[20.0], 10.0);
+        assert_eq!(widths, vec![380.0]);
+    }
+
+    #[test]
+    fn distribute_tab_widths_splits_two_comfortable_labels_evenly() {
+        let widths = distribute_tab_widths(200.0, &[100.0, 100.0], 10.0);
+        assert_eq!(widths, vec![100.0, 100.0]);
+    }
+
+    #[test]
+    fn distribute_tab_widths_never_shrinks_a_tab_below_the_minimum() {
+        let widths = distribute_tab_widths(120.0, &[500.0, 20.0, 20.0], 30.0);
+        assert_eq!(widths.len(), 3);
+        for width in &widths {
+            assert!(*width >= 30.0);
+        }
+        assert!((widths.iter().sum::<f32>() - 120.0).abs() < 0.01);
+        assert_eq!(widths[1], 30.0);
+        assert_eq!(widths[2], 30.0);
+    }
+
+    #[test]
+    fn distribute_tab_widths_does_not_stretch_short_labels_when_space_is_truly_spare() {
+        let widths = distribute_tab_widths(2000.0, &[80.0, 80.0], 10.0);
+        assert_eq!(widths, vec![80.0, 80.0]);
+    }
+
+    #[test]
+    fn distribute_tab_widths_returns_empty_for_no_tabs() {
+        assert!(distribute_tab_widths(400.0, &[], 10.0).is_empty());
+    }
+
+    #[test]
     fn build_tab_bar_render_draws_the_strip_the_new_tab_button_and_every_label() {
         let mut font_system = glyphon::FontSystem::new();
         let metrics = glyphon::Metrics::new(16.0, 20.0);
@@ -3796,6 +3945,7 @@ mod tests {
             height: 20.0,
             new_tab_button_width: 20.0,
             labels: &labels,
+            widths: &[20.0, 20.0],
             active: 1,
         };
 
@@ -3835,6 +3985,7 @@ mod tests {
             height: 0.0,
             new_tab_button_width: 0.0,
             labels: &labels,
+            widths: &[],
             active: 0,
         };
 
