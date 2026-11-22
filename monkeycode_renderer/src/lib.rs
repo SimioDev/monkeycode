@@ -18,6 +18,12 @@ const MENU_TEXT: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     g: 0xee,
     b: 0xec,
 };
+const MENU_BORDER_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
+    r: 0x3a,
+    g: 0x3a,
+    b: 0x3a,
+};
+const MENU_BORDER_THICKNESS_PX: f32 = 1.0;
 
 pub struct PanelView<'a> {
     pub x: f32,
@@ -48,6 +54,7 @@ pub struct ContextMenuView<'a> {
     pub item_height: f32,
     pub items: &'a [&'a str],
     pub highlighted: Option<usize>,
+    pub separator_before: Option<usize>,
 }
 
 pub struct PreferencesView<'a> {
@@ -68,6 +75,7 @@ impl<'a> PreferencesView<'a> {
             item_height: self.item_height,
             items: self.items,
             highlighted: Some(self.highlighted),
+            separator_before: None,
         }
     }
 }
@@ -943,15 +951,27 @@ impl<'window> Renderer<'window> {
         }
 
         let total_height = menu.item_height * menu.items.len() as f32;
-        let (menu_offset, menu_size) =
+        let (border_offset, border_size) =
             Self::pixel_rect_to_ndc(menu.x, menu.y, menu.width, total_height, surface_width, surface_height);
+        bg.push(QuadInstance {
+            ndc_offset: border_offset,
+            ndc_size: border_size,
+            color: Self::rgb_to_color(MENU_BORDER_COLOR, 1.0, premultiplied_alpha),
+        });
+
+        let inner_x = menu.x + MENU_BORDER_THICKNESS_PX;
+        let inner_y = menu.y + MENU_BORDER_THICKNESS_PX;
+        let inner_width = (menu.width - MENU_BORDER_THICKNESS_PX * 2.0).max(0.0);
+        let inner_height = (total_height - MENU_BORDER_THICKNESS_PX * 2.0).max(0.0);
+        let (menu_offset, menu_size) =
+            Self::pixel_rect_to_ndc(inner_x, inner_y, inner_width, inner_height, surface_width, surface_height);
         bg.push(QuadInstance {
             ndc_offset: menu_offset,
             ndc_size: menu_size,
             color: Self::rgb_to_color(MENU_BACKGROUND, 1.0, premultiplied_alpha),
         });
 
-        let text_padding = cell_width * 0.5;
+        let text_padding = cell_width * 0.75;
 
         for (i, label) in menu.items.iter().enumerate() {
             let item_y = menu.y + menu.item_height * i as f32;
@@ -969,6 +989,22 @@ impl<'window> Renderer<'window> {
                     ndc_offset: item_offset,
                     ndc_size: item_size,
                     color: Self::rgb_to_color(MENU_HIGHLIGHT_BACKGROUND, 1.0, premultiplied_alpha),
+                });
+            }
+
+            if menu.separator_before == Some(i) && i > 0 {
+                let (sep_offset, sep_size) = Self::pixel_rect_to_ndc(
+                    menu.x,
+                    item_y - DIVIDER_THICKNESS_PX / 2.0,
+                    menu.width,
+                    DIVIDER_THICKNESS_PX,
+                    surface_width,
+                    surface_height,
+                );
+                bg.push(QuadInstance {
+                    ndc_offset: sep_offset,
+                    ndc_size: sep_size,
+                    color: Self::rgb_to_color(MENU_BORDER_COLOR, 1.0, premultiplied_alpha),
                 });
             }
 
@@ -3304,6 +3340,7 @@ mod tests {
             item_height: 20.0,
             items: &items,
             highlighted: None,
+            separator_before: None,
         })
         .is_none());
         assert!(Renderer::menu_pixel_rect(&ContextMenuView {
@@ -3313,6 +3350,7 @@ mod tests {
             item_height: 0.0,
             items: &items,
             highlighted: None,
+            separator_before: None,
         })
         .is_none());
         let no_items: [&str; 0] = [];
@@ -3323,8 +3361,74 @@ mod tests {
             item_height: 20.0,
             items: &no_items,
             highlighted: None,
+            separator_before: None,
         })
         .is_none());
+    }
+
+    fn sample_context_menu_render_args(
+        items: &[&str],
+        highlighted: Option<usize>,
+        separator_before: Option<usize>,
+    ) -> (Vec<QuadInstance>, Vec<glyphon::CustomGlyph>) {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let menu = ContextMenuView {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            item_height: 20.0,
+            items,
+            highlighted,
+            separator_before,
+        };
+
+        Renderer::build_context_menu_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            16.0,
+            13.0,
+            false,
+            800.0,
+            600.0,
+            &menu,
+        )
+    }
+
+    #[test]
+    fn context_menu_render_always_draws_a_border_and_a_fill_quad() {
+        let items = ["Copy", "Paste"];
+        let (bg, _) = sample_context_menu_render_args(&items, None, None);
+        assert_eq!(bg.len(), 2);
+    }
+
+    #[test]
+    fn context_menu_render_adds_one_quad_for_the_highlighted_row() {
+        let items = ["Copy", "Paste"];
+        let (bg, _) = sample_context_menu_render_args(&items, Some(0), None);
+        assert_eq!(bg.len(), 3);
+    }
+
+    #[test]
+    fn context_menu_render_adds_one_quad_for_the_separator() {
+        let items = ["Copy", "Paste", "Split Horizontal"];
+        let (bg, _) = sample_context_menu_render_args(&items, None, Some(2));
+        assert_eq!(bg.len(), 3);
+    }
+
+    #[test]
+    fn context_menu_render_ignores_a_separator_before_the_first_item() {
+        let items = ["Copy", "Paste"];
+        let (bg, _) = sample_context_menu_render_args(&items, None, Some(0));
+        assert_eq!(bg.len(), 2);
     }
 
     #[test]
@@ -3383,6 +3487,7 @@ mod tests {
             item_height: cell_height,
             items: &items,
             highlighted: None,
+            separator_before: None,
         };
         let menu_rect = Renderer::menu_pixel_rect(&menu).expect("menu rect should be computed");
 
