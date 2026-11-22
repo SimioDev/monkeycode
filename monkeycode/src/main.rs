@@ -485,7 +485,6 @@ type PanelRenderData = (
     bool,
     bool,
     monkeycode_vt::AgentStatus,
-    Vec<(u16, Option<i32>)>,
 );
 
 struct App {
@@ -1159,7 +1158,6 @@ impl App {
             }
             let focused = *pane_id == focused_pane_id;
             let agent_status = pane.vt.agent_status();
-            let block_dividers = pane.vt.block_divider_rows();
             panel_cells.push((
                 rect,
                 cells,
@@ -1170,7 +1168,6 @@ impl App {
                 bell_flash,
                 focused,
                 agent_status,
-                block_dividers,
             ));
             pane.vt.reset_damage();
         }
@@ -1188,7 +1185,6 @@ impl App {
                     bell_flash,
                     focused,
                     agent_status,
-                    block_dividers,
                 )| {
                     PanelView {
                         x: rect.x,
@@ -1203,7 +1199,6 @@ impl App {
                         bell_flash: *bell_flash,
                         focused: *focused,
                         agent_status: *agent_status,
-                        block_dividers: block_dividers.as_slice(),
                     }
                 },
             )
