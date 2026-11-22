@@ -21,3 +21,10 @@ base64 = "0.22.0"
 log = "0.4"
 unicode-width = "0.2.0"
 regex-automata = "0.4.3"
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "feed"
+harness = false

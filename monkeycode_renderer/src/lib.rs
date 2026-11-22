@@ -86,7 +86,7 @@ const GLYPH_CACHE_CAPACITY: usize = 16384;
 type GlyphCacheKey = (char, glyphon::Weight);
 
 #[derive(Default)]
-struct GlyphCache {
+pub struct GlyphCache {
     by_char: HashMap<GlyphCacheKey, u16>,
     entries: Vec<Option<CachedGlyph>>,
     entry_chars: Vec<GlyphCacheKey>,
@@ -105,7 +105,7 @@ struct QuadInstance {
 }
 
 #[derive(Default, Clone)]
-struct RowRender {
+pub struct RowRender {
     bg: Vec<QuadInstance>,
     glyphs: Vec<glyphon::CustomGlyph>,
 }
@@ -672,7 +672,7 @@ impl<'window> Renderer<'window> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_row(
+    pub fn build_row(
         glyph_cache: &mut GlyphCache,
         font_system: &mut glyphon::FontSystem,
         swash_cache: &mut glyphon::SwashCache,
