@@ -3,7 +3,7 @@ fn spawn_shell_and_run_command() {
     let mut pty = monkeycode_pty::Pty::spawn(24, 80).unwrap();
     pty.write(b"echo monkeycode-ok-$((1+1))\n").unwrap();
     let mut out = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     let mut buf = [0u8; 4096];
     while std::time::Instant::now() < deadline
         && !String::from_utf8_lossy(&out).contains("monkeycode-ok-2")

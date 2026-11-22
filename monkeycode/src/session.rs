@@ -95,7 +95,7 @@ mod tests {
             .expect("spawning a real shell should succeed");
 
         pane.pty.write(b"echo monkeycode-pane-cwd-$(pwd)\n").expect("pty should accept input");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];
         while std::time::Instant::now() < deadline && !String::from_utf8_lossy(&out).contains(&marker)

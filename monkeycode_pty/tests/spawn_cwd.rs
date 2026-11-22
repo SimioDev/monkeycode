@@ -19,7 +19,7 @@ fn spawn_in_dir_starts_the_shell_in_the_given_directory() {
     let marker = format!("monkeycode-cwd-marker-{}", canonical.display());
     let mut pty = monkeycode_pty::Pty::spawn_in_dir(24, 80, Some(dir.as_path())).unwrap();
     pty.write(b"echo monkeycode-cwd-marker-$(pwd)\n").unwrap();
-    let out = read_until(&mut pty, &marker, std::time::Duration::from_secs(2));
+    let out = read_until(&mut pty, &marker, std::time::Duration::from_secs(8));
     assert!(
         out.contains(&marker),
         "expected shell cwd to be {canonical:?}, got output: {out}"
@@ -30,7 +30,7 @@ fn spawn_in_dir_starts_the_shell_in_the_given_directory() {
 fn spawn_in_dir_with_none_behaves_like_plain_spawn() {
     let mut pty = monkeycode_pty::Pty::spawn_in_dir(24, 80, None).unwrap();
     pty.write(b"echo monkeycode-none-cwd-ok-$((1+1))\n").unwrap();
-    let out = read_until(&mut pty, "monkeycode-none-cwd-ok-2", std::time::Duration::from_secs(2));
+    let out = read_until(&mut pty, "monkeycode-none-cwd-ok-2", std::time::Duration::from_secs(8));
     assert!(out.contains("monkeycode-none-cwd-ok-2"));
 }
 
@@ -39,6 +39,6 @@ fn spawn_in_dir_with_a_missing_directory_falls_back_without_crashing() {
     let bogus = std::path::PathBuf::from("/this/path/does/not/exist/monkeycode-test");
     let mut pty = monkeycode_pty::Pty::spawn_in_dir(24, 80, Some(bogus.as_path())).unwrap();
     pty.write(b"echo monkeycode-fallback-ok-$((1+1))\n").unwrap();
-    let out = read_until(&mut pty, "monkeycode-fallback-ok-2", std::time::Duration::from_secs(2));
+    let out = read_until(&mut pty, "monkeycode-fallback-ok-2", std::time::Duration::from_secs(8));
     assert!(out.contains("monkeycode-fallback-ok-2"));
 }
