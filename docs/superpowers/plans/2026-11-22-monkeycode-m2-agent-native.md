@@ -131,13 +131,13 @@
 - Create/Modify: lo que haga falta en `monkeycode_config`/assets para el tab About (versión del Cargo.toml del binario vía `env!("CARGO_PKG_VERSION")`, el ícono ya existente en `assets/icons/`, link al repo)
 
 **Steps:**
-- [ ] Step 1: armar la navegación por secciones en egui (sidebar o tabs — decidir con criterio cuál da mejor UX, investigar el patrón recomendado real de egui para esto antes de improvisar).
-- [ ] Step 2: mover el contenido actual (fuente/opacidad/colores) al tab "Global", sin perder ninguna funcionalidad ya existente (sliders/color picker/aplicar en vivo).
-- [ ] Step 3: tab "About" real — nombre, versión (`env!("CARGO_PKG_VERSION")`), ícono (reusar el PNG de `assets/icons/`, confirmar cómo cargar una imagen en egui — `egui_extras`/`include_image!` o el mecanismo que corresponda a esta versión 0.37), descripción corta, link al repo.
-- [ ] Step 4: tab "Plugins" — placeholder honesto "Próximamente", nada simulado.
-- [ ] Step 5: tabs "Profiles"/"Layouts"/"Keybindings" — por ahora placeholders vacíos o con un mensaje claro de "en construcción" (se llenan en Tasks 38/39/40), PERO la navegación entre todos los tabs tiene que funcionar de verdad desde ya.
-- [ ] Step 6: tests donde aplique (lógica de qué sección está activa, navegación — lo puramente visual de egui queda para verificación manual).
-- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: armar la navegación por secciones en egui (sidebar o tabs — decidir con criterio cuál da mejor UX, investigar el patrón recomendado real de egui para esto antes de improvisar). Resuelto: en egui 0.37 `SidePanel`/`TopBottomPanel` ya no existen como tipos separados, están unificados en `egui::Panel` (`Panel::left/right/top/bottom`) + `egui::CentralPanel` aparte; se usó `egui::Panel::left("preferences_nav").show(ui, ...)` + `egui::CentralPanel::default().show(ui, ...)` anidados dentro del `Ui` que entrega `egui::Window::show`, con `ui.selectable_value` para la lista de 6 secciones.
+- [x] Step 2: mover el contenido actual (fuente/opacidad/colores) al tab "Global", sin perder ninguna funcionalidad ya existente (sliders/color picker/aplicar en vivo).
+- [x] Step 3: tab "About" real — nombre, versión (`env!("CARGO_PKG_VERSION")`), ícono (reusar el PNG de `assets/icons/`, confirmar cómo cargar una imagen en egui — `egui_extras`/`include_image!` o el mecanismo que corresponda a esta versión 0.37), descripción corta, link al repo. Resuelto sin `egui_extras`: se reusó el RGBA crudo ya incluido vía `include_bytes!` para el icono de la ventana winit (`assets/icons/monkeycode-32.rgba`), convertido a `egui::ColorImage::from_rgba_unmultiplied` + `ctx.load_texture(...)`, cacheado en `App.about_icon_texture: Option<egui::TextureHandle>`. El repo no tiene remote configurado todavía (`git remote -v` vacío) — se muestra texto honesto ("local project, not published yet") en vez de inventar una URL de GitHub.
+- [x] Step 4: tab "Plugins" — placeholder honesto "Próximamente", nada simulado.
+- [x] Step 5: tabs "Profiles"/"Layouts"/"Keybindings" — por ahora placeholders vacíos o con un mensaje claro de "en construcción" (se llenan en Tasks 38/39/40), PERO la navegación entre todos los tabs tiene que funcionar de verdad desde ya.
+- [x] Step 6: tests donde aplique (lógica de qué sección está activa, navegación — lo puramente visual de egui queda para verificación manual). `preferences_section_tests`: default es Global, `ALL` tiene las 6 en el orden pedido, labels únicos, y reabrir preferencias conserva la sección previamente seleccionada (no resetea a Global).
+- [x] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 
 **Nota de secuencia:** foundational para Tasks 38/39/40 — van después de esta, no en paralelo con ella.
 

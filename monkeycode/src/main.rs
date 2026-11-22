@@ -212,6 +212,82 @@ impl MenuAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PreferencesSection {
+    #[default]
+    Global,
+    Profiles,
+    Layouts,
+    Keybindings,
+    Plugins,
+    About,
+}
+
+impl PreferencesSection {
+    const ALL: [PreferencesSection; 6] = [
+        PreferencesSection::Global,
+        PreferencesSection::Profiles,
+        PreferencesSection::Layouts,
+        PreferencesSection::Keybindings,
+        PreferencesSection::Plugins,
+        PreferencesSection::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            PreferencesSection::Global => "Global",
+            PreferencesSection::Profiles => "Profiles",
+            PreferencesSection::Layouts => "Layouts",
+            PreferencesSection::Keybindings => "Keybindings",
+            PreferencesSection::Plugins => "Plugins",
+            PreferencesSection::About => "About",
+        }
+    }
+}
+
+#[cfg(test)]
+mod preferences_section_tests {
+    use super::*;
+
+    #[test]
+    fn default_section_is_global() {
+        assert_eq!(PreferencesSection::default(), PreferencesSection::Global);
+    }
+
+    #[test]
+    fn all_lists_every_section_in_the_order_nestor_asked_for() {
+        assert_eq!(
+            PreferencesSection::ALL,
+            [
+                PreferencesSection::Global,
+                PreferencesSection::Profiles,
+                PreferencesSection::Layouts,
+                PreferencesSection::Keybindings,
+                PreferencesSection::Plugins,
+                PreferencesSection::About,
+            ]
+        );
+    }
+
+    #[test]
+    fn every_section_has_a_distinct_human_readable_label() {
+        let labels: Vec<&str> = PreferencesSection::ALL.iter().map(|section| section.label()).collect();
+        let mut unique = labels.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(labels.len(), unique.len());
+    }
+
+    #[test]
+    fn opening_preferences_again_keeps_the_previously_selected_section() {
+        let mut app = App::new(Config::default(), std::env::temp_dir().join("monkeycode-test-prefs-section.toml"));
+        app.preferences_section = PreferencesSection::About;
+        app.close_preferences();
+        app.open_preferences();
+        assert_eq!(app.preferences_section, PreferencesSection::About);
+    }
+}
+
 fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
     let mut actions = Vec::with_capacity(9);
     if has_selection {
@@ -550,6 +626,8 @@ struct App {
     context_menu_dirty: bool,
     preferences_open: bool,
     preferences_dirty: bool,
+    preferences_section: PreferencesSection,
+    about_icon_texture: Option<egui::TextureHandle>,
     clipboard: Option<arboard::Clipboard>,
     window_title: String,
     control_socket: Option<ControlSocketServer>,
@@ -593,6 +671,8 @@ impl App {
             context_menu_dirty: false,
             preferences_open: false,
             preferences_dirty: false,
+            preferences_section: PreferencesSection::default(),
+            about_icon_texture: None,
             clipboard: None,
             window_title: DEFAULT_WINDOW_TITLE.to_string(),
             control_socket: ControlSocketServer::spawn()
@@ -723,47 +803,133 @@ impl App {
         let fallback_selection = self.config.colors.selection_background.unwrap_or(self.config.colors.foreground);
         let mut selection = [fallback_selection.r, fallback_selection.g, fallback_selection.b];
         let mut should_close = false;
+        let mut section = self.preferences_section;
+
+        let about_icon_texture = self.about_icon_texture.get_or_insert_with(|| {
+            ctx.load_texture(
+                "monkeycode-about-icon",
+                egui::ColorImage::from_rgba_unmultiplied([32, 32], APP_ICON_RGBA),
+                egui::TextureOptions::default(),
+            )
+        });
+        let about_icon_id = about_icon_texture.id();
+        let about_icon_size = about_icon_texture.size_vec2();
 
         let full_output = ctx.run_pass(raw_input, |ctx| {
-            egui::Window::new("Preferences").collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.add(
-                    egui::Slider::new(
-                        &mut font_size,
-                        monkeycode_config::MIN_FONT_SIZE..=monkeycode_config::MAX_FONT_SIZE,
-                    )
-                    .text("Font size"),
-                );
-                ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Background opacity"));
-                ui.horizontal(|ui| {
-                    ui.label("Foreground");
-                    ui.color_edit_button_srgb(&mut foreground);
+            egui::Window::new("Preferences")
+                .collapsible(false)
+                .resizable(false)
+                .default_size([560.0, 420.0])
+                .show(ctx, |ui| {
+                    egui::Panel::left("preferences_nav")
+                        .resizable(false)
+                        .exact_size(140.0)
+                        .show(ui, |ui| {
+                            for candidate in PreferencesSection::ALL {
+                                ui.selectable_value(&mut section, candidate, candidate.label());
+                            }
+                        });
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        match section {
+                            PreferencesSection::Global => {
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut font_size,
+                                        monkeycode_config::MIN_FONT_SIZE
+                                            ..=monkeycode_config::MAX_FONT_SIZE,
+                                    )
+                                    .text("Font size"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(&mut opacity, 0.0..=1.0)
+                                        .text("Background opacity"),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("Foreground");
+                                    ui.color_edit_button_srgb(&mut foreground);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Background");
+                                    ui.color_edit_button_srgb(&mut background);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Divider");
+                                    ui.color_edit_button_srgb(&mut divider);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Focus border");
+                                    ui.color_edit_button_srgb(&mut focus_border);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut selection_enabled, "Custom selection color");
+                                    if selection_enabled {
+                                        ui.color_edit_button_srgb(&mut selection);
+                                    }
+                                });
+                            }
+                            PreferencesSection::Profiles => {
+                                ui.heading("Profiles");
+                                ui.label(
+                                    "Saved configuration profiles are not implemented yet \
+                                     (planned for Task 38). You'll be able to keep several \
+                                     named setups and switch between them from here.",
+                                );
+                            }
+                            PreferencesSection::Layouts => {
+                                ui.heading("Layouts");
+                                ui.label(
+                                    "Saving and restoring tab/split layouts is not implemented \
+                                     yet (planned for Task 39).",
+                                );
+                            }
+                            PreferencesSection::Keybindings => {
+                                ui.heading("Keybindings");
+                                ui.label(
+                                    "Remapping keyboard shortcuts is not implemented yet \
+                                     (planned for Task 40). Today's shortcuts are fixed.",
+                                );
+                            }
+                            PreferencesSection::Plugins => {
+                                ui.heading("Plugins");
+                                ui.label(
+                                    "MonkeyCode has no plugin system today - no extension API, \
+                                     no sandboxing, no loading mechanism. Coming later, not yet \
+                                     designed.",
+                                );
+                            }
+                            PreferencesSection::About => {
+                                ui.horizontal(|ui| {
+                                    ui.image((about_icon_id, about_icon_size));
+                                    ui.vertical(|ui| {
+                                        ui.heading("MonkeyCode");
+                                        ui.label(format!(
+                                            "Version {}",
+                                            env!("CARGO_PKG_VERSION")
+                                        ));
+                                    });
+                                });
+                                ui.separator();
+                                ui.label(
+                                    "GPU-accelerated terminal emulator for Linux/GNOME/Wayland, \
+                                     built in Rust on top of alacritty_terminal, wgpu and \
+                                     glyphon.",
+                                );
+                                ui.add_space(8.0);
+                                ui.label("Repository: local project, not published yet.");
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Close").clicked() {
+                            should_close = true;
+                        }
+                    });
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Background");
-                    ui.color_edit_button_srgb(&mut background);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Divider");
-                    ui.color_edit_button_srgb(&mut divider);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Focus border");
-                    ui.color_edit_button_srgb(&mut focus_border);
-                });
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut selection_enabled, "Custom selection color");
-                    if selection_enabled {
-                        ui.color_edit_button_srgb(&mut selection);
-                    }
-                });
-                if ui.button("Close").clicked() {
-                    should_close = true;
-                }
-            });
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 should_close = true;
             }
         });
+
+        self.preferences_section = section;
 
         renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
 
