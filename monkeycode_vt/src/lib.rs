@@ -714,6 +714,214 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+pub const KITTY_FLAG_DISAMBIGUATE: u8 = 1;
+pub const KITTY_FLAG_REPORT_EVENT_TYPES: u8 = 2;
+pub const KITTY_FLAG_REPORT_ALTERNATE_KEYS: u8 = 4;
+pub const KITTY_FLAG_REPORT_ALL_KEYS: u8 = 8;
+pub const KITTY_FLAG_REPORT_ASSOCIATED_TEXT: u8 = 16;
+
+const KITTY_STACK_MAX: usize = 20;
+const KITTY_SCAN_PARAM_CAP: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KittyScanEvent {
+    Query,
+    Set { flags: u8, mode: u8 },
+    Push { flags: u8 },
+    Pop { count: u32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KittyScanState {
+    Ground,
+    Escape,
+    CsiFirst,
+    CsiMatched,
+    CsiOther,
+}
+
+#[derive(Clone)]
+struct KittyScanner {
+    state: KittyScanState,
+    marker: u8,
+    param_buf: Vec<u8>,
+}
+
+impl Default for KittyScanner {
+    fn default() -> Self {
+        KittyScanner {
+            state: KittyScanState::Ground,
+            marker: 0,
+            param_buf: Vec::new(),
+        }
+    }
+}
+
+fn is_csi_final_byte(byte: u8) -> bool {
+    (0x40..=0x7e).contains(&byte)
+}
+
+fn parse_kitty_param_u8(s: &str) -> Option<u8> {
+    if s.is_empty() {
+        return None;
+    }
+    s.parse::<u32>().ok().map(|value| value.min(u8::MAX as u32) as u8)
+}
+
+impl KittyScanner {
+    fn feed_byte(&mut self, byte: u8) -> Option<KittyScanEvent> {
+        match self.state {
+            KittyScanState::Ground => {
+                if byte == 0x1b {
+                    self.state = KittyScanState::Escape;
+                }
+                None
+            }
+            KittyScanState::Escape => {
+                if byte == 0x1b {
+                } else if byte == b'[' {
+                    self.state = KittyScanState::CsiFirst;
+                } else {
+                    self.state = KittyScanState::Ground;
+                }
+                None
+            }
+            KittyScanState::CsiFirst => self.feed_csi_first_byte(byte),
+            KittyScanState::CsiMatched => self.feed_csi_matched_byte(byte),
+            KittyScanState::CsiOther => {
+                match byte {
+                    0x18 | 0x1a => self.state = KittyScanState::Ground,
+                    0x1b => self.state = KittyScanState::Escape,
+                    other if is_csi_final_byte(other) => self.state = KittyScanState::Ground,
+                    _ => {}
+                }
+                None
+            }
+        }
+    }
+
+    fn feed_csi_first_byte(&mut self, byte: u8) -> Option<KittyScanEvent> {
+        match byte {
+            b'=' | b'?' | b'>' | b'<' => {
+                self.marker = byte;
+                self.param_buf.clear();
+                self.state = KittyScanState::CsiMatched;
+            }
+            0x18 | 0x1a => {
+                self.state = KittyScanState::Ground;
+            }
+            0x1b => {
+                self.state = KittyScanState::Escape;
+            }
+            other if is_csi_final_byte(other) => {
+                self.state = KittyScanState::Ground;
+            }
+            _ => {
+                self.state = KittyScanState::CsiOther;
+            }
+        }
+        None
+    }
+
+    fn feed_csi_matched_byte(&mut self, byte: u8) -> Option<KittyScanEvent> {
+        match byte {
+            0x18 | 0x1a => {
+                self.state = KittyScanState::Ground;
+                self.param_buf.clear();
+                None
+            }
+            0x1b => {
+                self.state = KittyScanState::Escape;
+                self.param_buf.clear();
+                None
+            }
+            b'u' => {
+                let event = Self::parse_event(self.marker, &self.param_buf);
+                self.state = KittyScanState::Ground;
+                self.param_buf.clear();
+                event
+            }
+            other if is_csi_final_byte(other) => {
+                self.state = KittyScanState::Ground;
+                self.param_buf.clear();
+                None
+            }
+            b'0'..=b'9' | b';' => {
+                if self.param_buf.len() < KITTY_SCAN_PARAM_CAP {
+                    self.param_buf.push(byte);
+                } else {
+                    self.state = KittyScanState::CsiOther;
+                }
+                None
+            }
+            _ => {
+                self.state = KittyScanState::Ground;
+                self.param_buf.clear();
+                None
+            }
+        }
+    }
+
+    fn parse_event(marker: u8, buf: &[u8]) -> Option<KittyScanEvent> {
+        let text = str::from_utf8(buf).ok()?;
+        let mut parts = text.split(';');
+        match marker {
+            b'?' => Some(KittyScanEvent::Query),
+            b'=' => {
+                let flags = parts.next().and_then(parse_kitty_param_u8).unwrap_or(0);
+                let mode = parts.next().and_then(parse_kitty_param_u8).unwrap_or(1);
+                Some(KittyScanEvent::Set { flags, mode })
+            }
+            b'>' => {
+                let flags = parts.next().and_then(parse_kitty_param_u8).unwrap_or(0);
+                Some(KittyScanEvent::Push { flags })
+            }
+            b'<' => {
+                let count = parts
+                    .next()
+                    .and_then(|s| if s.is_empty() { None } else { s.parse::<u32>().ok() })
+                    .unwrap_or(1);
+                Some(KittyScanEvent::Pop { count })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn apply_kitty_event_to_stack(stack: &mut Vec<u8>, pending_writes: &mut Vec<u8>, event: KittyScanEvent) {
+    match event {
+        KittyScanEvent::Query => {
+            let flags = stack.last().copied().unwrap_or(0);
+            pending_writes.extend_from_slice(format!("\x1b[?{flags}u").as_bytes());
+        }
+        KittyScanEvent::Set { flags, mode } => {
+            let base = stack.last().copied().unwrap_or(0);
+            let new_flags = match mode {
+                2 => base | flags,
+                3 => base & !flags,
+                _ => flags,
+            };
+            match stack.last_mut() {
+                Some(top) => *top = new_flags,
+                None => stack.push(new_flags),
+            }
+        }
+        KittyScanEvent::Push { flags } => {
+            if stack.len() >= KITTY_STACK_MAX {
+                stack.remove(0);
+            }
+            stack.push(flags);
+        }
+        KittyScanEvent::Pop { count } => {
+            for _ in 0..count {
+                if stack.pop().is_none() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 impl EventListener for TermEventSink {
     fn send_event(&self, event: Event) {
         match event {
@@ -742,6 +950,10 @@ pub struct Vt {
     cwd_scanner: CwdScanner,
     search_matches: Vec<SearchMatch>,
     search_active: Option<usize>,
+    kitty_scanner: KittyScanner,
+    kitty_main_stack: Vec<u8>,
+    kitty_alt_stack: Vec<u8>,
+    pending_writes: Vec<u8>,
 }
 
 impl Vt {
@@ -766,6 +978,10 @@ impl Vt {
             cwd_scanner: CwdScanner::default(),
             search_matches: Vec::new(),
             search_active: None,
+            kitty_scanner: KittyScanner::default(),
+            kitty_main_stack: Vec::new(),
+            kitty_alt_stack: Vec::new(),
+            pending_writes: Vec::new(),
         }
     }
 
@@ -775,16 +991,44 @@ impl Vt {
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut cursor = 0usize;
         for (idx, &byte) in bytes.iter().enumerate() {
-            if let Some(mark) = self.block_mark_scanner.feed_byte(byte) {
+            let block_mark = self.block_mark_scanner.feed_byte(byte);
+            let kitty_event = self.kitty_scanner.feed_byte(byte);
+            if block_mark.is_some() || kitty_event.is_some() {
                 self.parser.advance(&mut self.term, &bytes[cursor..=idx]);
                 cursor = idx + 1;
-                self.apply_block_mark(mark);
+                if let Some(mark) = block_mark {
+                    self.apply_block_mark(mark);
+                }
+                if let Some(event) = kitty_event {
+                    self.apply_kitty_event(event);
+                }
             }
         }
         self.parser.advance(&mut self.term, &bytes[cursor..]);
         self.title = self.events.title.borrow().clone();
         self.agent_status_scanner.feed(bytes, &mut self.agent_status);
         self.cwd_scanner.feed(bytes, &mut self.cwd);
+    }
+
+    fn apply_kitty_event(&mut self, event: KittyScanEvent) {
+        if self.alt_screen_active() {
+            apply_kitty_event_to_stack(&mut self.kitty_alt_stack, &mut self.pending_writes, event);
+        } else {
+            apply_kitty_event_to_stack(&mut self.kitty_main_stack, &mut self.pending_writes, event);
+        }
+    }
+
+    pub fn kitty_flags(&self) -> u8 {
+        let stack = if self.alt_screen_active() {
+            &self.kitty_alt_stack
+        } else {
+            &self.kitty_main_stack
+        };
+        stack.last().copied().unwrap_or(0)
+    }
+
+    pub fn take_pending_writes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pending_writes)
     }
 
     fn current_absolute_cursor_line(&self) -> i64 {

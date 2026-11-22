@@ -19,7 +19,10 @@ use winit::window::{Icon, Window, WindowId};
 
 use monkeycode_config::{Config, KeyAction, KeyCombo};
 use monkeycode_renderer::{PanelView, Renderer, TabBarView, distribute_tab_widths};
-use monkeycode_vt::{AgentStatus, Block, Cell, CellEdge, Scroll, SelectionKind};
+use monkeycode_vt::{
+    AgentStatus, Block, Cell, CellEdge, Scroll, SelectionKind, KITTY_FLAG_REPORT_ALL_KEYS,
+    KITTY_FLAG_REPORT_EVENT_TYPES,
+};
 
 use control_socket::{ControlRequest, ControlSocketServer};
 use layout::{PaneId, PixelRect, compute_rects};
@@ -695,6 +698,176 @@ fn key_event_to_bytes(event: &winit::event::KeyEvent) -> Option<Vec<u8>> {
     event
         .text_with_all_modifiers()
         .map(|text| text.as_bytes().to_vec())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KittyEventType {
+    Press,
+    Repeat,
+    Release,
+}
+
+impl KittyEventType {
+    fn code(self) -> u8 {
+        match self {
+            KittyEventType::Press => 1,
+            KittyEventType::Repeat => 2,
+            KittyEventType::Release => 3,
+        }
+    }
+}
+
+enum KittyNavForm {
+    Letter(u8),
+    Tilde(u16),
+}
+
+fn kitty_special_key_code(named: &NamedKey) -> Option<u32> {
+    match named {
+        NamedKey::Escape => Some(27),
+        NamedKey::Enter => Some(13),
+        NamedKey::Tab => Some(9),
+        NamedKey::Backspace => Some(127),
+        _ => None,
+    }
+}
+
+fn kitty_nav_form(named: &NamedKey) -> Option<KittyNavForm> {
+    match named {
+        NamedKey::ArrowUp => Some(KittyNavForm::Letter(b'A')),
+        NamedKey::ArrowDown => Some(KittyNavForm::Letter(b'B')),
+        NamedKey::ArrowRight => Some(KittyNavForm::Letter(b'C')),
+        NamedKey::ArrowLeft => Some(KittyNavForm::Letter(b'D')),
+        NamedKey::Home => Some(KittyNavForm::Letter(b'H')),
+        NamedKey::End => Some(KittyNavForm::Letter(b'F')),
+        NamedKey::Delete => Some(KittyNavForm::Tilde(3)),
+        NamedKey::PageUp => Some(KittyNavForm::Tilde(5)),
+        NamedKey::PageDown => Some(KittyNavForm::Tilde(6)),
+        _ => None,
+    }
+}
+
+fn kitty_modifier_value(modifiers: ModifiersState) -> u16 {
+    let mut bits: u16 = 0;
+    if modifiers.shift_key() {
+        bits |= 1;
+    }
+    if modifiers.alt_key() {
+        bits |= 2;
+    }
+    if modifiers.control_key() {
+        bits |= 4;
+    }
+    if modifiers.super_key() {
+        bits |= 8;
+    }
+    1 + bits
+}
+
+fn kitty_codepoint_without_modifiers(event: &winit::event::KeyEvent) -> Option<u32> {
+    match event.key_without_modifiers() {
+        Key::Character(s) => s.chars().next().map(|c| c as u32),
+        _ => None,
+    }
+}
+
+fn kitty_u_sequence(
+    code: u32,
+    mods_value: u16,
+    report_events: bool,
+    event_type: KittyEventType,
+    needs_params: bool,
+) -> Vec<u8> {
+    if !needs_params {
+        return format!("\x1b[{code}u").into_bytes();
+    }
+    if report_events {
+        format!("\x1b[{code};{mods_value}:{}u", event_type.code()).into_bytes()
+    } else {
+        format!("\x1b[{code};{mods_value}u").into_bytes()
+    }
+}
+
+fn kitty_nav_sequence(
+    form: KittyNavForm,
+    mods_value: u16,
+    report_events: bool,
+    event_type: KittyEventType,
+    needs_params: bool,
+) -> Vec<u8> {
+    match form {
+        KittyNavForm::Letter(final_byte) => {
+            if !needs_params {
+                return vec![0x1b, b'[', final_byte];
+            }
+            let params = if report_events {
+                format!("1;{mods_value}:{}", event_type.code())
+            } else {
+                format!("1;{mods_value}")
+            };
+            format!("\x1b[{params}{}", final_byte as char).into_bytes()
+        }
+        KittyNavForm::Tilde(number) => {
+            if !needs_params {
+                return format!("\x1b[{number}~").into_bytes();
+            }
+            let params = if report_events {
+                format!("{number};{mods_value}:{}", event_type.code())
+            } else {
+                format!("{number};{mods_value}")
+            };
+            format!("\x1b[{params}~").into_bytes()
+        }
+    }
+}
+
+fn kitty_encode_key(
+    key: &Key,
+    codepoint_without_modifiers: Option<u32>,
+    modifiers: ModifiersState,
+    flags: u8,
+    event_type: KittyEventType,
+) -> Option<Vec<u8>> {
+    let report_events = flags & KITTY_FLAG_REPORT_EVENT_TYPES != 0;
+    let escalate_special = flags != 0;
+    let mods_value = kitty_modifier_value(modifiers);
+    let needs_params = mods_value != 1 || report_events;
+
+    if let Key::Named(named) = key {
+        if let Some(code) = kitty_special_key_code(named) {
+            if !escalate_special {
+                return None;
+            }
+            return Some(kitty_u_sequence(code, mods_value, report_events, event_type, needs_params));
+        }
+        if let Some(form) = kitty_nav_form(named) {
+            if !escalate_special {
+                return None;
+            }
+            return Some(kitty_nav_sequence(form, mods_value, report_events, event_type, needs_params));
+        }
+    }
+
+    if flags & KITTY_FLAG_REPORT_ALL_KEYS == 0 {
+        return None;
+    }
+    let codepoint = codepoint_without_modifiers?;
+    Some(kitty_u_sequence(codepoint, mods_value, report_events, event_type, needs_params))
+}
+
+fn kitty_key_event_to_bytes(
+    event: &winit::event::KeyEvent,
+    modifiers: ModifiersState,
+    flags: u8,
+    event_type: KittyEventType,
+) -> Option<Vec<u8>> {
+    kitty_encode_key(
+        &event.logical_key,
+        kitty_codepoint_without_modifiers(event),
+        modifiers,
+        flags,
+        event_type,
+    )
 }
 
 fn window_rect_below_tab_bar(cell_height: f32, width: f32, height: f32) -> PixelRect {
@@ -1800,6 +1973,10 @@ impl App {
                         if pane.vt.bell_rung() {
                             pane.bell_flash_started = Some(Instant::now());
                         }
+                        let pending_writes = pane.vt.take_pending_writes();
+                        if !pending_writes.is_empty() {
+                            let _ = pane.pty.write(&pending_writes);
+                        }
                         dirty = true;
                     }
                     Err(_) => break, // WouldBlock (no data yet) or a real I/O error either way
@@ -2224,6 +2401,32 @@ impl App {
         self.resize_dirty = true;
         self.relayout_active_tab(width as f32, height as f32);
     }
+
+    fn handle_key_release(&mut self, event: &winit::event::KeyEvent) {
+        if self.context_menu.is_some() {
+            return;
+        }
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return;
+        };
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return;
+        };
+        let kitty_flags = pane.vt.kitty_flags();
+        if kitty_flags & KITTY_FLAG_REPORT_EVENT_TYPES == 0 {
+            return;
+        }
+        let Some(bytes) =
+            kitty_key_event_to_bytes(event, self.modifiers, kitty_flags, KittyEventType::Release)
+        else {
+            return;
+        };
+        if self.broadcast_input {
+            self.write_to_tab_panes(&bytes);
+        } else {
+            let _ = pane.pty.write(&bytes);
+        }
+    }
 }
 
 impl ApplicationHandler for App {
@@ -2482,6 +2685,7 @@ impl ApplicationHandler for App {
             },
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
+                    self.handle_key_release(&event);
                     return;
                 }
                 if self.context_menu.is_some() {
@@ -2549,7 +2753,19 @@ impl ApplicationHandler for App {
                     self.scroll_dirty = true;
                     return;
                 }
-                if let Some(bytes) = key_event_to_bytes(&event) {
+                let kitty_flags = pane.vt.kitty_flags();
+                let bytes = if kitty_flags != 0 {
+                    let event_type = if event.repeat {
+                        KittyEventType::Repeat
+                    } else {
+                        KittyEventType::Press
+                    };
+                    kitty_key_event_to_bytes(&event, self.modifiers, kitty_flags, event_type)
+                        .or_else(|| key_event_to_bytes(&event))
+                } else {
+                    key_event_to_bytes(&event)
+                };
+                if let Some(bytes) = bytes {
                     if pane.vt.has_selection() {
                         pane.vt.clear_selection();
                         self.selection_dirty = true;
@@ -3122,6 +3338,219 @@ mod key_event_tests {
         assert!(menu.x >= 0.0);
     }
 
+}
+
+#[cfg(test)]
+mod kitty_keyboard_tests {
+    use super::*;
+    use monkeycode_vt::KITTY_FLAG_DISAMBIGUATE;
+
+    fn character(c: char) -> Key {
+        Key::Character(winit::keyboard::SmolStr::new(c.to_string()))
+    }
+
+    #[test]
+    fn modifier_value_with_no_modifiers_is_one() {
+        assert_eq!(kitty_modifier_value(ModifiersState::empty()), 1);
+    }
+
+    #[test]
+    fn modifier_value_matches_the_one_plus_bitmask_formula() {
+        assert_eq!(kitty_modifier_value(ModifiersState::SHIFT), 2);
+        assert_eq!(kitty_modifier_value(ModifiersState::ALT), 3);
+        assert_eq!(kitty_modifier_value(ModifiersState::CONTROL), 5);
+        assert_eq!(kitty_modifier_value(ModifiersState::SUPER), 9);
+        assert_eq!(
+            kitty_modifier_value(ModifiersState::SHIFT | ModifiersState::CONTROL),
+            6
+        );
+    }
+
+    #[test]
+    fn flags_zero_never_escalates_any_key_regardless_of_modifiers() {
+        assert_eq!(
+            kitty_encode_key(
+                &Key::Named(NamedKey::Escape),
+                None,
+                ModifiersState::empty(),
+                0,
+                KittyEventType::Press
+            ),
+            None
+        );
+        assert_eq!(
+            kitty_encode_key(
+                &Key::Named(NamedKey::Enter),
+                None,
+                ModifiersState::CONTROL,
+                0,
+                KittyEventType::Press
+            ),
+            None
+        );
+        assert_eq!(
+            kitty_encode_key(
+                &Key::Named(NamedKey::ArrowUp),
+                None,
+                ModifiersState::SHIFT,
+                0,
+                KittyEventType::Press
+            ),
+            None
+        );
+        assert_eq!(
+            kitty_encode_key(&character('a'), Some('a' as u32), ModifiersState::empty(), 0, KittyEventType::Press),
+            None
+        );
+    }
+
+    #[test]
+    fn disambiguate_flag_escalates_escape_enter_tab_backspace_even_unmodified() {
+        let flags = KITTY_FLAG_DISAMBIGUATE;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[27u".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[13u".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Tab), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[9u".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Backspace), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[127u".to_vec())
+        );
+    }
+
+    #[test]
+    fn disambiguate_flag_adds_modifiers_to_special_keys() {
+        let flags = KITTY_FLAG_DISAMBIGUATE;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Enter), None, ModifiersState::CONTROL, flags, KittyEventType::Press),
+            Some(b"\x1b[13;5u".to_vec())
+        );
+    }
+
+    #[test]
+    fn nav_keys_stay_bare_legacy_bytes_when_unmodified_even_with_flags_active() {
+        let flags = KITTY_FLAG_DISAMBIGUATE;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::ArrowUp), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Home), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[H".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Delete), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[3~".to_vec())
+        );
+    }
+
+    #[test]
+    fn nav_keys_gain_a_modifier_parameter_when_modified() {
+        let flags = KITTY_FLAG_DISAMBIGUATE;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::ArrowUp), None, ModifiersState::CONTROL, flags, KittyEventType::Press),
+            Some(b"\x1b[1;5A".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::ArrowLeft), None, ModifiersState::SHIFT, flags, KittyEventType::Press),
+            Some(b"\x1b[1;2D".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Delete), None, ModifiersState::SHIFT, flags, KittyEventType::Press),
+            Some(b"\x1b[3;2~".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::PageDown), None, ModifiersState::ALT, flags, KittyEventType::Press),
+            Some(b"\x1b[6;3~".to_vec())
+        );
+    }
+
+    #[test]
+    fn report_event_types_always_shows_the_modifier_field_even_unmodified() {
+        let flags = KITTY_FLAG_DISAMBIGUATE | KITTY_FLAG_REPORT_EVENT_TYPES;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[13;1:1u".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::ArrowUp), None, ModifiersState::empty(), flags, KittyEventType::Release),
+            Some(b"\x1b[1;1:3A".to_vec())
+        );
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::ArrowUp), None, ModifiersState::empty(), flags, KittyEventType::Repeat),
+            Some(b"\x1b[1;1:2A".to_vec())
+        );
+    }
+
+    #[test]
+    fn report_event_types_alone_escalates_nav_and_special_keys_without_disambiguate() {
+        let flags = KITTY_FLAG_REPORT_EVENT_TYPES;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::ArrowDown), None, ModifiersState::empty(), flags, KittyEventType::Release),
+            Some(b"\x1b[1;1:3B".to_vec())
+        );
+    }
+
+    #[test]
+    fn plain_characters_stay_legacy_unless_report_all_keys_is_set() {
+        assert_eq!(
+            kitty_encode_key(&character('a'), Some('a' as u32), ModifiersState::empty(), KITTY_FLAG_DISAMBIGUATE, KittyEventType::Press),
+            None
+        );
+        assert_eq!(
+            kitty_encode_key(&character('a'), Some('a' as u32), ModifiersState::empty(), KITTY_FLAG_REPORT_EVENT_TYPES, KittyEventType::Press),
+            None
+        );
+    }
+
+    #[test]
+    fn report_all_keys_encodes_plain_characters_as_csi_u() {
+        let flags = KITTY_FLAG_REPORT_ALL_KEYS;
+        assert_eq!(
+            kitty_encode_key(&character('a'), Some('a' as u32), ModifiersState::empty(), flags, KittyEventType::Press),
+            Some(b"\x1b[97u".to_vec())
+        );
+    }
+
+    #[test]
+    fn report_all_keys_uses_the_unshifted_lowercase_codepoint() {
+        let flags = KITTY_FLAG_REPORT_ALL_KEYS;
+        assert_eq!(
+            kitty_encode_key(
+                &character('a'),
+                Some('a' as u32),
+                ModifiersState::SHIFT | ModifiersState::CONTROL,
+                flags,
+                KittyEventType::Press
+            ),
+            Some(b"\x1b[97;6u".to_vec())
+        );
+    }
+
+    #[test]
+    fn report_all_keys_without_a_resolvable_codepoint_returns_none() {
+        let flags = KITTY_FLAG_REPORT_ALL_KEYS;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::F1), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            None
+        );
+    }
+
+    #[test]
+    fn unrelated_named_keys_are_never_escalated() {
+        let flags = KITTY_FLAG_DISAMBIGUATE | KITTY_FLAG_REPORT_EVENT_TYPES | KITTY_FLAG_REPORT_ALL_KEYS;
+        assert_eq!(
+            kitty_encode_key(&Key::Named(NamedKey::F1), None, ModifiersState::empty(), flags, KittyEventType::Press),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
