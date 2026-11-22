@@ -136,6 +136,11 @@ enum MenuAction {
     Paste,
     SelectAll,
     ClearScrollback,
+    SplitHorizontal,
+    SplitVertical,
+    ClosePane,
+    NewTab,
+    Preferences,
 }
 
 impl MenuAction {
@@ -145,19 +150,42 @@ impl MenuAction {
             MenuAction::Paste => "Paste",
             MenuAction::SelectAll => "Select All",
             MenuAction::ClearScrollback => "Clear Scrollback",
+            MenuAction::SplitHorizontal => "Split Horizontal",
+            MenuAction::SplitVertical => "Split Vertical",
+            MenuAction::ClosePane => "Close Pane",
+            MenuAction::NewTab => "New Tab",
+            MenuAction::Preferences => "Preferences",
         }
+    }
+
+    fn is_edit_group(self) -> bool {
+        matches!(
+            self,
+            MenuAction::Copy | MenuAction::Paste | MenuAction::SelectAll | MenuAction::ClearScrollback
+        )
     }
 }
 
 fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
-    let mut actions = Vec::with_capacity(4);
+    let mut actions = Vec::with_capacity(9);
     if has_selection {
         actions.push(MenuAction::Copy);
     }
     actions.push(MenuAction::Paste);
     actions.push(MenuAction::SelectAll);
     actions.push(MenuAction::ClearScrollback);
+    actions.push(MenuAction::SplitHorizontal);
+    actions.push(MenuAction::SplitVertical);
+    actions.push(MenuAction::ClosePane);
+    actions.push(MenuAction::NewTab);
+    actions.push(MenuAction::Preferences);
     actions
+}
+
+fn context_menu_separator_index(actions: &[MenuAction]) -> Option<usize> {
+    let last_edit = actions.iter().rposition(|action| action.is_edit_group())?;
+    let candidate = last_edit + 1;
+    (candidate < actions.len()).then_some(candidate)
 }
 
 fn context_menu_width(cell_width: f32, actions: &[MenuAction]) -> f32 {
@@ -178,14 +206,47 @@ struct ContextMenu {
     hovered: Option<usize>,
 }
 
-fn build_context_menu(x: f64, y: f64, has_selection: bool, cell_width: f32, cell_height: f32) -> ContextMenu {
+fn position_menu_within_bounds(
+    click_x: f32,
+    click_y: f32,
+    menu_width: f32,
+    menu_height: f32,
+    window_width: f32,
+    window_height: f32,
+) -> (f32, f32) {
+    let x = if click_x + menu_width <= window_width {
+        click_x
+    } else {
+        (click_x - menu_width).max(0.0)
+    };
+    let y = if click_y + menu_height <= window_height {
+        click_y
+    } else {
+        (click_y - menu_height).max(0.0)
+    };
+    (x, y)
+}
+
+fn build_context_menu(
+    x: f64,
+    y: f64,
+    has_selection: bool,
+    cell_width: f32,
+    cell_height: f32,
+    window_width: f32,
+    window_height: f32,
+) -> ContextMenu {
     let actions = context_menu_actions(has_selection);
     let item_width = context_menu_width(cell_width, &actions);
+    let item_height = cell_height * MENU_ITEM_HEIGHT_SCALE;
+    let total_height = item_height * actions.len() as f32;
+    let (menu_x, menu_y) =
+        position_menu_within_bounds(x as f32, y as f32, item_width, total_height, window_width, window_height);
     ContextMenu {
-        x: x as f32,
-        y: y as f32,
+        x: menu_x,
+        y: menu_y,
         item_width,
-        item_height: cell_height * MENU_ITEM_HEIGHT_SCALE,
+        item_height,
         actions,
         hovered: None,
     }
@@ -222,6 +283,7 @@ fn context_menu_hit_test(
     if index >= item_count { None } else { Some(index) }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_or_reposition_context_menu(
     slot: &mut Option<ContextMenu>,
     x: f64,
@@ -229,8 +291,18 @@ fn open_or_reposition_context_menu(
     has_selection: bool,
     cell_width: f32,
     cell_height: f32,
+    window_width: f32,
+    window_height: f32,
 ) {
-    *slot = Some(build_context_menu(x, y, has_selection, cell_width, cell_height));
+    *slot = Some(build_context_menu(
+        x,
+        y,
+        has_selection,
+        cell_width,
+        cell_height,
+        window_width,
+        window_height,
+    ));
 }
 
 fn resolve_context_menu_action(menu: &ContextMenu, mouse_x: f64, mouse_y: f64) -> Option<MenuAction> {
@@ -596,7 +668,7 @@ impl App {
         }
     }
 
-    fn handle_context_menu_click(&mut self, x: f64, y: f64) {
+    fn handle_context_menu_click(&mut self, event_loop: &ActiveEventLoop, x: f64, y: f64) {
         let Some(menu) = self.context_menu.take() else {
             return;
         };
@@ -604,6 +676,29 @@ impl App {
         let Some(action) = resolve_context_menu_action(&menu, x, y) else {
             return;
         };
+        match action {
+            MenuAction::SplitHorizontal => {
+                self.split_focused(layout::Orientation::Horizontal);
+                return;
+            }
+            MenuAction::SplitVertical => {
+                self.split_focused(layout::Orientation::Vertical);
+                return;
+            }
+            MenuAction::ClosePane => {
+                self.close_focused_pane(event_loop);
+                return;
+            }
+            MenuAction::NewTab => {
+                self.new_tab();
+                return;
+            }
+            MenuAction::Preferences => {
+                self.open_preferences();
+                return;
+            }
+            MenuAction::Copy | MenuAction::Paste | MenuAction::SelectAll | MenuAction::ClearScrollback => {}
+        }
         let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
             return;
         };
@@ -637,6 +732,11 @@ impl App {
                 pane.vt.clear_scrollback();
                 self.scroll_dirty = true;
             }
+            MenuAction::SplitHorizontal
+            | MenuAction::SplitVertical
+            | MenuAction::ClosePane
+            | MenuAction::NewTab
+            | MenuAction::Preferences => unreachable!(),
         }
     }
 
@@ -1134,6 +1234,7 @@ impl App {
             item_height: menu.item_height,
             items: &menu_labels,
             highlighted: menu.hovered,
+            separator_before: context_menu_separator_index(&menu.actions),
         });
 
         let preferences_labels: Vec<String> = self
@@ -1297,7 +1398,7 @@ impl ApplicationHandler for App {
                     if self.context_menu.is_some() {
                         if state == ElementState::Pressed {
                             let (x, y) = self.mouse_pos;
-                            self.handle_context_menu_click(x, y);
+                            self.handle_context_menu_click(event_loop, x, y);
                         }
                         return;
                     }
@@ -1366,6 +1467,14 @@ impl ApplicationHandler for App {
                     }
                     let has_selection = pane.vt.has_selection();
                     let (x, y) = self.mouse_pos;
+                    let (window_width, window_height) = self
+                        .window
+                        .as_ref()
+                        .map(|window| {
+                            let size = window.inner_size();
+                            (size.width as f32, size.height as f32)
+                        })
+                        .unwrap_or((f32::MAX, f32::MAX));
                     open_or_reposition_context_menu(
                         &mut self.context_menu,
                         x,
@@ -1373,6 +1482,8 @@ impl ApplicationHandler for App {
                         has_selection,
                         self.cell_size.0,
                         self.cell_size.1,
+                        window_width,
+                        window_height,
                     );
                     self.context_menu_dirty = true;
                 }
@@ -1738,19 +1849,8 @@ mod key_event_tests {
 
     #[test]
     fn context_menu_actions_include_copy_only_when_a_selection_is_active() {
-        assert_eq!(
-            context_menu_actions(true),
-            vec![
-                MenuAction::Copy,
-                MenuAction::Paste,
-                MenuAction::SelectAll,
-                MenuAction::ClearScrollback,
-            ]
-        );
-        assert_eq!(
-            context_menu_actions(false),
-            vec![MenuAction::Paste, MenuAction::SelectAll, MenuAction::ClearScrollback]
-        );
+        assert!(context_menu_actions(true).contains(&MenuAction::Copy));
+        assert!(!context_menu_actions(false).contains(&MenuAction::Copy));
     }
 
     #[test]
@@ -1788,7 +1888,7 @@ mod key_event_tests {
 
     #[test]
     fn resolve_context_menu_action_maps_the_hit_index_back_to_the_action() {
-        let menu = build_context_menu(10.0, 20.0, true, 10.0, 10.0);
+        let menu = build_context_menu(10.0, 20.0, true, 10.0, 10.0, 1000.0, 1000.0);
         assert_eq!(menu.actions[0], MenuAction::Copy);
         let item_y = (menu.y + menu.item_height * 0.5) as f64;
         assert_eq!(
@@ -1801,8 +1901,8 @@ mod key_event_tests {
     #[test]
     fn reopening_context_menu_at_a_new_position_replaces_rather_than_stacks() {
         let mut slot: Option<ContextMenu> = None;
-        open_or_reposition_context_menu(&mut slot, 10.0, 10.0, false, 10.0, 20.0);
-        open_or_reposition_context_menu(&mut slot, 80.0, 90.0, false, 10.0, 20.0);
+        open_or_reposition_context_menu(&mut slot, 10.0, 10.0, false, 10.0, 20.0, 1000.0, 1000.0);
+        open_or_reposition_context_menu(&mut slot, 80.0, 90.0, false, 10.0, 20.0, 1000.0, 1000.0);
 
         let menu = slot.expect("menu should be open");
         assert_eq!((menu.x, menu.y), (80.0, 90.0));
@@ -1883,6 +1983,111 @@ mod key_event_tests {
     #[test]
     fn context_menu_width_never_panics_with_no_actions() {
         assert_eq!(context_menu_width(10.0, &[]), 10.0);
+    }
+
+    #[test]
+    fn context_menu_actions_includes_the_pane_group_after_the_edit_group() {
+        let actions = context_menu_actions(true);
+        assert_eq!(
+            actions,
+            vec![
+                MenuAction::Copy,
+                MenuAction::Paste,
+                MenuAction::SelectAll,
+                MenuAction::ClearScrollback,
+                MenuAction::SplitHorizontal,
+                MenuAction::SplitVertical,
+                MenuAction::ClosePane,
+                MenuAction::NewTab,
+                MenuAction::Preferences,
+            ]
+        );
+
+        let actions_without_selection = context_menu_actions(false);
+        assert_eq!(
+            actions_without_selection,
+            vec![
+                MenuAction::Paste,
+                MenuAction::SelectAll,
+                MenuAction::ClearScrollback,
+                MenuAction::SplitHorizontal,
+                MenuAction::SplitVertical,
+                MenuAction::ClosePane,
+                MenuAction::NewTab,
+                MenuAction::Preferences,
+            ]
+        );
+    }
+
+    #[test]
+    fn context_menu_separator_index_sits_right_after_the_edit_group() {
+        let with_selection = context_menu_actions(true);
+        assert_eq!(context_menu_separator_index(&with_selection), Some(4));
+
+        let without_selection = context_menu_actions(false);
+        assert_eq!(context_menu_separator_index(&without_selection), Some(3));
+    }
+
+    #[test]
+    fn context_menu_separator_index_is_none_without_an_edit_group_or_a_pane_group() {
+        assert_eq!(context_menu_separator_index(&[]), None);
+        assert_eq!(context_menu_separator_index(&[MenuAction::Copy]), None);
+        assert_eq!(context_menu_separator_index(&[MenuAction::SplitHorizontal]), None);
+    }
+
+    #[test]
+    fn position_menu_within_bounds_anchors_at_the_click_point_when_it_fits() {
+        assert_eq!(
+            position_menu_within_bounds(10.0, 10.0, 100.0, 50.0, 800.0, 600.0),
+            (10.0, 10.0)
+        );
+    }
+
+    #[test]
+    fn position_menu_within_bounds_flips_horizontally_near_the_right_edge() {
+        assert_eq!(
+            position_menu_within_bounds(750.0, 10.0, 100.0, 50.0, 800.0, 600.0),
+            (650.0, 10.0)
+        );
+    }
+
+    #[test]
+    fn position_menu_within_bounds_flips_vertically_near_the_bottom_edge() {
+        assert_eq!(
+            position_menu_within_bounds(10.0, 580.0, 100.0, 50.0, 800.0, 600.0),
+            (10.0, 530.0)
+        );
+    }
+
+    #[test]
+    fn position_menu_within_bounds_flips_both_axes_near_the_bottom_right_corner() {
+        assert_eq!(
+            position_menu_within_bounds(750.0, 580.0, 100.0, 50.0, 800.0, 600.0),
+            (650.0, 530.0)
+        );
+    }
+
+    #[test]
+    fn position_menu_within_bounds_stays_at_the_top_left_corner() {
+        assert_eq!(
+            position_menu_within_bounds(0.0, 0.0, 100.0, 50.0, 800.0, 600.0),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn position_menu_within_bounds_clamps_to_zero_when_the_menu_is_wider_than_the_window() {
+        assert_eq!(
+            position_menu_within_bounds(500.0, 500.0, 900.0, 700.0, 800.0, 600.0),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn build_context_menu_flips_into_the_window_near_an_edge() {
+        let menu = build_context_menu(750.0, 10.0, false, 10.0, 20.0, 800.0, 600.0);
+        assert!(menu.x + menu.item_width <= 800.0);
+        assert!(menu.x >= 0.0);
     }
 
     #[test]
