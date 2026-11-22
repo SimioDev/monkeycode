@@ -26,6 +26,7 @@ use session::{Pane, Tab};
 /// frame ever gets a chance to render — this bounds that without needing
 /// a channel/thread at all (see the M0 plan's backpressure Review Focus
 /// item).
+const DEFAULT_WINDOW_TITLE: &str = "MonkeyCode";
 const MAX_PTY_READS_PER_TICK: usize = 64;
 const PTY_READ_CHUNK_SIZE: usize = 4096;
 const WAIT_MS: u64 = 10;
@@ -270,14 +271,27 @@ struct TabBar {
     labels: Vec<String>,
 }
 
-fn build_tab_bar(tabs: &[Tab], window_width: f32, cell_width: f32, cell_height: f32) -> TabBar {
+fn tab_label<'a>(tab: &'a Tab, panes: &'a HashMap<PaneId, Pane>) -> &'a str {
+    panes
+        .get(&tab.focused)
+        .and_then(|pane| pane.vt.title())
+        .unwrap_or(tab.name.as_str())
+}
+
+fn build_tab_bar(
+    tabs: &[Tab],
+    panes: &HashMap<PaneId, Pane>,
+    window_width: f32,
+    cell_width: f32,
+    cell_height: f32,
+) -> TabBar {
     TabBar {
         x: 0.0,
         y: 0.0,
         width: window_width,
         height: tab_bar_height(cell_height),
         new_tab_button_width: new_tab_button_width(cell_width),
-        labels: tabs.iter().map(|tab| tab.name.clone()).collect(),
+        labels: tabs.iter().map(|tab| tab_label(tab, panes).to_string()).collect(),
     }
 }
 
@@ -553,6 +567,7 @@ struct App {
     preferences_open: Option<PreferencesOverlay>,
     preferences_dirty: bool,
     clipboard: Option<arboard::Clipboard>,
+    window_title: String,
 }
 
 impl App {
@@ -593,6 +608,7 @@ impl App {
             preferences_open: None,
             preferences_dirty: false,
             clipboard: None,
+            window_title: DEFAULT_WINDOW_TITLE.to_string(),
         }
     }
 
@@ -819,7 +835,7 @@ impl App {
     }
 
     fn handle_tab_bar_click_with_width(&mut self, x: f64, y: f64, width: f32) {
-        let bar = build_tab_bar(&self.tabs, width, self.cell_size.0, self.cell_size.1);
+        let bar = build_tab_bar(&self.tabs, &self.panes, width, self.cell_size.0, self.cell_size.1);
         if tab_bar_new_tab_button_hit_test(&bar, x, y) {
             self.new_tab();
             return;
@@ -1039,8 +1055,29 @@ impl App {
         }
     }
 
+    fn desired_window_title(&self) -> &str {
+        self.tabs
+            .get(self.active_tab)
+            .and_then(|tab| self.panes.get(&tab.focused))
+            .and_then(|pane| pane.vt.title())
+            .unwrap_or(DEFAULT_WINDOW_TITLE)
+    }
+
+    fn sync_window_title(&mut self) {
+        let desired = self.desired_window_title();
+        if desired == self.window_title {
+            return;
+        }
+        let desired = desired.to_string();
+        if let Some(window) = self.window.as_ref() {
+            window.set_title(&desired);
+        }
+        self.window_title = desired;
+    }
+
     fn redraw(&mut self) {
         self.pump_pty();
+        self.sync_window_title();
 
         let Some(renderer) = self.renderer.as_mut() else {
             return;
@@ -1110,7 +1147,13 @@ impl App {
             })
             .collect();
 
-        let tab_bar = build_tab_bar(&self.tabs, size.width as f32, self.cell_size.0, self.cell_size.1);
+        let tab_bar = build_tab_bar(
+            &self.tabs,
+            &self.panes,
+            size.width as f32,
+            self.cell_size.0,
+            self.cell_size.1,
+        );
         let tab_label_refs: Vec<&str> = tab_bar.labels.iter().map(|label| label.as_str()).collect();
         let tab_bar_view = TabBarView {
             x: tab_bar.x,
@@ -1180,7 +1223,7 @@ impl ApplicationHandler for App {
         }
 
         let window_attrs = Window::default_attributes()
-            .with_title("MonkeyCode")
+            .with_title(DEFAULT_WINDOW_TITLE)
             .with_transparent(true)
             .with_window_icon(app_icon())
             .with_name("monkeycode", "monkeycode");
@@ -1831,7 +1874,8 @@ mod key_event_tests {
     fn build_tab_bar_derives_geometry_from_cell_size_and_tab_names() {
         let pane_id = PaneId::new(0);
         let tabs = vec![Tab::single_pane("1", pane_id), Tab::single_pane("2", pane_id)];
-        let bar = build_tab_bar(&tabs, 400.0, 10.0, 10.0);
+        let panes = HashMap::new();
+        let bar = build_tab_bar(&tabs, &panes, 400.0, 10.0, 10.0);
         assert_eq!(bar.width, 400.0);
         assert_eq!(bar.height, tab_bar_height(10.0));
         assert_eq!(bar.new_tab_button_width, new_tab_button_width(10.0));
@@ -2254,6 +2298,47 @@ mod app_wiring_tests {
     }
 
     #[test]
+    fn tab_label_falls_back_to_the_tab_name_when_its_focused_pane_never_set_a_title() {
+        let app = test_app();
+        let tab = &app.tabs[0];
+        assert_eq!(tab_label(tab, &app.panes), "1");
+    }
+
+    #[test]
+    fn tab_label_uses_the_focused_panes_osc_title_once_it_sets_one() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]0;neovim\x07");
+        let tab = &app.tabs[0];
+        assert_eq!(tab_label(tab, &app.panes), "neovim");
+    }
+
+    #[test]
+    fn desired_window_title_defaults_to_the_app_name() {
+        let app = test_app();
+        assert_eq!(app.desired_window_title(), DEFAULT_WINDOW_TITLE);
+    }
+
+    #[test]
+    fn desired_window_title_follows_the_active_tabs_focused_panes_osc_title() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]2;zsh: ~/monkeycode\x07");
+        assert_eq!(app.desired_window_title(), "zsh: ~/monkeycode");
+    }
+
+    #[test]
+    fn sync_window_title_updates_the_cached_title_even_without_a_real_window() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]0;hello\x07");
+
+        app.sync_window_title();
+
+        assert_eq!(app.window_title, "hello");
+    }
+
+    #[test]
     fn handle_tab_bar_click_on_the_new_tab_button_opens_a_tab() {
         let mut app = test_app();
 
@@ -2269,7 +2354,7 @@ mod app_wiring_tests {
         app.new_tab();
         assert_eq!(app.active_tab, 1);
 
-        let bar = build_tab_bar(&app.tabs, WINDOW_W, app.cell_size.0, app.cell_size.1);
+        let bar = build_tab_bar(&app.tabs, &app.panes, WINDOW_W, app.cell_size.0, app.cell_size.1);
         let first_tab_x = (bar.new_tab_button_width + 1.0) as f64;
         app.handle_tab_bar_click_with_width(first_tab_x, 1.0, WINDOW_W);
 
