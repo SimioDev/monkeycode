@@ -304,13 +304,13 @@
 - Modify: `monkeycode/src/main.rs` (UI/atajo para disparar esto, wiring con `Pane::spawn_in`/split de Task 20/39)
 
 **Steps:**
-- [ ] Step 1: confirmar que el pane actual está dentro de un repo git real (vía `git rev-parse --show-toplevel` o similar) antes de ofrecer la acción — si no es un repo git, el ítem de menú no debe aparecer o debe fallar con un mensaje claro, nunca crashear.
-- [ ] Step 2: `git worktree add` real, con el nombre de rama saneado (mismo criterio de `sanitize_profile_name` de Task 38 — nunca permitir path traversal vía el nombre).
-- [ ] Step 3: abrir el split/tab nuevo en el cwd del worktree recién creado.
-- [ ] Step 4: opcional — si se dio una descripción de tarea, tipear el comando `claude -p "..."` en el pane nuevo (vía el mismo mecanismo de `send_input` que ya existe para el socket, reusado internamente).
-- [ ] Step 5: comando de listar worktrees creados así (no borra nada automáticamente).
-- [ ] Step 6: tests — creación de worktree con nombre válido/inválido/ya existente, el cwd del pane nuevo apunta donde corresponde.
-- [ ] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
+- [x] Step 1: confirmar que el pane actual está dentro de un repo git real (vía `git rev-parse --show-toplevel` o similar) antes de ofrecer la acción — si no es un repo git, el ítem de menú no debe aparecer o debe fallar con un mensaje claro, nunca crashear.
+- [x] Step 2: `git worktree add` real, con el nombre de rama saneado (mismo criterio de `sanitize_profile_name` de Task 38 — nunca permitir path traversal vía el nombre).
+- [x] Step 3: abrir el split/tab nuevo en el cwd del worktree recién creado.
+- [x] Step 4: opcional — si se dio una descripción de tarea, tipear el comando `claude -p "..."` en el pane nuevo (vía el mismo mecanismo de `send_input` que ya existe para el socket, reusado internamente).
+- [x] Step 5: comando de listar worktrees creados así (no borra nada automáticamente).
+- [x] Step 6: tests — creación de worktree con nombre válido/inválido/ya existente, el cwd del pane nuevo apunta donde corresponde.
+- [x] Step 7: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, commit.
 - [ ] Step 8: verificación manual (Nestor, pendiente): desde MonkeyCode corriendo en un repo git real, crear un pane de agente nuevo, confirmar que el worktree y la rama existen de verdad y el agente arranca ahí.
 
 **Nota de secuencia:** la más grande y nueva de esta ronda — depende conceptualmente de Task 39 (cwd tracking) y Task 44 (notificación), no de código compartido directo. Candidata a su propia ronda de review dedicada dado que ejecuta comandos reales de git con input del usuario (nombre de rama) — sanitización es no negociable.
