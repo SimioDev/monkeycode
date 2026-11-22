@@ -36,7 +36,10 @@ mod term;
 #[path = "vendored/vi_mode.rs"]
 mod vi_mode;
 
-use event::VoidListener;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use event::{Event, EventListener};
 use grid::Dimensions;
 use grid::Scroll as VendoredScroll;
 use index::{Column, Line, Point, Side};
@@ -162,26 +165,46 @@ fn to_vendored_side(edge: CellEdge) -> Side {
     }
 }
 
+#[derive(Clone, Default)]
+struct TitleSink {
+    title: Rc<RefCell<Option<String>>>,
+}
+
+impl EventListener for TitleSink {
+    fn send_event(&self, event: Event) {
+        match event {
+            Event::Title(title) => *self.title.borrow_mut() = Some(title),
+            Event::ResetTitle => *self.title.borrow_mut() = None,
+            _ => {}
+        }
+    }
+}
+
 /// VT100/xterm engine instance: a grid of cells driven by an ANSI parser.
 pub struct Vt {
-    term: Term<VoidListener>,
+    term: Term<TitleSink>,
     parser: vte::ansi::Processor,
     default_fg: Rgb,
     default_bg: Rgb,
     selection_damaged: bool,
+    title_sink: TitleSink,
+    title: Option<String>,
 }
 
 impl Vt {
     /// Create a new terminal of the given size, blank and in default state.
     pub fn new(rows: u16, cols: u16, default_fg: Rgb, default_bg: Rgb) -> Vt {
         let size = TermSize::new(cols as usize, rows as usize);
-        let term = Term::new(Config::default(), &size, VoidListener);
+        let title_sink = TitleSink::default();
+        let term = Term::new(Config::default(), &size, title_sink.clone());
         Vt {
             term,
             parser: vte::ansi::Processor::new(),
             default_fg,
             default_bg,
             selection_damaged: false,
+            title_sink,
+            title: None,
         }
     }
 
@@ -190,6 +213,11 @@ impl Vt {
     /// state between calls.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
+        self.title = self.title_sink.title.borrow().clone();
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// Read the resolved cell at `(row, col)`. Out-of-range coordinates
