@@ -20,13 +20,13 @@ fn feed_ansi_color_and_utf8() {
     vt.feed(b"A\x1b[31mB\x1b[0mC\xc3\xb1"); // 'A', 'B' rojo, 'C', 'ñ'
     assert_eq!(vt.cell(0, 0).c, 'A');
     assert_eq!(vt.cell(0, 1).c, 'B');
-    // Tango palette red (Terminator/GNOME Terminal default), not a harsh 255/0/0.
+    // Ghostty default palette red, not a harsh 255/0/0.
     assert_eq!(
         vt.cell(0, 1).fg,
         monkeycode_vt::Rgb {
             r: 0xcc,
-            g: 0x00,
-            b: 0x00
+            g: 0x66,
+            b: 0x66
         }
     );
     assert_eq!(vt.cell(0, 2).c, 'C');
@@ -121,6 +121,40 @@ fn cursor_position_tracks_feed_and_newlines() {
     assert_eq!(vt.cursor_position(), Some((0, 2)));
     vt.feed(b"\r\nrow1");
     assert_eq!(vt.cursor_position(), Some((1, 4)));
+}
+
+#[test]
+fn set_default_colors_changes_how_named_fg_and_bg_resolve_on_the_next_cell_read() {
+    let first_fg = monkeycode_vt::Rgb {
+        r: 0x11,
+        g: 0x22,
+        b: 0x33,
+    };
+    let first_bg = monkeycode_vt::Rgb {
+        r: 0xaa,
+        g: 0xbb,
+        b: 0xcc,
+    };
+    let mut vt = monkeycode_vt::Vt::new(1, 5, first_fg, first_bg);
+    vt.feed(b"hi");
+    assert_eq!(vt.cell(0, 0).fg, first_fg);
+    assert_eq!(vt.cell(0, 0).bg, first_bg);
+
+    let second_fg = monkeycode_vt::Rgb {
+        r: 0xff,
+        g: 0xff,
+        b: 0xff,
+    };
+    let second_bg = monkeycode_vt::Rgb {
+        r: 0x28,
+        g: 0x2c,
+        b: 0x34,
+    };
+    vt.set_default_colors(second_fg, second_bg);
+    assert_eq!(vt.cell(0, 0).fg, second_fg);
+    assert_eq!(vt.cell(0, 0).bg, second_bg);
+    assert_eq!(vt.cell(0, 1).fg, second_fg);
+    assert_eq!(vt.cell(0, 1).bg, second_bg);
 }
 
 #[test]
