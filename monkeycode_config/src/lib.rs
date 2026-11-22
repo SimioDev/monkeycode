@@ -1,4 +1,5 @@
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use monkeycode_vt::Rgb;
@@ -226,7 +227,16 @@ impl Config {
             .unwrap_or_else(|| "monkeycode.toml".to_string());
         let tmp_path = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
 
-        if let Err(err) = std::fs::write(&tmp_path, text.as_bytes()) {
+        let write_result = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .and_then(|mut file| {
+                use std::io::Write;
+                file.write_all(text.as_bytes())
+            });
+        if let Err(err) = write_result {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(err);
         }

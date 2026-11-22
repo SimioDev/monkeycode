@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
-use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::pty::{ForkptyResult, Winsize, forkpty};
 use nix::sys::signal::{SigHandler, Signal, kill, signal};
 use nix::unistd::{Pid, execvpe};
@@ -44,6 +44,7 @@ impl Pty {
             }
             ForkptyResult::Parent { child, master } => {
                 set_nonblocking(&master)?;
+                set_cloexec(&master)?;
                 Ok(Pty {
                     master: File::from(master),
                     child_pid: child,
@@ -132,6 +133,14 @@ fn set_nonblocking(fd: impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
+fn set_cloexec(fd: impl AsFd) -> io::Result<()> {
+    let flags = fcntl(fd.as_fd(), FcntlArg::F_GETFD).map_err(io::Error::from)?;
+    let mut fdflags = FdFlag::from_bits_truncate(flags);
+    fdflags.insert(FdFlag::FD_CLOEXEC);
+    fcntl(fd.as_fd(), FcntlArg::F_SETFD(fdflags)).map_err(io::Error::from)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +213,15 @@ mod tests {
         let value_with_nul = OsString::from_vec(vec![b'a', 0x00, b'b']);
         let result = env_pair_to_cstring(&OsString::from("FOO"), &value_with_nul);
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn spawned_pty_master_fd_has_cloexec_set() {
+        let pty = Pty::spawn(24, 80).unwrap();
+        let flags = fcntl(pty.master.as_fd(), FcntlArg::F_GETFD).unwrap();
+        assert!(
+            FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC),
+            "a pane's pty master fd must not survive into another pane's exec'd shell"
+        );
     }
 }
