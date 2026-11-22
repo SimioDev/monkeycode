@@ -5,12 +5,13 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::pty::{ForkptyResult, Winsize, forkpty};
 use nix::sys::signal::{SigHandler, Signal, kill, signal};
-use nix::unistd::{Pid, execvpe};
+use nix::unistd::{Pid, chdir, execvpe};
 
 pub struct Pty {
     master: File,
@@ -20,6 +21,16 @@ pub struct Pty {
 
 impl Pty {
     pub fn spawn(rows: u16, cols: u16) -> io::Result<Pty> {
+        Pty::spawn_in_dir(rows, cols, None)
+    }
+
+    /// Same as `spawn`, but the shell's current directory is set to `cwd`
+    /// before it execs. `cwd: None` behaves exactly like `spawn` (inherits
+    /// this process's own cwd, no `chdir` call at all). A `cwd: Some(path)`
+    /// that does not exist (or is not a directory) falls back to `$HOME`;
+    /// if that is unusable too, it is silently dropped and the shell starts
+    /// wherever it would have without this call — never a hard failure.
+    pub fn spawn_in_dir(rows: u16, cols: u16, cwd: Option<&Path>) -> io::Result<Pty> {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
         let shell_cstring =
             CString::new(shell).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -31,11 +42,15 @@ impl Pty {
             ws_ypixel: 0,
         };
         let child_envp = build_child_envp();
+        let cwd_cstring = resolve_spawn_cwd(cwd);
 
         match unsafe { forkpty(&winsize, None) }.map_err(io::Error::from)? {
             ForkptyResult::Child => {
                 unsafe {
                     let _ = signal(Signal::SIGPIPE, SigHandler::SigDfl);
+                }
+                if let Some(dir) = cwd_cstring.as_deref() {
+                    let _ = chdir(dir);
                 }
                 let _ = execvpe(&shell_cstring, &args, &child_envp);
                 unsafe {
@@ -88,6 +103,20 @@ impl Pty {
             None
         }
     }
+}
+
+fn resolve_spawn_cwd(cwd: Option<&Path>) -> Option<CString> {
+    let requested = cwd?;
+    let candidate = if requested.is_dir() {
+        requested.to_path_buf()
+    } else {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        if !home.is_dir() {
+            return None;
+        }
+        home
+    };
+    CString::new(candidate.as_os_str().as_bytes().to_vec()).ok()
 }
 
 const SCRUB_ENV_PREFIXES: [&str; 4] = ["TERMINATOR_", "KITTY_", "WEZTERM_", "ALACRITTY_"];
