@@ -348,6 +348,58 @@ pub struct Renderer<'window> {
 }
 
 impl<'window> Renderer<'window> {
+    fn shade_color(c: egui::Color32, delta: i16) -> egui::Color32 {
+        let adjust = |v: u8| -> u8 { (i16::from(v) + delta).clamp(0, 255) as u8 };
+        egui::Color32::from_rgb(adjust(c.r()), adjust(c.g()), adjust(c.b()))
+    }
+
+    fn build_egui_style(config: &monkeycode_config::Config) -> egui::Style {
+        let bg = egui::Color32::from_rgb(
+            config.colors.background.r,
+            config.colors.background.g,
+            config.colors.background.b,
+        );
+        let fg = egui::Color32::from_rgb(
+            config.colors.foreground.r,
+            config.colors.foreground.g,
+            config.colors.foreground.b,
+        );
+        let accent = egui::Color32::from_rgb(
+            config.colors.focus_border_color.r,
+            config.colors.focus_border_color.g,
+            config.colors.focus_border_color.b,
+        );
+
+        let mut visuals = egui::Visuals::dark();
+        visuals.window_fill = bg;
+        visuals.panel_fill = bg;
+        visuals.extreme_bg_color = Self::shade_color(bg, -14);
+        visuals.faint_bg_color = Self::shade_color(bg, 10);
+        visuals.override_text_color = Some(fg);
+        visuals.selection.bg_fill = accent.gamma_multiply(0.55);
+        visuals.selection.stroke = egui::Stroke::new(1.0, fg);
+        visuals.hyperlink_color = accent;
+        visuals.window_corner_radius = egui::CornerRadius::same(10);
+        visuals.menu_corner_radius = egui::CornerRadius::same(8);
+        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+        visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+        visuals.widgets.open.corner_radius = egui::CornerRadius::same(6);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, accent);
+
+        let spacing = egui::Spacing {
+            item_spacing: egui::vec2(10.0, 10.0),
+            window_margin: egui::Margin::same(14),
+            button_padding: egui::vec2(10.0, 6.0),
+            indent: 18.0,
+            ..Default::default()
+        };
+
+        egui::Style { visuals, spacing, ..Default::default() }
+    }
+
     pub fn new(
         window: &'window winit::window::Window,
         config: &monkeycode_config::Config,
@@ -461,6 +513,9 @@ impl<'window> Renderer<'window> {
         });
 
         let egui_ctx = egui::Context::default();
+        let egui_style = Self::build_egui_style(config);
+        egui_ctx.set_style_of(egui::Theme::Dark, egui_style.clone());
+        egui_ctx.set_style_of(egui::Theme::Light, egui_style);
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -3834,6 +3889,29 @@ mod tests {
     fn should_skip_resize_only_when_requested_size_matches_current() {
         assert!(Renderer::should_skip_resize((800, 600), (800, 600)));
         assert!(!Renderer::should_skip_resize((800, 600), (640, 480)));
+    }
+
+    #[test]
+    fn build_egui_style_matches_the_configured_terminal_colors() {
+        let mut config = monkeycode_config::Config::default();
+        config.colors.background = monkeycode_vt::Rgb { r: 10, g: 20, b: 30 };
+        config.colors.foreground = monkeycode_vt::Rgb { r: 200, g: 210, b: 220 };
+        config.colors.focus_border_color = monkeycode_vt::Rgb { r: 255, g: 0, b: 0 };
+
+        let style = Renderer::build_egui_style(&config);
+
+        assert_eq!(style.visuals.window_fill, egui::Color32::from_rgb(10, 20, 30));
+        assert_eq!(style.visuals.panel_fill, egui::Color32::from_rgb(10, 20, 30));
+        assert_eq!(style.visuals.override_text_color, Some(egui::Color32::from_rgb(200, 210, 220)));
+        assert_eq!(style.visuals.hyperlink_color, egui::Color32::from_rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn shade_color_clamps_instead_of_wrapping_at_the_edges() {
+        let white = egui::Color32::from_rgb(250, 250, 250);
+        let black = egui::Color32::from_rgb(5, 5, 5);
+        assert_eq!(Renderer::shade_color(white, 50), egui::Color32::from_rgb(255, 255, 255));
+        assert_eq!(Renderer::shade_color(black, -50), egui::Color32::from_rgb(0, 0, 0));
     }
 
     #[test]
