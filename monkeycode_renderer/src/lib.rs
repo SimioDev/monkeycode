@@ -1162,7 +1162,7 @@ impl<'window> Renderer<'window> {
                 Some(monkeycode_vt::CursorShape::Block) | None => {}
             }
 
-            if cell.wide_spacer || cell.hidden {
+            if cell.wide_spacer || cell.hidden || cell.c == ' ' {
                 continue;
             }
 
@@ -2353,6 +2353,58 @@ mod tests {
 
         assert!(row.glyphs.is_empty());
         assert_eq!(row.bg.len(), 2);
+    }
+
+    #[test]
+    fn build_row_never_looks_up_a_glyph_for_a_space_regardless_of_style() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells = vec![
+            monkeycode_vt::Cell { c: ' ', bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell { c: ' ', bold: true, bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell { c: ' ', italic: true, bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell {
+                c: ' ',
+                bold: true,
+                italic: true,
+                bg: default_bg,
+                ..monkeycode_vt::Cell::default()
+            },
+        ];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            4,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+            0.0,
+            0.0,
+        );
+
+        assert!(row.glyphs.is_empty());
+        assert!(
+            glyph_cache.entries.is_empty(),
+            "a space in any bold/italic combination must never trigger font lookup or the \
+             expensive font-wide fallback scan, since no font ever has visible ink for it"
+        );
     }
 
     #[test]
