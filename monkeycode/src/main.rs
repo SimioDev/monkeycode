@@ -4,6 +4,7 @@ mod kitty_keyboard;
 mod layout;
 mod saved_layouts;
 mod session;
+mod tab_bar;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{Icon, Window, WindowId};
 
 use monkeycode_config::{Config, KeyAction, KeyCombo};
-use monkeycode_renderer::{PanelView, Renderer, TabBarView, distribute_tab_widths};
+use monkeycode_renderer::{PanelView, Renderer, TabBarView};
 use monkeycode_vt::{
     AgentStatus, Block, Cell, CellEdge, Scroll, SelectionKind, KITTY_FLAG_REPORT_EVENT_TYPES,
 };
@@ -29,6 +30,7 @@ use control_socket::{ControlRequest, ControlSocketServer};
 use kitty_keyboard::{KittyEventType, kitty_key_event_to_bytes};
 use layout::{PaneId, PixelRect, compute_rects, inset_rect};
 use session::{Pane, Tab};
+use tab_bar::{build_tab_bar, tab_bar_height, tab_bar_new_tab_button_hit_test, tab_bar_tab_hit_test};
 
 struct ControlSubscription {
     pane_id: PaneId,
@@ -613,98 +615,6 @@ fn resolve_context_menu_action(menu: &ContextMenu, mouse_x: f64, mouse_y: f64) -
         mouse_y,
     )?;
     menu.actions.get(index).copied()
-}
-
-const TAB_HEIGHT_SCALE: f32 = 1.8;
-const NEW_TAB_BUTTON_WIDTH_SCALE: f32 = 2.0;
-
-fn tab_bar_height(cell_height: f32) -> f32 {
-    cell_height * TAB_HEIGHT_SCALE
-}
-
-fn new_tab_button_width(cell_width: f32) -> f32 {
-    cell_width * NEW_TAB_BUTTON_WIDTH_SCALE
-}
-
-fn tab_label_width(cell_width: f32, label: &str) -> f32 {
-    label.chars().count() as f32 * cell_width + cell_width
-}
-
-const MIN_TAB_WIDTH_SCALE: f32 = 6.0;
-
-fn min_tab_width(cell_width: f32) -> f32 {
-    cell_width * MIN_TAB_WIDTH_SCALE
-}
-
-struct TabBar {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    new_tab_button_width: f32,
-    labels: Vec<String>,
-    widths: Vec<f32>,
-}
-
-fn tab_label<'a>(tab: &'a Tab, panes: &'a HashMap<PaneId, Pane>) -> &'a str {
-    panes
-        .get(&tab.focused)
-        .and_then(|pane| pane.vt.title())
-        .unwrap_or(tab.name.as_str())
-}
-
-fn build_tab_bar(
-    tabs: &[Tab],
-    panes: &HashMap<PaneId, Pane>,
-    window_width: f32,
-    cell_width: f32,
-    cell_height: f32,
-) -> TabBar {
-    let labels: Vec<String> = tabs.iter().map(|tab| tab_label(tab, panes).to_string()).collect();
-    let button_width = new_tab_button_width(cell_width);
-    let available_width = (window_width - button_width).max(0.0);
-    let natural_widths: Vec<f32> = labels.iter().map(|label| tab_label_width(cell_width, label)).collect();
-    let widths = distribute_tab_widths(available_width, &natural_widths, min_tab_width(cell_width));
-    TabBar {
-        x: 0.0,
-        y: 0.0,
-        width: window_width,
-        height: tab_bar_height(cell_height),
-        new_tab_button_width: button_width,
-        labels,
-        widths,
-    }
-}
-
-fn tab_bar_new_tab_button_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> bool {
-    let mx = mouse_x as f32;
-    let my = mouse_y as f32;
-    if !mx.is_finite() || !my.is_finite() {
-        return false;
-    }
-    mx >= bar.x
-        && mx < bar.x + bar.new_tab_button_width
-        && my >= bar.y
-        && my < bar.y + bar.height
-}
-
-fn tab_bar_tab_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> Option<usize> {
-    let mx = mouse_x as f32;
-    let my = mouse_y as f32;
-    if !mx.is_finite() || !my.is_finite() {
-        return None;
-    }
-    if my < bar.y || my >= bar.y + bar.height {
-        return None;
-    }
-    let mut cursor = bar.x + bar.new_tab_button_width;
-    for (index, width) in bar.widths.iter().enumerate() {
-        if mx >= cursor && mx < cursor + width {
-            return Some(index);
-        }
-        cursor += width;
-    }
-    None
 }
 
 fn key_combo_from_event(modifiers: ModifiersState, key: &Key) -> Option<KeyCombo> {
@@ -3494,89 +3404,6 @@ mod key_event_tests {
         assert_eq!(width, expected_chars * 10.0 + 10.0);
     }
 
-    fn sample_tab_bar() -> TabBar {
-        TabBar {
-            x: 0.0,
-            y: 0.0,
-            width: 400.0,
-            height: 20.0,
-            new_tab_button_width: 20.0,
-            labels: vec!["1".to_string(), "2".to_string()],
-            widths: vec![150.0, 150.0],
-        }
-    }
-
-    #[test]
-    fn build_tab_bar_derives_geometry_from_cell_size_and_tab_names() {
-        let pane_id = PaneId::new(0);
-        let tabs = vec![Tab::single_pane("1", pane_id), Tab::single_pane("2", pane_id)];
-        let panes = HashMap::new();
-        let bar = build_tab_bar(&tabs, &panes, 400.0, 10.0, 10.0);
-        assert_eq!(bar.width, 400.0);
-        assert_eq!(bar.height, tab_bar_height(10.0));
-        assert_eq!(bar.new_tab_button_width, new_tab_button_width(10.0));
-        assert_eq!(bar.labels, vec!["1".to_string(), "2".to_string()]);
-        assert_eq!(bar.widths.len(), bar.labels.len());
-        assert!(bar.widths.iter().sum::<f32>() <= bar.width - bar.new_tab_button_width + 0.01);
-    }
-
-    #[test]
-    fn build_tab_bar_splits_the_available_width_evenly_between_two_comfortable_tabs() {
-        let pane_id = PaneId::new(0);
-        let long_label = "c".repeat(19);
-        let tabs =
-            vec![Tab::single_pane(long_label.as_str(), pane_id), Tab::single_pane(long_label.as_str(), pane_id)];
-        let panes = HashMap::new();
-        let bar = build_tab_bar(&tabs, &panes, 400.0, 10.0, 10.0);
-        assert_eq!(bar.widths.len(), 2);
-        assert_eq!(bar.widths[0], bar.widths[1]);
-        assert_eq!(bar.widths[0], (bar.width - bar.new_tab_button_width) / 2.0);
-    }
-
-    #[test]
-    fn build_tab_bar_does_not_stretch_tabs_with_short_labels_past_their_natural_width() {
-        let pane_id = PaneId::new(0);
-        let label = "a".repeat(10);
-        let tabs = vec![Tab::single_pane(label.as_str(), pane_id), Tab::single_pane(label.as_str(), pane_id)];
-        let panes = HashMap::new();
-        let bar = build_tab_bar(&tabs, &panes, 4000.0, 10.0, 10.0);
-        let natural = tab_label_width(10.0, &label);
-        assert_eq!(bar.widths[0], natural);
-        assert_eq!(bar.widths[1], natural);
-    }
-
-    #[test]
-    fn new_tab_button_hit_test_finds_clicks_inside_its_rect_only() {
-        let bar = sample_tab_bar();
-        assert!(tab_bar_new_tab_button_hit_test(&bar, 5.0, 5.0));
-        assert!(!tab_bar_new_tab_button_hit_test(&bar, 25.0, 5.0));
-        assert!(!tab_bar_new_tab_button_hit_test(&bar, 5.0, 25.0));
-    }
-
-    #[test]
-    fn new_tab_button_hit_test_never_panics_on_non_finite_input() {
-        let bar = sample_tab_bar();
-        assert!(!tab_bar_new_tab_button_hit_test(&bar, f64::NAN, f64::NAN));
-    }
-
-    #[test]
-    fn tab_bar_tab_hit_test_finds_the_tab_after_the_new_tab_button() {
-        let bar = sample_tab_bar();
-        let first_tab_width = bar.widths[0] as f64;
-        assert_eq!(tab_bar_tab_hit_test(&bar, bar.new_tab_button_width as f64 + 1.0, 5.0), Some(0));
-        assert_eq!(
-            tab_bar_tab_hit_test(&bar, bar.new_tab_button_width as f64 + first_tab_width + 1.0, 5.0),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn tab_bar_tab_hit_test_returns_none_outside_the_bar_or_past_the_last_tab() {
-        let bar = sample_tab_bar();
-        assert_eq!(tab_bar_tab_hit_test(&bar, 5.0, 100.0), None);
-        assert_eq!(tab_bar_tab_hit_test(&bar, 390.0, 5.0), None);
-    }
-
     #[test]
     fn context_menu_width_never_panics_with_no_actions() {
         assert_eq!(context_menu_width(10.0, &[]), 10.0);
@@ -3998,7 +3825,7 @@ mod app_wiring_tests {
     fn tab_label_falls_back_to_the_tab_name_when_its_focused_pane_never_set_a_title() {
         let app = test_app();
         let tab = &app.tabs[0];
-        assert_eq!(tab_label(tab, &app.panes), "1");
+        assert_eq!(crate::tab_bar::tab_label(tab, &app.panes), "1");
     }
 
     #[test]
@@ -4007,7 +3834,7 @@ mod app_wiring_tests {
         let pane_id = app.tabs[0].focused;
         app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]0;neovim\x07");
         let tab = &app.tabs[0];
-        assert_eq!(tab_label(tab, &app.panes), "neovim");
+        assert_eq!(crate::tab_bar::tab_label(tab, &app.panes), "neovim");
     }
 
     #[test]
