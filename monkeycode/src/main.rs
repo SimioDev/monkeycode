@@ -132,6 +132,10 @@ fn ctrl_click_url_to_open(clickable_urls_enabled: bool, url_at_point: Option<Str
     if clickable_urls_enabled { url_at_point } else { None }
 }
 
+fn cell_is_in_hovered_url_span(row: u16, col: u16, span: Option<(u16, u16, u16)>) -> bool {
+    span.is_some_and(|(hovered_row, start_col, end_col)| row == hovered_row && col >= start_col && col < end_col)
+}
+
 fn notify_agent_status_change(pane_title: Option<&str>, status: AgentStatus) {
     let title = pane_title.unwrap_or("Pane");
     let body = format!("{title} is now {}", agent_status_label(status));
@@ -987,6 +991,8 @@ struct App {
     modifiers: ModifiersState,
     scale_factor: f64,
     mouse_pos: (f64, f64),
+    hovered_url: Option<(PaneId, u16, u16, u16)>,
+    url_hover_dirty: bool,
     context_menu: Option<ContextMenu>,
     context_menu_dirty: bool,
     preferences_open: bool,
@@ -1049,6 +1055,8 @@ impl App {
             modifiers: ModifiersState::empty(),
             scale_factor: 1.0,
             mouse_pos: (0.0, 0.0),
+            hovered_url: None,
+            url_hover_dirty: false,
             context_menu: None,
             context_menu_dirty: false,
             preferences_open: false,
@@ -1917,6 +1925,36 @@ impl App {
         Some((content_rect.x as f64, content_rect.y as f64))
     }
 
+    fn compute_hovered_url_span(&self, x: f64, y: f64) -> Option<(PaneId, u16, u16, u16)> {
+        if !self.modifiers.control_key() || !self.config.features.clickable_urls {
+            return None;
+        }
+        let window = self.window.as_ref()?;
+        let size = window.inner_size();
+        let (origin_x, origin_y) = self.focused_pane_content_origin(size.width as f32, size.height as f32)?;
+        let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused)?;
+        let pane = self.panes.get(&pane_id)?;
+        let (row, col, _) = pixel_to_cell(x - origin_x, y - origin_y, self.cell_size, pane.rows, pane.cols);
+        let (start, end) = pane.vt.url_span_at(row, col)?;
+        Some((pane_id, row, start, end))
+    }
+
+    fn update_hovered_url(&mut self, x: f64, y: f64) {
+        let new_hover = self.compute_hovered_url_span(x, y);
+        if new_hover != self.hovered_url {
+            if let Some(window) = self.window.as_ref() {
+                let icon = if new_hover.is_some() {
+                    winit::window::CursorIcon::Pointer
+                } else {
+                    winit::window::CursorIcon::Default
+                };
+                window.set_cursor(icon);
+            }
+            self.hovered_url = new_hover;
+            self.url_hover_dirty = true;
+        }
+    }
+
     fn pane_id_at(&self, x: f64, y: f64, width: f32, height: f32) -> Option<PaneId> {
         let rects = self.pane_rects_for_active_tab(width, height);
         layout::hit_test_pane(&rects, x as f32, y as f32)
@@ -2582,6 +2620,11 @@ impl App {
                 None => false,
             };
 
+            let hovered_url_span = self
+                .hovered_url
+                .filter(|(hovered_pane, ..)| hovered_pane == pane_id)
+                .map(|(_, row, start, end)| (row, start, end));
+
             let mut cells: Vec<Cell> = Vec::with_capacity(pane.rows as usize * pane.cols as usize);
             for row in 0..pane.rows {
                 for col in 0..pane.cols {
@@ -2599,6 +2642,9 @@ impl App {
                         } else {
                             SEARCH_MATCH_BACKGROUND
                         };
+                    }
+                    if cell_is_in_hovered_url_span(row, col, hovered_url_span) {
+                        cell.underline = true;
                     }
                     cells.push(cell);
                 }
@@ -2826,6 +2872,8 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+                let (x, y) = self.mouse_pos;
+                self.update_hovered_url(x, y);
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale_factor = scale_factor;
@@ -2865,6 +2913,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
+                self.update_hovered_url(position.x, position.y);
                 if let Some(menu) = self.context_menu.as_mut() {
                     let hovered = context_menu_hit_test(
                         menu.x,
@@ -3131,6 +3180,7 @@ impl ApplicationHandler for App {
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
         let search_dirty = std::mem::take(&mut self.search_dirty);
         let layout_dirty = std::mem::take(&mut self.layout_dirty);
+        let url_hover_dirty = std::mem::take(&mut self.url_hover_dirty);
         let now = Instant::now();
         let bell_flash_pending = self
             .panes
@@ -3144,6 +3194,7 @@ impl ApplicationHandler for App {
             || preferences_dirty
             || search_dirty
             || layout_dirty
+            || url_hover_dirty
             || bell_flash_pending)
             && let Some(window) = self.window.as_ref()
         {
@@ -3476,6 +3527,26 @@ mod key_event_tests {
     fn ctrl_click_url_to_open_is_none_when_there_is_no_url_regardless_of_the_feature() {
         assert_eq!(ctrl_click_url_to_open(true, None), None);
         assert_eq!(ctrl_click_url_to_open(false, None), None);
+    }
+
+    #[test]
+    fn cell_is_in_hovered_url_span_is_false_with_no_hover() {
+        assert!(!cell_is_in_hovered_url_span(0, 5, None));
+    }
+
+    #[test]
+    fn cell_is_in_hovered_url_span_matches_cells_inside_the_span_on_the_right_row() {
+        let span = Some((2, 5, 10));
+        assert!(!cell_is_in_hovered_url_span(2, 4, span));
+        assert!(cell_is_in_hovered_url_span(2, 5, span));
+        assert!(cell_is_in_hovered_url_span(2, 9, span));
+        assert!(!cell_is_in_hovered_url_span(2, 10, span));
+    }
+
+    #[test]
+    fn cell_is_in_hovered_url_span_ignores_matching_columns_on_a_different_row() {
+        let span = Some((2, 5, 10));
+        assert!(!cell_is_in_hovered_url_span(3, 7, span));
     }
 
     #[test]

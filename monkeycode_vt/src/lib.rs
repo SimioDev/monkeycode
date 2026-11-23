@@ -1392,7 +1392,7 @@ impl Vt {
         self.events.bell.replace(false)
     }
 
-    pub fn url_at(&self, row: u16, col: u16) -> Option<String> {
+    fn screen_line_text(&self, row: u16) -> Option<String> {
         let (screen_lines, cols) = {
             let grid = self.term.grid();
             (grid.screen_lines(), grid.columns())
@@ -1405,7 +1405,18 @@ impl Vt {
             let cell = self.cell(row, c);
             line.push(if cell.wide_spacer { ' ' } else { cell.c });
         }
+        Some(line)
+    }
+
+    pub fn url_at(&self, row: u16, col: u16) -> Option<String> {
+        let line = self.screen_line_text(row)?;
         url_in_text(&line, col as usize)
+    }
+
+    pub fn url_span_at(&self, row: u16, col: u16) -> Option<(u16, u16)> {
+        let line = self.screen_line_text(row)?;
+        let (start, end) = url_span_in_text(&line, col as usize)?;
+        Some((start as u16, end as u16))
     }
 
     fn compute_search_matches(&self, pattern: &str) -> Vec<SearchMatch> {
@@ -1552,6 +1563,13 @@ fn url_in_text(text: &str, col: usize) -> Option<String> {
         .into_iter()
         .find(|(start, end, _)| col >= *start && col < *end)
         .map(|(_, _, url)| url)
+}
+
+fn url_span_in_text(text: &str, col: usize) -> Option<(usize, usize)> {
+    find_url_matches(text)
+        .into_iter()
+        .find(|(start, end, _)| col >= *start && col < *end)
+        .map(|(start, end, _)| (start, end))
 }
 
 fn char_fold(c: char) -> char {
@@ -1768,6 +1786,30 @@ mod url_detection_tests {
         assert_eq!(url_in_text("😀😀😀 https://example.com 🎉", 100), None);
         let _ = url_in_text("https://exámple.com", 0);
         let _ = url_in_text(&"a".repeat(10_000), 9_999);
+    }
+
+    #[test]
+    fn url_span_in_text_returns_the_exact_start_and_end_column() {
+        let text = "check out https://example.com/path for details";
+        let start = text.find("https").unwrap();
+        let end = start + "https://example.com/path".len();
+        assert_eq!(url_span_in_text(text, start), Some((start, end)));
+        assert_eq!(url_span_in_text(text, start + 5), Some((start, end)));
+    }
+
+    #[test]
+    fn url_span_in_text_returns_none_outside_any_match() {
+        assert_eq!(url_span_in_text("hello world", 2), None);
+    }
+
+    #[test]
+    fn vt_url_span_at_matches_the_url_the_pane_actually_displays() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"see https://example.com please");
+        let start = "see ".len();
+        let end = start + "https://example.com".len();
+        assert_eq!(vt.url_span_at(0, start as u16), Some((start as u16, end as u16)));
+        assert_eq!(vt.url_span_at(0, 0), None);
     }
 }
 
