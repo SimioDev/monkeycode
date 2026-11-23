@@ -217,19 +217,6 @@ const DIVIDER_EPSILON_PX: f32 = 0.5;
 pub const CONTENT_PADDING_PX: f32 = 4.0;
 const FOCUS_BORDER_THICKNESS_PX: f32 = 2.0;
 
-const TAB_BAR_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0x1a,
-    g: 0x1a,
-    b: 0x1a,
-};
-const TAB_ACTIVE_BACKGROUND: monkeycode_vt::Rgb = MENU_HIGHLIGHT_BACKGROUND;
-const TAB_TEXT: monkeycode_vt::Rgb = MENU_TEXT;
-const NEW_TAB_BUTTON_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0x3a,
-    g: 0x3a,
-    b: 0x3a,
-};
-
 fn compute_dividers(
     panels: &[(f32, f32, f32, f32)],
     surface_width: f32,
@@ -326,6 +313,7 @@ pub struct Renderer<'window> {
     background_opacity: f32,
     premultiplied_alpha: bool,
     default_bg: monkeycode_vt::Rgb,
+    default_fg: monkeycode_vt::Rgb,
     cell_width: f32,
     cell_height: f32,
     baseline: f32,
@@ -560,6 +548,7 @@ impl<'window> Renderer<'window> {
             background_opacity,
             premultiplied_alpha,
             default_bg: bg,
+            default_fg: fg,
             cell_width,
             cell_height,
             baseline,
@@ -832,6 +821,23 @@ impl<'window> Renderer<'window> {
             [ndc_x0, ndc_y_top],
             [ndc_x1 - ndc_x0, ndc_y_bottom - ndc_y_top],
         )
+    }
+
+    fn shade_rgb(rgb: monkeycode_vt::Rgb, delta: i16) -> monkeycode_vt::Rgb {
+        let adjust = |v: u8| -> u8 { (i16::from(v) + delta).clamp(0, 255) as u8 };
+        monkeycode_vt::Rgb { r: adjust(rgb.r), g: adjust(rgb.g), b: adjust(rgb.b) }
+    }
+
+    fn blend_rgb(base: monkeycode_vt::Rgb, accent: monkeycode_vt::Rgb, accent_weight: f32) -> monkeycode_vt::Rgb {
+        let weight = accent_weight.clamp(0.0, 1.0);
+        let mix = |b: u8, a: u8| -> u8 {
+            (b as f32 * (1.0 - weight) + a as f32 * weight).round().clamp(0.0, 255.0) as u8
+        };
+        monkeycode_vt::Rgb {
+            r: mix(base.r, accent.r),
+            g: mix(base.g, accent.g),
+            b: mix(base.b, accent.b),
+        }
     }
 
     fn rgb_to_color(rgb: monkeycode_vt::Rgb, alpha: f32, premultiply: bool) -> [f32; 4] {
@@ -1426,6 +1432,7 @@ impl<'window> Renderer<'window> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn build_tab_bar_render(
         glyph_cache: &mut GlyphCache,
         font_system: &mut glyphon::FontSystem,
@@ -1438,6 +1445,9 @@ impl<'window> Renderer<'window> {
         premultiplied_alpha: bool,
         surface_width: f32,
         surface_height: f32,
+        default_bg: monkeycode_vt::Rgb,
+        default_fg: monkeycode_vt::Rgb,
+        accent: monkeycode_vt::Rgb,
         tab_bar: &TabBarView<'_>,
     ) -> (Vec<QuadInstance>, Vec<glyphon::CustomGlyph>) {
         let mut bg = Vec::new();
@@ -1446,6 +1456,10 @@ impl<'window> Renderer<'window> {
         if tab_bar.width <= 0.0 || tab_bar.height <= 0.0 {
             return (bg, glyphs);
         }
+
+        let bar_background = Self::shade_rgb(default_bg, -8);
+        let button_background = Self::shade_rgb(default_bg, -16);
+        let active_tab_background = Self::blend_rgb(default_bg, accent, 0.3);
 
         let (strip_offset, strip_size) = Self::pixel_rect_to_ndc(
             tab_bar.x,
@@ -1458,7 +1472,7 @@ impl<'window> Renderer<'window> {
         bg.push(QuadInstance {
             ndc_offset: strip_offset,
             ndc_size: strip_size,
-            color: Self::rgb_to_color(TAB_BAR_BACKGROUND, 1.0, premultiplied_alpha),
+            color: Self::rgb_to_color(bar_background, 1.0, premultiplied_alpha),
         });
 
         let button_width = tab_bar.new_tab_button_width.max(0.0);
@@ -1474,7 +1488,7 @@ impl<'window> Renderer<'window> {
             bg.push(QuadInstance {
                 ndc_offset: button_offset,
                 ndc_size: button_size,
-                color: Self::rgb_to_color(NEW_TAB_BUTTON_BACKGROUND, 1.0, premultiplied_alpha),
+                color: Self::rgb_to_color(button_background, 1.0, premultiplied_alpha),
             });
 
             let text_top = tab_bar.y + (tab_bar.height - cell_height).max(0.0) / 2.0;
@@ -1489,7 +1503,7 @@ impl<'window> Renderer<'window> {
                     top: pen_y_baseline - entry.top as f32,
                     width: entry.width as f32,
                     height: entry.height as f32,
-                    color: Some(glyphon::Color::rgb(TAB_TEXT.r, TAB_TEXT.g, TAB_TEXT.b)),
+                    color: Some(glyphon::Color::rgb(default_fg.r, default_fg.g, default_fg.b)),
                     snap_to_physical_pixel: true,
                     metadata: 0,
                 });
@@ -1514,7 +1528,7 @@ impl<'window> Renderer<'window> {
                 bg.push(QuadInstance {
                     ndc_offset: tab_offset,
                     ndc_size: tab_size,
-                    color: Self::rgb_to_color(TAB_ACTIVE_BACKGROUND, 1.0, premultiplied_alpha),
+                    color: Self::rgb_to_color(active_tab_background, 1.0, premultiplied_alpha),
                 });
             }
 
@@ -1533,7 +1547,7 @@ impl<'window> Renderer<'window> {
                         top: pen_y_baseline - entry.top as f32,
                         width: entry.width as f32,
                         height: entry.height as f32,
-                        color: Some(glyphon::Color::rgb(TAB_TEXT.r, TAB_TEXT.g, TAB_TEXT.b)),
+                        color: Some(glyphon::Color::rgb(default_fg.r, default_fg.g, default_fg.b)),
                         snap_to_physical_pixel: true,
                         metadata: 0,
                     };
@@ -1886,6 +1900,9 @@ impl<'window> Renderer<'window> {
                 self.premultiplied_alpha,
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
+                self.default_bg,
+                self.default_fg,
+                self.focus_border_color,
                 tab_bar,
             );
             bg_instances.extend(tab_bar_bg);
@@ -4857,12 +4874,67 @@ mod tests {
             false,
             400.0,
             20.0,
+            monkeycode_vt::Rgb { r: 0, g: 0, b: 0 },
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            monkeycode_vt::Rgb { r: 128, g: 128, b: 128 },
             &tab_bar,
         );
 
         // strip background + new-tab-button background + 1 active-tab highlight.
         assert_eq!(bg.len(), 3);
         assert!(!glyphs.is_empty());
+    }
+
+    #[test]
+    fn build_tab_bar_render_derives_its_colors_from_the_theme_not_fixed_constants() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let labels = ["1", "2"];
+        let tab_bar = TabBarView {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 20.0,
+            new_tab_button_width: 20.0,
+            labels: &labels,
+            widths: &[20.0, 20.0],
+            active: 1,
+        };
+
+        let default_bg = monkeycode_vt::Rgb { r: 10, g: 20, b: 30 };
+        let accent = monkeycode_vt::Rgb { r: 255, g: 0, b: 0 };
+
+        let (bg, _) = Renderer::build_tab_bar_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            false,
+            400.0,
+            20.0,
+            default_bg,
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            accent,
+            &tab_bar,
+        );
+
+        let strip_color = bg[0].color;
+        let active_tab_color = bg[2].color;
+        // The strip is a shade of default_bg (near-black), the active tab blends
+        // in the accent (red), so it must end up with far more red than the strip.
+        assert!(strip_color[0] < 0.1, "strip should stay close to the dark bg: {strip_color:?}");
+        assert!(
+            active_tab_color[0] > strip_color[0] + 0.1,
+            "active tab should visibly blend the accent color in: {active_tab_color:?} vs {strip_color:?}"
+        );
     }
 
     #[test]
@@ -4897,6 +4969,9 @@ mod tests {
             false,
             400.0,
             20.0,
+            monkeycode_vt::Rgb { r: 0, g: 0, b: 0 },
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            monkeycode_vt::Rgb { r: 128, g: 128, b: 128 },
             &tab_bar,
         );
 
@@ -4936,6 +5011,9 @@ mod tests {
             false,
             400.0,
             20.0,
+            monkeycode_vt::Rgb { r: 0, g: 0, b: 0 },
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            monkeycode_vt::Rgb { r: 128, g: 128, b: 128 },
             &tab_bar,
         );
 
@@ -4988,6 +5066,9 @@ mod tests {
             false,
             400.0,
             20.0,
+            monkeycode_vt::Rgb { r: 0, g: 0, b: 0 },
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            monkeycode_vt::Rgb { r: 128, g: 128, b: 128 },
             &tab_bar,
         );
 
