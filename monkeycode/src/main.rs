@@ -993,6 +993,7 @@ struct App {
     mouse_pos: (f64, f64),
     hovered_url: Option<(PaneId, u16, u16, u16)>,
     url_hover_dirty: bool,
+    url_hover_force_damage_panes: Vec<PaneId>,
     context_menu: Option<ContextMenu>,
     context_menu_dirty: bool,
     preferences_open: bool,
@@ -1057,6 +1058,7 @@ impl App {
             mouse_pos: (0.0, 0.0),
             hovered_url: None,
             url_hover_dirty: false,
+            url_hover_force_damage_panes: Vec::new(),
             context_menu: None,
             context_menu_dirty: false,
             preferences_open: false,
@@ -1950,6 +1952,12 @@ impl App {
                 };
                 window.set_cursor(icon);
             }
+            if let Some((pane_id, ..)) = self.hovered_url {
+                self.url_hover_force_damage_panes.push(pane_id);
+            }
+            if let Some((pane_id, ..)) = new_hover {
+                self.url_hover_force_damage_panes.push(pane_id);
+            }
             self.hovered_url = new_hover;
             self.url_hover_dirty = true;
         }
@@ -2585,6 +2593,7 @@ impl App {
         pane_ids.sort();
 
         let selection_background = self.config.colors.selection_background;
+        let hover_force_damage_panes = std::mem::take(&mut self.url_hover_force_damage_panes);
         let mut panel_cells: Vec<PanelRenderData> = Vec::with_capacity(pane_ids.len());
         for pane_id in &pane_ids {
             let Some(rect) = rects.get(pane_id).copied() else {
@@ -2594,7 +2603,12 @@ impl App {
                 continue;
             };
 
-            let damage = pane.vt.damaged_lines();
+            let real_damage = pane.vt.damaged_lines();
+            let damage = if hover_force_damage_panes.contains(pane_id) {
+                monkeycode_vt::Damage::Full
+            } else {
+                real_damage
+            };
             let cursor_pos = if pane.vt.cursor_visible() {
                 pane.vt.cursor_position()
             } else {
