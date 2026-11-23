@@ -1331,6 +1331,11 @@ impl App {
                     egui::CentralPanel::default().show(ui, |ui| {
                         match section {
                             PreferencesSection::Global => {
+                                ui.heading("Global");
+                                ui.label("Font, transparency, and the colors MonkeyCode draws with.");
+                                ui.add_space(8.0);
+
+                                ui.label(egui::RichText::new("Font").strong());
                                 ui.add(
                                     egui::Slider::new(
                                         &mut font_size,
@@ -1343,6 +1348,11 @@ impl App {
                                     egui::Slider::new(&mut opacity, 0.0..=1.0)
                                         .text("Background opacity"),
                                 );
+
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.label(egui::RichText::new("Colors").strong());
                                 ui.horizontal(|ui| {
                                     ui.label("Foreground");
                                     ui.color_edit_button_srgb(&mut foreground);
