@@ -799,6 +799,23 @@ impl<'window> Renderer<'window> {
         }
     }
 
+    const SHADE_DITHER_ORDER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+    fn shade_block_quads(density_of_16: u8, cell_width: f32, cell_height: f32) -> Vec<(f32, f32, f32, f32)> {
+        let sub_w = cell_width / 4.0;
+        let sub_h = cell_height / 4.0;
+        Self::SHADE_DITHER_ORDER
+            .iter()
+            .enumerate()
+            .filter(|&(_, &order)| order < density_of_16)
+            .map(|(index, _)| {
+                let row = (index / 4) as f32;
+                let col = (index % 4) as f32;
+                (col * sub_w, row * sub_h, sub_w, sub_h)
+            })
+            .collect()
+    }
+
     fn box_drawing_quads(c: char, cell_width: f32, cell_height: f32) -> Option<Vec<(f32, f32, f32, f32)>> {
         let stroke = (cell_width.min(cell_height) * 0.14).max(1.0);
         let half_stroke = stroke / 2.0;
@@ -830,11 +847,21 @@ impl<'window> Renderer<'window> {
             '\u{2534}' | '\u{253B}' => vec![h_full, v_up],
             '\u{253C}' | '\u{254B}' => vec![h_full, v_full],
             '\u{2580}' => vec![(0.0, 0.0, cell_width, cy)],
-            '\u{2584}' => vec![(0.0, cy, cell_width, cell_height - cy)],
-            '\u{2588}' => vec![(0.0, 0.0, cell_width, cell_height)],
-            '\u{258C}' => vec![(0.0, 0.0, cx, cell_height)],
-            '\u{2590}' => vec![(cx, 0.0, cell_width - cx, cell_height)],
-            '\u{258E}' => vec![(0.0, 0.0, cell_width / 4.0, cell_height)],
+            '\u{2581}'..='\u{2588}' => {
+                let eighths = (c as u32 - 0x2580) as f32;
+                let height = cell_height * eighths / 8.0;
+                vec![(0.0, cell_height - height, cell_width, height)]
+            }
+            '\u{2589}'..='\u{258F}' => {
+                let eighths = 8.0 - (c as u32 - 0x2588) as f32;
+                vec![(0.0, 0.0, cell_width * eighths / 8.0, cell_height)]
+            }
+            '\u{2590}' => vec![(cell_width / 2.0, 0.0, cell_width / 2.0, cell_height)],
+            '\u{2591}' => Self::shade_block_quads(4, cell_width, cell_height),
+            '\u{2592}' => Self::shade_block_quads(8, cell_width, cell_height),
+            '\u{2593}' => Self::shade_block_quads(12, cell_width, cell_height),
+            '\u{2594}' => vec![(0.0, 0.0, cell_width, cell_height / 8.0)],
+            '\u{2595}' => vec![(cell_width * 7.0 / 8.0, 0.0, cell_width / 8.0, cell_height)],
             '\u{2596}' => vec![ll],
             '\u{2597}' => vec![lr],
             '\u{2598}' => vec![ul],
@@ -2306,6 +2333,59 @@ mod tests {
         let quads =
             Renderer::box_drawing_quads('\u{2588}', 8.0, 18.0).expect("U+2588 should draw a quad");
         assert_eq!(quads, vec![(0.0, 0.0, 8.0, 18.0)]);
+    }
+
+    #[test]
+    fn box_drawing_quads_lower_eighth_blocks_scale_from_the_bottom() {
+        let (w, h) = (8.0, 16.0);
+        let one_eighth = Renderer::box_drawing_quads('\u{2581}', w, h).unwrap();
+        assert_eq!(one_eighth, vec![(0.0, h - h / 8.0, w, h / 8.0)]);
+
+        let seven_eighths = Renderer::box_drawing_quads('\u{2587}', w, h).unwrap();
+        assert_eq!(seven_eighths, vec![(0.0, h / 8.0, w, h * 7.0 / 8.0)]);
+    }
+
+    #[test]
+    fn box_drawing_quads_left_eighth_blocks_scale_from_the_left() {
+        let (w, h) = (8.0, 16.0);
+        let seven_eighths = Renderer::box_drawing_quads('\u{2589}', w, h).unwrap();
+        assert_eq!(seven_eighths, vec![(0.0, 0.0, w * 7.0 / 8.0, h)]);
+
+        let one_eighth = Renderer::box_drawing_quads('\u{258F}', w, h).unwrap();
+        assert_eq!(one_eighth, vec![(0.0, 0.0, w / 8.0, h)]);
+    }
+
+    #[test]
+    fn box_drawing_quads_right_half_block_is_right_aligned_not_left() {
+        let quads = Renderer::box_drawing_quads('\u{2590}', 8.0, 16.0).unwrap();
+        assert_eq!(quads, vec![(4.0, 0.0, 4.0, 16.0)]);
+    }
+
+    #[test]
+    fn box_drawing_quads_upper_and_right_one_eighth_blocks() {
+        let (w, h) = (8.0, 16.0);
+        assert_eq!(
+            Renderer::box_drawing_quads('\u{2594}', w, h).unwrap(),
+            vec![(0.0, 0.0, w, h / 8.0)]
+        );
+        assert_eq!(
+            Renderer::box_drawing_quads('\u{2595}', w, h).unwrap(),
+            vec![(w * 7.0 / 8.0, 0.0, w / 8.0, h)]
+        );
+    }
+
+    #[test]
+    fn box_drawing_quads_shade_blocks_fill_increasing_density_with_sixteenths() {
+        let (w, h) = (8.0, 16.0);
+        let light = Renderer::box_drawing_quads('\u{2591}', w, h).unwrap();
+        let medium = Renderer::box_drawing_quads('\u{2592}', w, h).unwrap();
+        let dark = Renderer::box_drawing_quads('\u{2593}', w, h).unwrap();
+        assert_eq!(light.len(), 4);
+        assert_eq!(medium.len(), 8);
+        assert_eq!(dark.len(), 12);
+
+        let light_area: f32 = light.iter().map(|&(_, _, qw, qh)| qw * qh).sum();
+        assert!((light_area - w * h / 4.0).abs() < 0.01);
     }
 
     #[test]
