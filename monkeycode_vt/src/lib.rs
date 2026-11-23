@@ -922,11 +922,17 @@ fn apply_kitty_event_to_stack(stack: &mut Vec<u8>, pending_writes: &mut Vec<u8>,
     }
 }
 
+const TITLE_MAX_CHARS: usize = 256;
+
+fn sanitize_title(title: &str) -> String {
+    title.chars().filter(|c| !c.is_control()).take(TITLE_MAX_CHARS).collect()
+}
+
 impl EventListener for TermEventSink {
     fn send_event(&self, event: Event) {
         match event {
             Event::Bell => self.bell.set(true),
-            Event::Title(title) => *self.title.borrow_mut() = Some(title),
+            Event::Title(title) => *self.title.borrow_mut() = Some(sanitize_title(&title)),
             Event::ResetTitle => *self.title.borrow_mut() = None,
             _ => {}
         }
@@ -1762,6 +1768,34 @@ mod url_detection_tests {
         assert_eq!(url_in_text("😀😀😀 https://example.com 🎉", 100), None);
         let _ = url_in_text("https://exámple.com", 0);
         let _ = url_in_text(&"a".repeat(10_000), 9_999);
+    }
+}
+
+#[cfg(test)]
+mod title_sanitization_tests {
+    use super::*;
+
+    #[test]
+    fn strips_control_characters_from_a_title() {
+        assert_eq!(sanitize_title("line one\nrm -rf /\r\ttab"), "line onerm -rf /tab");
+    }
+
+    #[test]
+    fn caps_a_title_at_the_maximum_character_count() {
+        let long = "a".repeat(TITLE_MAX_CHARS + 50);
+        assert_eq!(sanitize_title(&long).chars().count(), TITLE_MAX_CHARS);
+    }
+
+    #[test]
+    fn leaves_an_ordinary_title_untouched() {
+        assert_eq!(sanitize_title("zsh: ~/monkeycode"), "zsh: ~/monkeycode");
+    }
+
+    #[test]
+    fn an_osc_title_with_embedded_control_characters_is_sanitized_end_to_end() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"\x1b]0;evil\ntitle\x07");
+        assert_eq!(vt.title(), Some("eviltitle"));
     }
 }
 
