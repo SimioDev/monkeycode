@@ -8,6 +8,7 @@ use crate::session::{Pane, Tab};
 const TAB_HEIGHT_SCALE: f32 = 1.8;
 const NEW_TAB_BUTTON_WIDTH_SCALE: f32 = 2.0;
 const MIN_TAB_WIDTH_SCALE: f32 = 6.0;
+const CLOSE_BUTTON_WIDTH_SCALE: f32 = 1.8;
 
 pub(crate) fn tab_bar_height(cell_height: f32) -> f32 {
     cell_height * TAB_HEIGHT_SCALE
@@ -17,8 +18,12 @@ fn new_tab_button_width(cell_width: f32) -> f32 {
     cell_width * NEW_TAB_BUTTON_WIDTH_SCALE
 }
 
+pub(crate) fn close_button_width(cell_width: f32) -> f32 {
+    cell_width * CLOSE_BUTTON_WIDTH_SCALE
+}
+
 fn tab_label_width(cell_width: f32, label: &str) -> f32 {
-    label.chars().count() as f32 * cell_width + cell_width
+    label.chars().count() as f32 * cell_width + cell_width + close_button_width(cell_width)
 }
 
 fn min_tab_width(cell_width: f32) -> f32 {
@@ -94,6 +99,18 @@ pub(crate) fn tab_bar_tab_hit_test(bar: &TabBar, mouse_x: f64, mouse_y: f64) -> 
         cursor += width;
     }
     None
+}
+
+pub(crate) fn tab_bar_close_button_hit_test(bar: &TabBar, cell_width: f32, mouse_x: f64, mouse_y: f64) -> Option<usize> {
+    let index = tab_bar_tab_hit_test(bar, mouse_x, mouse_y)?;
+    let tab_width = bar.widths[index];
+    let btn_width = close_button_width(cell_width).min(tab_width);
+    let mut cursor = bar.x + bar.new_tab_button_width;
+    for width in &bar.widths[..index] {
+        cursor += width;
+    }
+    let btn_x = cursor + tab_width - btn_width;
+    (mouse_x as f32 >= btn_x).then_some(index)
 }
 
 #[cfg(test)]
@@ -181,5 +198,29 @@ mod tab_bar_tests {
         let bar = sample_tab_bar();
         assert_eq!(tab_bar_tab_hit_test(&bar, 5.0, 100.0), None);
         assert_eq!(tab_bar_tab_hit_test(&bar, 390.0, 5.0), None);
+    }
+
+    #[test]
+    fn close_button_hit_test_finds_the_right_edge_of_the_tab_it_belongs_to() {
+        let bar = sample_tab_bar();
+        let cell_width = 10.0;
+        let btn_width = close_button_width(cell_width);
+        let first_tab_right = bar.new_tab_button_width as f64 + bar.widths[0] as f64;
+        assert_eq!(
+            tab_bar_close_button_hit_test(&bar, cell_width, first_tab_right - btn_width as f64 + 1.0, 5.0),
+            Some(0)
+        );
+        assert_eq!(tab_bar_close_button_hit_test(&bar, cell_width, first_tab_right - 1.0, 5.0), Some(0));
+    }
+
+    #[test]
+    fn close_button_hit_test_returns_none_outside_the_close_button_region() {
+        let bar = sample_tab_bar();
+        let cell_width = 10.0;
+        assert_eq!(
+            tab_bar_close_button_hit_test(&bar, cell_width, bar.new_tab_button_width as f64 + 1.0, 5.0),
+            None
+        );
+        assert_eq!(tab_bar_close_button_hit_test(&bar, cell_width, 5.0, 100.0), None);
     }
 }

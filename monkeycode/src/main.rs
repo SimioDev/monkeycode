@@ -35,7 +35,10 @@ use control_socket::{ControlRequest, ControlSocketServer};
 use kitty_keyboard::{KittyEventType, kitty_key_event_to_bytes};
 use layout::{PaneId, PixelRect, compute_rects, inset_rect};
 use session::{Pane, Tab};
-use tab_bar::{build_tab_bar, tab_bar_height, tab_bar_new_tab_button_hit_test, tab_bar_tab_hit_test};
+use tab_bar::{
+    build_tab_bar, close_button_width, tab_bar_close_button_hit_test, tab_bar_height,
+    tab_bar_new_tab_button_hit_test, tab_bar_tab_hit_test,
+};
 
 struct ControlSubscription {
     pane_id: PaneId,
@@ -1557,12 +1560,30 @@ impl App {
             self.new_tab();
             return;
         }
+        if let Some(index) = tab_bar_close_button_hit_test(&bar, self.cell_size.0, x, y) {
+            self.close_tab(index);
+            return;
+        }
         if let Some(index) = tab_bar_tab_hit_test(&bar, x, y)
             && index != self.active_tab
         {
             self.active_tab = index;
             self.layout_dirty = true;
         }
+    }
+
+    fn close_tab(&mut self, tab_index: usize) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        for pane_id in tab.panes.clone() {
+            self.panes.remove(&pane_id);
+        }
+        self.tabs.remove(tab_index);
+        if !self.tabs.is_empty() {
+            self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        }
+        self.layout_dirty = true;
     }
 
     fn handle_tab_bar_click(&mut self, x: f64, y: f64) {
@@ -2277,6 +2298,7 @@ impl App {
             width: tab_bar.width,
             height: tab_bar.height,
             new_tab_button_width: tab_bar.new_tab_button_width,
+            close_button_width: close_button_width(self.cell_size.0),
             labels: &tab_label_refs,
             widths: &tab_bar.widths,
             active: self.active_tab,
@@ -3514,6 +3536,48 @@ mod app_wiring_tests {
         app.handle_tab_bar_click_with_width(first_tab_x, 1.0, WINDOW_W);
 
         assert_eq!(app.active_tab, 0);
+    }
+
+    #[test]
+    fn close_tab_removes_the_tab_and_its_panes() {
+        let mut app = test_app();
+        app.new_tab();
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.panes.len(), 2);
+
+        app.close_tab(0);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.panes.len(), 1);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.tabs[0].name, "2");
+    }
+
+    #[test]
+    fn close_tab_clamps_the_active_tab_when_closing_the_last_one() {
+        let mut app = test_app();
+        app.new_tab();
+        assert_eq!(app.active_tab, 1);
+
+        app.close_tab(1);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.active_tab, 0);
+    }
+
+    #[test]
+    fn handle_tab_bar_click_on_the_close_button_closes_that_tab_instead_of_activating_it() {
+        let mut app = test_app();
+        app.new_tab();
+        assert_eq!(app.tabs.len(), 2);
+
+        let bar = build_tab_bar(&app.tabs, &app.panes, WINDOW_W, app.cell_size.0, app.cell_size.1);
+        let first_tab_right = bar.new_tab_button_width as f64 + bar.widths[0] as f64;
+        let close_x = first_tab_right - 1.0;
+        app.handle_tab_bar_click_with_width(close_x, 1.0, WINDOW_W);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].name, "2");
     }
 
     #[test]

@@ -75,6 +75,7 @@ pub struct TabBarView<'a> {
     pub width: f32,
     pub height: f32,
     pub new_tab_button_width: f32,
+    pub close_button_width: f32,
     pub labels: &'a [&'a str],
     pub widths: &'a [f32],
     pub active: usize,
@@ -1552,6 +1553,7 @@ impl<'window> Renderer<'window> {
         }
 
         let text_padding = cell_width * 0.5;
+        let close_button_width = tab_bar.close_button_width.max(0.0);
         let mut tab_x = tab_bar.x + button_width;
 
         for (i, label) in tab_bar.labels.iter().enumerate() {
@@ -1575,8 +1577,13 @@ impl<'window> Renderer<'window> {
 
             let text_top = tab_bar.y + (tab_bar.height - cell_height).max(0.0) / 2.0;
             let pen_y_baseline = text_top + baseline;
-            let mut pen_x = tab_x + text_padding;
             let tab_rect = (tab_x, tab_bar.y, tab_width, tab_bar.height);
+
+            let btn_width = close_button_width.min(tab_width);
+            let label_area_width = (tab_width - btn_width).max(0.0);
+            let label_pixel_width = label.chars().count() as f32 * cell_width;
+            let centered_start = tab_x + ((label_area_width - label_pixel_width) / 2.0).max(text_padding);
+            let mut pen_x = centered_start;
 
             for c in label.chars() {
                 if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs, f32::MAX, f32::MAX)
@@ -1597,6 +1604,29 @@ impl<'window> Renderer<'window> {
                     }
                 }
                 pen_x += cell_width;
+            }
+
+            if btn_width > 0.0 {
+                let btn_x = tab_x + tab_width - btn_width;
+                let pen_x = btn_x + (btn_width - cell_width).max(0.0) / 2.0;
+                if let Some(id) =
+                    Self::glyph_id_for_char(glyph_cache, '×', font_system, swash_cache, metrics, attrs, f32::MAX, f32::MAX)
+                    && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
+                {
+                    let glyph = glyphon::CustomGlyph {
+                        id,
+                        left: pen_x + entry.left as f32,
+                        top: pen_y_baseline - entry.top as f32,
+                        width: entry.width as f32,
+                        height: entry.height as f32,
+                        color: Some(glyphon::Color::rgb(default_fg.r, default_fg.g, default_fg.b)),
+                        snap_to_physical_pixel: true,
+                        metadata: 0,
+                    };
+                    if Self::rect_fully_within(Self::glyph_pixel_rect(&glyph), tab_rect) {
+                        glyphs.push(glyph);
+                    }
+                }
             }
 
             tab_x += tab_width;
@@ -5046,6 +5076,7 @@ mod tests {
             width: 400.0,
             height: 20.0,
             new_tab_button_width: 20.0,
+            close_button_width: 0.0,
             labels: &labels,
             widths: &[20.0, 20.0],
             active: 1,
@@ -5075,6 +5106,56 @@ mod tests {
     }
 
     #[test]
+    fn build_tab_bar_render_centers_the_label_left_of_the_close_button_glyph() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let labels = ["1"];
+        let tab_bar = TabBarView {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 20.0,
+            new_tab_button_width: 0.0,
+            close_button_width: 18.0,
+            labels: &labels,
+            widths: &[100.0],
+            active: 0,
+        };
+
+        let (_, glyphs) = Renderer::build_tab_bar_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            false,
+            400.0,
+            20.0,
+            monkeycode_vt::Rgb { r: 0, g: 0, b: 0 },
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            monkeycode_vt::Rgb { r: 128, g: 128, b: 128 },
+            &tab_bar,
+        );
+
+        assert_eq!(glyphs.len(), 2, "expected the label glyph and the close-button glyph: {glyphs:?}");
+        let label_glyph = glyphs.iter().min_by(|a, b| a.left.partial_cmp(&b.left).unwrap()).unwrap();
+        let close_glyph = glyphs.iter().max_by(|a, b| a.left.partial_cmp(&b.left).unwrap()).unwrap();
+
+        // A left-aligned layout would put the label near x=5; centered in the
+        // 82px left of the close button, it should sit much further right.
+        assert!(label_glyph.left > 20.0, "label should be centered, not left-aligned: {:?}", label_glyph.left);
+        // The close button glyph must stay inside its own reserved region on the right.
+        assert!(close_glyph.left >= 82.0, "close glyph should be inside the reserved right-hand region: {:?}", close_glyph.left);
+    }
+
+    #[test]
     fn build_tab_bar_render_derives_its_colors_from_the_theme_not_fixed_constants() {
         let mut font_system = glyphon::FontSystem::new();
         let metrics = glyphon::Metrics::new(16.0, 20.0);
@@ -5089,6 +5170,7 @@ mod tests {
             width: 400.0,
             height: 20.0,
             new_tab_button_width: 20.0,
+            close_button_width: 0.0,
             labels: &labels,
             widths: &[20.0, 20.0],
             active: 1,
@@ -5141,6 +5223,7 @@ mod tests {
             width: 0.0,
             height: 0.0,
             new_tab_button_width: 0.0,
+            close_button_width: 0.0,
             labels: &labels,
             widths: &[],
             active: 0,
@@ -5183,6 +5266,7 @@ mod tests {
             width: 40.0,
             height: 20.0,
             new_tab_button_width: 0.0,
+            close_button_width: 0.0,
             labels: &labels,
             widths: &[20.0, 20.0],
             active: 0,
@@ -5238,6 +5322,7 @@ mod tests {
             width: min_width * tab_count as f32,
             height: 20.0,
             new_tab_button_width: 0.0,
+            close_button_width: 0.0,
             labels: &label_refs,
             widths: &widths,
             active: 0,
