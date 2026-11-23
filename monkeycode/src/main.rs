@@ -956,6 +956,7 @@ fn alt_arrow_direction(named: &NamedKey) -> Option<layout::Direction> {
 }
 
 type PanelRenderData = (
+    u64,
     PixelRect,
     Vec<Cell>,
     u16,
@@ -2648,6 +2649,7 @@ impl App {
             let agent_status =
                 agent_status_for_panel(self.config.features.agent_status_indicator, pane.vt.agent_status());
             panel_cells.push((
+                pane_id.raw(),
                 rect,
                 cells,
                 pane.rows,
@@ -2666,6 +2668,7 @@ impl App {
             .iter()
             .map(
                 |(
+                    pane_id_raw,
                     rect,
                     cells,
                     rows,
@@ -2678,6 +2681,7 @@ impl App {
                     agent_status,
                 )| {
                     PanelView {
+                        pane_id: *pane_id_raw,
                         x: rect.x,
                         y: rect.y,
                         width: rect.width,

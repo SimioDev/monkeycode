@@ -73,6 +73,7 @@ fn agent_status_color(status: monkeycode_vt::AgentStatus) -> monkeycode_vt::Rgb 
 }
 
 pub struct PanelView<'a> {
+    pub pane_id: u64,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -171,6 +172,7 @@ pub struct RowRender {
 
 #[derive(Default, Clone)]
 struct PanelCache {
+    pane_id: Option<u64>,
     rows: Vec<RowRender>,
     grid_size: (u16, u16),
     rect: (f32, f32, f32, f32),
@@ -1537,13 +1539,16 @@ impl<'window> Renderer<'window> {
             .filter(|&(r, c, _)| (r as usize) < rows_usize && (c as usize) < cols_usize);
         let rect = (panel.x, panel.y, panel.width, panel.height);
 
-        let panel_resized =
-            surface_resized || cache.grid_size != (panel.rows, panel.cols) || cache.rect != rect;
+        let panel_resized = surface_resized
+            || cache.grid_size != (panel.rows, panel.cols)
+            || cache.rect != rect
+            || cache.pane_id != Some(panel.pane_id);
         if panel_resized {
             cache.rows = vec![RowRender::default(); rows_usize];
             cache.grid_size = (panel.rows, panel.cols);
             cache.rect = rect;
             cache.prev_cursor = None;
+            cache.pane_id = Some(panel.pane_id);
         }
 
         let mut dirty_rows = vec![panel_resized; rows_usize];
@@ -4457,6 +4462,98 @@ mod tests {
         assert_eq!(row_b.glyphs.len(), 3);
         assert!(row_a.glyphs.iter().all(|g| g.left < 400.0));
         assert!(row_b.glyphs.iter().all(|g| g.left >= 400.0));
+    }
+
+    #[test]
+    fn render_panel_into_cache_rebuilds_when_a_different_pane_reuses_the_same_rect_and_grid() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+        let mut cache = PanelCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells_a: Vec<monkeycode_vt::Cell> = "AB"
+            .chars()
+            .map(|c| monkeycode_vt::Cell { c, bg: default_bg, ..monkeycode_vt::Cell::default() })
+            .collect();
+        let cells_x: Vec<monkeycode_vt::Cell> = "XY"
+            .chars()
+            .map(|c| monkeycode_vt::Cell { c, bg: default_bg, ..monkeycode_vt::Cell::default() })
+            .collect();
+
+        let panel_a = PanelView {
+            pane_id: 1,
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+            cells: &cells_a,
+            rows: 1,
+            cols: 2,
+            cursor: None,
+            damage: monkeycode_vt::Damage::Full,
+            bell_flash: false,
+            external_input_flash: false,
+            focused: true,
+            agent_status: None,
+        };
+        Renderer::render_panel_into_cache(
+            &panel_a,
+            &mut cache,
+            false,
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+        );
+        let glyph_id_for_a = cache.rows[0].glyphs[0].id;
+
+        // Same rect, same grid, no reported damage: this is exactly the
+        // scenario a tab switch between two same-size single-pane tabs
+        // produces. Only `pane_id` differs.
+        let panel_x = PanelView {
+            pane_id: 2,
+            cells: &cells_x,
+            damage: monkeycode_vt::Damage::Partial(Vec::new()),
+            ..panel_a
+        };
+        Renderer::render_panel_into_cache(
+            &panel_x,
+            &mut cache,
+            false,
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+        );
+
+        assert_eq!(cache.pane_id, Some(2));
+        let glyph_id_for_x = cache.rows[0].glyphs[0].id;
+        assert_ne!(
+            glyph_id_for_a, glyph_id_for_x,
+            "switching to a different pane at the same rect/grid must rebuild the row instead \
+             of keeping the previous pane's cached glyphs"
+        );
     }
 
     #[test]
