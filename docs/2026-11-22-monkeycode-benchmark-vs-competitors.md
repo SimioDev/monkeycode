@@ -86,14 +86,14 @@ Lectura: en régimen estable (warm cache, el caso normal frame a frame) construi
 
 ### `monkeycode_vt::Vt::feed` — parsear bytes VT100/ANSI
 
-Corrido con `cargo bench -p monkeycode_vt` bajo carga alta de la máquina (2 agentes de auditoría corriendo en paralelo, load average 16-30) — números con ruido real, no limpios:
+Corrido con `cargo bench -p monkeycode_vt` en reposo real (`uptime` load average 1.21, sin agentes concurrentes):
 
 | caso | tiempo (10000 iteraciones del patrón) | throughput |
 |---|---|---|
-| `plain_text` | ~49.3-50.3 ms | ~39.7-40.5 MiB/s |
-| `dense_sgr_git_diff` (muchos códigos de color, como un `git diff`) | ~67.7-69.8 ms | ~28.6-29.6 MiB/s |
+| `plain_text` | 53.4-53.8 ms | 37.2-37.4 MiB/s |
+| `dense_sgr_git_diff` (muchos códigos de color, como un `git diff`) | 66.4-67.5 ms | 29.6-30.1 MiB/s |
 
-Esto casi duplicó el throughput de la primera medición de la sesión (~17-18 MiB/s) después de activar `lto = true, codegen-units = 1` en el perfil `release`. Pendiente: re-correr en reposo real (sin agentes concurrentes) para un número limpio — esta tabla ya refleja contención real de CPU, no solo el motor.
+Esto más que duplica el throughput de la primera medición de la sesión (~17-18 MiB/s) después de activar `lto = true, codegen-units = 1` en el perfil `release`. Una medición anterior tomada con 2 agentes de auditoría corriendo en paralelo (load average 16-30) había dado números ligeramente más optimistas (~40/~29 MiB/s) por ruido de contención — esta tabla es la limpia, de referencia.
 
 ## Qué falta para un benchmark más completo
 
