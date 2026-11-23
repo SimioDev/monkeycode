@@ -3,26 +3,6 @@ use std::collections::HashSet;
 use std::fmt;
 
 const GENERIC_MONOSPACE_FAMILY: &str = "monospace";
-const MENU_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0x22,
-    g: 0x22,
-    b: 0x22,
-};
-const MENU_HIGHLIGHT_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0x5a,
-    g: 0x5a,
-    b: 0x5a,
-};
-const MENU_TEXT: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0xee,
-    g: 0xee,
-    b: 0xec,
-};
-const MENU_BORDER_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
-    r: 0x3a,
-    g: 0x3a,
-    b: 0x3a,
-};
 const MENU_BORDER_THICKNESS_PX: f32 = 1.0;
 const BELL_FLASH_COLOR: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
     r: 0xff,
@@ -1326,6 +1306,7 @@ impl<'window> Renderer<'window> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn build_context_menu_render(
         glyph_cache: &mut GlyphCache,
         font_system: &mut glyphon::FontSystem,
@@ -1338,6 +1319,9 @@ impl<'window> Renderer<'window> {
         premultiplied_alpha: bool,
         surface_width: f32,
         surface_height: f32,
+        default_bg: monkeycode_vt::Rgb,
+        default_fg: monkeycode_vt::Rgb,
+        accent: monkeycode_vt::Rgb,
         menu: &ContextMenuView<'_>,
     ) -> (Vec<QuadInstance>, Vec<glyphon::CustomGlyph>) {
         let mut bg = Vec::new();
@@ -1347,13 +1331,17 @@ impl<'window> Renderer<'window> {
             return (bg, glyphs);
         }
 
+        let menu_background = Self::shade_rgb(default_bg, 10);
+        let menu_border = Self::shade_rgb(default_bg, -20);
+        let highlight_background = Self::blend_rgb(menu_background, accent, 0.3);
+
         let total_height = menu.item_height * menu.items.len() as f32;
         let (border_offset, border_size) =
             Self::pixel_rect_to_ndc(menu.x, menu.y, menu.width, total_height, surface_width, surface_height);
         bg.push(QuadInstance {
             ndc_offset: border_offset,
             ndc_size: border_size,
-            color: Self::rgb_to_color(MENU_BORDER_COLOR, 1.0, premultiplied_alpha),
+            color: Self::rgb_to_color(menu_border, 1.0, premultiplied_alpha),
         });
 
         let inner_x = menu.x + MENU_BORDER_THICKNESS_PX;
@@ -1365,7 +1353,7 @@ impl<'window> Renderer<'window> {
         bg.push(QuadInstance {
             ndc_offset: menu_offset,
             ndc_size: menu_size,
-            color: Self::rgb_to_color(MENU_BACKGROUND, 1.0, premultiplied_alpha),
+            color: Self::rgb_to_color(menu_background, 1.0, premultiplied_alpha),
         });
 
         let text_padding = cell_width * 0.75;
@@ -1385,7 +1373,7 @@ impl<'window> Renderer<'window> {
                 bg.push(QuadInstance {
                     ndc_offset: item_offset,
                     ndc_size: item_size,
-                    color: Self::rgb_to_color(MENU_HIGHLIGHT_BACKGROUND, 1.0, premultiplied_alpha),
+                    color: Self::rgb_to_color(highlight_background, 1.0, premultiplied_alpha),
                 });
             }
 
@@ -1401,7 +1389,7 @@ impl<'window> Renderer<'window> {
                 bg.push(QuadInstance {
                     ndc_offset: sep_offset,
                     ndc_size: sep_size,
-                    color: Self::rgb_to_color(MENU_BORDER_COLOR, 1.0, premultiplied_alpha),
+                    color: Self::rgb_to_color(menu_border, 1.0, premultiplied_alpha),
                 });
             }
 
@@ -1419,7 +1407,7 @@ impl<'window> Renderer<'window> {
                         top: pen_y_baseline - entry.top as f32,
                         width: entry.width as f32,
                         height: entry.height as f32,
-                        color: Some(glyphon::Color::rgb(MENU_TEXT.r, MENU_TEXT.g, MENU_TEXT.b)),
+                        color: Some(glyphon::Color::rgb(default_fg.r, default_fg.g, default_fg.b)),
                         snap_to_physical_pixel: true,
                         metadata: 0,
                     });
@@ -1922,6 +1910,9 @@ impl<'window> Renderer<'window> {
                 self.premultiplied_alpha,
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
+                self.default_bg,
+                self.default_fg,
+                self.focus_border_color,
                 menu,
             );
             bg_instances.extend(menu_bg);
@@ -4320,6 +4311,9 @@ mod tests {
             false,
             800.0,
             600.0,
+            monkeycode_vt::Rgb { r: 0, g: 0, b: 0 },
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            monkeycode_vt::Rgb { r: 128, g: 128, b: 128 },
             &menu,
         )
     }
@@ -4336,6 +4330,55 @@ mod tests {
         let items = ["Copy", "Paste"];
         let (bg, _) = sample_context_menu_render_args(&items, Some(0), None);
         assert_eq!(bg.len(), 3);
+    }
+
+    #[test]
+    fn context_menu_render_derives_its_colors_from_the_theme_not_fixed_constants() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let items = ["Copy", "Paste"];
+        let menu = ContextMenuView {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            item_height: 20.0,
+            items: &items,
+            highlighted: Some(0),
+            separator_before: None,
+        };
+
+        let default_bg = monkeycode_vt::Rgb { r: 10, g: 20, b: 30 };
+        let accent = monkeycode_vt::Rgb { r: 0, g: 0, b: 255 };
+
+        let (bg, _) = Renderer::build_context_menu_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            16.0,
+            13.0,
+            false,
+            800.0,
+            600.0,
+            default_bg,
+            monkeycode_vt::Rgb { r: 255, g: 255, b: 255 },
+            accent,
+            &menu,
+        );
+
+        let menu_fill_color = bg[1].color;
+        let highlight_color = bg[2].color;
+        assert!(menu_fill_color[2] < 0.3, "menu fill should stay near the dark bg: {menu_fill_color:?}");
+        assert!(
+            highlight_color[2] > menu_fill_color[2] + 0.1,
+            "highlighted row should visibly blend the accent color in: {highlight_color:?} vs {menu_fill_color:?}"
+        );
     }
 
     #[test]
