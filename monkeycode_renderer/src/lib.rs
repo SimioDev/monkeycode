@@ -875,6 +875,30 @@ impl<'window> Renderer<'window> {
         let ll = (0.0, cy, cx, cell_height - cy);
         let lr = (cx, cy, cell_width - cx, cell_height - cy);
 
+        let double_gap = stroke * 1.2;
+        let double_thin = (stroke * 0.6).max(1.0);
+        let dh_top_y = cy - double_gap / 2.0 - double_thin;
+        let dh_bot_y = cy + double_gap / 2.0;
+        let dh_full = vec![(0.0, dh_top_y, cell_width, double_thin), (0.0, dh_bot_y, cell_width, double_thin)];
+        let dh_left =
+            vec![(0.0, dh_top_y, cx, double_thin), (0.0, dh_bot_y, cx, double_thin)];
+        let dh_right = vec![
+            (cx, dh_top_y, cell_width - cx, double_thin),
+            (cx, dh_bot_y, cell_width - cx, double_thin),
+        ];
+        let dv_left_x = cx - double_gap / 2.0 - double_thin;
+        let dv_right_x = cx + double_gap / 2.0;
+        let dv_full = vec![
+            (dv_left_x, 0.0, double_thin, cell_height),
+            (dv_right_x, 0.0, double_thin, cell_height),
+        ];
+        let dv_up =
+            vec![(dv_left_x, 0.0, double_thin, cy), (dv_right_x, 0.0, double_thin, cy)];
+        let dv_down = vec![
+            (dv_left_x, cy, double_thin, cell_height - cy),
+            (dv_right_x, cy, double_thin, cell_height - cy),
+        ];
+
         Some(match c {
             '\u{2500}' | '\u{2501}' => vec![h_full],
             '\u{2502}' | '\u{2503}' => vec![v_full],
@@ -887,6 +911,35 @@ impl<'window> Renderer<'window> {
             '\u{252C}' | '\u{2533}' => vec![h_full, v_down],
             '\u{2534}' | '\u{253B}' => vec![h_full, v_up],
             '\u{253C}' | '\u{254B}' => vec![h_full, v_full],
+            '\u{2550}' => dh_full,
+            '\u{2551}' => dv_full,
+            '\u{2552}' => [vec![v_down], dh_right].concat(),
+            '\u{2553}' => [vec![h_right], dv_down].concat(),
+            '\u{2554}' => [dv_down, dh_right].concat(),
+            '\u{2555}' => [vec![v_down], dh_left].concat(),
+            '\u{2556}' => [vec![h_left], dv_down].concat(),
+            '\u{2557}' => [dv_down, dh_left].concat(),
+            '\u{2558}' => [vec![v_up], dh_right].concat(),
+            '\u{2559}' => [vec![h_right], dv_up].concat(),
+            '\u{255A}' => [dv_up, dh_right].concat(),
+            '\u{255B}' => [vec![v_up], dh_left].concat(),
+            '\u{255C}' => [vec![h_left], dv_up].concat(),
+            '\u{255D}' => [dv_up, dh_left].concat(),
+            '\u{255E}' => [vec![v_full], dh_right].concat(),
+            '\u{255F}' => [vec![h_right], dv_full].concat(),
+            '\u{2560}' => [dv_full, dh_right].concat(),
+            '\u{2561}' => [vec![v_full], dh_left].concat(),
+            '\u{2562}' => [vec![h_left], dv_full].concat(),
+            '\u{2563}' => [dv_full, dh_left].concat(),
+            '\u{2564}' => [vec![v_down], dh_full].concat(),
+            '\u{2565}' => [vec![h_full], dv_down].concat(),
+            '\u{2566}' => [dv_down, dh_full].concat(),
+            '\u{2567}' => [vec![v_up], dh_full].concat(),
+            '\u{2568}' => [vec![h_full], dv_up].concat(),
+            '\u{2569}' => [dv_up, dh_full].concat(),
+            '\u{256A}' => [vec![v_full], dh_full].concat(),
+            '\u{256B}' => [vec![h_full], dv_full].concat(),
+            '\u{256C}' => [dv_full, dh_full].concat(),
             '\u{2580}' => vec![(0.0, 0.0, cell_width, cy)],
             '\u{2581}'..='\u{2588}' => {
                 let eighths = (c as u32 - 0x2580) as f32;
@@ -2461,6 +2514,99 @@ mod tests {
     #[test]
     fn box_drawing_quads_returns_none_for_an_ordinary_letter() {
         assert!(Renderer::box_drawing_quads('A', 10.0, 20.0).is_none());
+    }
+
+    #[test]
+    fn box_drawing_quads_double_horizontal_and_vertical_draw_two_parallel_lines_each() {
+        let h = Renderer::box_drawing_quads('\u{2550}', 10.0, 20.0).unwrap();
+        assert_eq!(h.len(), 2);
+        assert!(h[0].1 < h[1].1, "the two horizontal lines should be at different heights");
+        for &(_, _, w, _) in &h {
+            assert_eq!(w, 10.0, "a full double horizontal line spans the whole cell width");
+        }
+
+        let v = Renderer::box_drawing_quads('\u{2551}', 10.0, 20.0).unwrap();
+        assert_eq!(v.len(), 2);
+        assert!(v[0].0 < v[1].0, "the two vertical lines should be at different x positions");
+        for &(_, _, _, h) in &v {
+            assert_eq!(h, 20.0, "a full double vertical line spans the whole cell height");
+        }
+    }
+
+    #[test]
+    fn box_drawing_quads_pure_double_corner_draws_four_quads() {
+        let quads = Renderer::box_drawing_quads('\u{2554}', 10.0, 20.0)
+            .expect("U+2554 DOUBLE DOWN AND RIGHT should draw procedurally");
+        assert_eq!(quads.len(), 4);
+    }
+
+    #[test]
+    fn box_drawing_quads_mixed_single_and_double_corner_draws_three_quads() {
+        let quads = Renderer::box_drawing_quads('\u{2552}', 10.0, 20.0)
+            .expect("U+2552 DOWN SINGLE AND RIGHT DOUBLE should draw procedurally");
+        assert_eq!(quads.len(), 3);
+    }
+
+    #[test]
+    fn box_drawing_quads_every_double_line_box_drawing_char_is_handled() {
+        for c in '\u{2550}'..='\u{256C}' {
+            assert!(
+                Renderer::box_drawing_quads(c, 10.0, 20.0).is_some(),
+                "U+{:04X} ({c:?}) should be drawn procedurally",
+                c as u32
+            );
+        }
+    }
+
+    #[test]
+    fn build_row_renders_adjacent_double_horizontal_lines_as_continuous_bars() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells = vec![
+            monkeycode_vt::Cell { c: '\u{2550}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell { c: '\u{2550}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell { c: '\u{2550}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+        ];
+        let (cell_width, cell_height) = (7.8, 16.25);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            3,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+            0.0,
+            0.0,
+        );
+
+        assert_eq!(row.bg.len(), 6, "3 cells x 2 parallel lines each");
+        let mut top_lines: Vec<_> = row.bg.iter().filter(|q| q.ndc_offset[1] == row.bg[0].ndc_offset[1]).collect();
+        top_lines.sort_by(|a, b| a.ndc_offset[0].partial_cmp(&b.ndc_offset[0]).unwrap());
+        for pair in top_lines.windows(2) {
+            let left_right_edge = pair[0].ndc_offset[0] + pair[0].ndc_size[0];
+            let right_left_edge = pair[1].ndc_offset[0];
+            assert!(
+                (left_right_edge - right_left_edge).abs() < 1e-5,
+                "gap or overlap between adjacent double-line segments"
+            );
+        }
     }
 
     #[test]
