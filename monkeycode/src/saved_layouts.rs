@@ -132,9 +132,12 @@ pub fn spawn_tab(
 ) -> io::Result<Tab> {
     let root = spawn_node(&saved.root, rows, cols, config, next_pane_id, panes)?;
     let pane_ids = root.panes();
-    let focused = *pane_ids
-        .first()
-        .expect("a reconstructed split tree always has at least one leaf pane");
+    let Some(&focused) = pane_ids.first() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "saved layout has a split node with no leaf panes",
+        ));
+    };
     Ok(Tab { name: saved.name.clone(), root, panes: pane_ids, focused, zoomed: None })
 }
 
@@ -328,6 +331,20 @@ mod tests {
         assert_eq!(tab.name, "restored");
         assert_eq!(tab.panes.len(), 2);
         assert_eq!(panes.len(), 2);
+    }
+
+    #[test]
+    fn spawn_tab_for_a_split_with_no_children_returns_an_error_instead_of_panicking() {
+        let config = Config::default();
+        let saved = SavedTab {
+            name: "broken".to_string(),
+            root: SavedNode::Split { orientation: SavedOrientation::Vertical, children: vec![] },
+        };
+        let mut next_pane_id = 0u64;
+        let mut panes = HashMap::new();
+
+        let result = spawn_tab(&saved, 24, 80, &config, &mut next_pane_id, &mut panes);
+        assert!(result.is_err());
     }
 
     #[test]
