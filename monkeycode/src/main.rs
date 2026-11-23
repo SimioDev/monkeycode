@@ -132,8 +132,8 @@ fn ctrl_click_url_to_open(clickable_urls_enabled: bool, url_at_point: Option<Str
     if clickable_urls_enabled { url_at_point } else { None }
 }
 
-fn cell_is_in_hovered_url_span(row: u16, col: u16, span: Option<(u16, u16, u16)>) -> bool {
-    span.is_some_and(|(hovered_row, start_col, end_col)| row == hovered_row && col >= start_col && col < end_col)
+fn col_in_any_span(col: u16, spans: &[(u16, u16)]) -> bool {
+    spans.iter().any(|&(start, end)| col >= start && col < end)
 }
 
 fn notify_agent_status_change(pane_title: Option<&str>, status: AgentStatus) {
@@ -992,8 +992,6 @@ struct App {
     scale_factor: f64,
     mouse_pos: (f64, f64),
     hovered_url: Option<(PaneId, u16, u16, u16)>,
-    url_hover_dirty: bool,
-    url_hover_force_damage_panes: Vec<PaneId>,
     context_menu: Option<ContextMenu>,
     context_menu_dirty: bool,
     preferences_open: bool,
@@ -1057,8 +1055,6 @@ impl App {
             scale_factor: 1.0,
             mouse_pos: (0.0, 0.0),
             hovered_url: None,
-            url_hover_dirty: false,
-            url_hover_force_damage_panes: Vec::new(),
             context_menu: None,
             context_menu_dirty: false,
             preferences_open: false,
@@ -1952,14 +1948,7 @@ impl App {
                 };
                 window.set_cursor(icon);
             }
-            if let Some((pane_id, ..)) = self.hovered_url {
-                self.url_hover_force_damage_panes.push(pane_id);
-            }
-            if let Some((pane_id, ..)) = new_hover {
-                self.url_hover_force_damage_panes.push(pane_id);
-            }
             self.hovered_url = new_hover;
-            self.url_hover_dirty = true;
         }
     }
 
@@ -2593,7 +2582,7 @@ impl App {
         pane_ids.sort();
 
         let selection_background = self.config.colors.selection_background;
-        let hover_force_damage_panes = std::mem::take(&mut self.url_hover_force_damage_panes);
+        let clickable_urls_enabled = self.config.features.clickable_urls;
         let mut panel_cells: Vec<PanelRenderData> = Vec::with_capacity(pane_ids.len());
         for pane_id in &pane_ids {
             let Some(rect) = rects.get(pane_id).copied() else {
@@ -2603,12 +2592,7 @@ impl App {
                 continue;
             };
 
-            let real_damage = pane.vt.damaged_lines();
-            let damage = if hover_force_damage_panes.contains(pane_id) {
-                monkeycode_vt::Damage::Full
-            } else {
-                real_damage
-            };
+            let damage = pane.vt.damaged_lines();
             let cursor_pos = if pane.vt.cursor_visible() {
                 pane.vt.cursor_position()
             } else {
@@ -2634,13 +2618,10 @@ impl App {
                 None => false,
             };
 
-            let hovered_url_span = self
-                .hovered_url
-                .filter(|(hovered_pane, ..)| hovered_pane == pane_id)
-                .map(|(_, row, start, end)| (row, start, end));
-
             let mut cells: Vec<Cell> = Vec::with_capacity(pane.rows as usize * pane.cols as usize);
             for row in 0..pane.rows {
+                let row_url_spans =
+                    if clickable_urls_enabled { pane.vt.url_spans_in_row(row) } else { Vec::new() };
                 for col in 0..pane.cols {
                     let mut cell = pane.vt.cell(row, col);
                     let is_cursor_cell = cursor_pos == Some((row, col));
@@ -2657,7 +2638,7 @@ impl App {
                             SEARCH_MATCH_BACKGROUND
                         };
                     }
-                    if cell_is_in_hovered_url_span(row, col, hovered_url_span) {
+                    if col_in_any_span(col, &row_url_spans) {
                         cell.underline = true;
                     }
                     cells.push(cell);
@@ -3194,7 +3175,6 @@ impl ApplicationHandler for App {
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
         let search_dirty = std::mem::take(&mut self.search_dirty);
         let layout_dirty = std::mem::take(&mut self.layout_dirty);
-        let url_hover_dirty = std::mem::take(&mut self.url_hover_dirty);
         let now = Instant::now();
         let bell_flash_pending = self
             .panes
@@ -3208,7 +3188,6 @@ impl ApplicationHandler for App {
             || preferences_dirty
             || search_dirty
             || layout_dirty
-            || url_hover_dirty
             || bell_flash_pending)
             && let Some(window) = self.window.as_ref()
         {
@@ -3544,23 +3523,19 @@ mod key_event_tests {
     }
 
     #[test]
-    fn cell_is_in_hovered_url_span_is_false_with_no_hover() {
-        assert!(!cell_is_in_hovered_url_span(0, 5, None));
+    fn col_in_any_span_is_false_with_no_spans() {
+        assert!(!col_in_any_span(5, &[]));
     }
 
     #[test]
-    fn cell_is_in_hovered_url_span_matches_cells_inside_the_span_on_the_right_row() {
-        let span = Some((2, 5, 10));
-        assert!(!cell_is_in_hovered_url_span(2, 4, span));
-        assert!(cell_is_in_hovered_url_span(2, 5, span));
-        assert!(cell_is_in_hovered_url_span(2, 9, span));
-        assert!(!cell_is_in_hovered_url_span(2, 10, span));
-    }
-
-    #[test]
-    fn cell_is_in_hovered_url_span_ignores_matching_columns_on_a_different_row() {
-        let span = Some((2, 5, 10));
-        assert!(!cell_is_in_hovered_url_span(3, 7, span));
+    fn col_in_any_span_matches_columns_inside_any_span() {
+        let spans = [(2, 6), (10, 15)];
+        assert!(!col_in_any_span(1, &spans));
+        assert!(col_in_any_span(2, &spans));
+        assert!(col_in_any_span(5, &spans));
+        assert!(!col_in_any_span(6, &spans));
+        assert!(col_in_any_span(12, &spans));
+        assert!(!col_in_any_span(15, &spans));
     }
 
     #[test]

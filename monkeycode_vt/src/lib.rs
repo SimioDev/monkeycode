@@ -1419,6 +1419,16 @@ impl Vt {
         Some((start as u16, end as u16))
     }
 
+    pub fn url_spans_in_row(&self, row: u16) -> Vec<(u16, u16)> {
+        let Some(line) = self.screen_line_text(row) else {
+            return Vec::new();
+        };
+        find_url_matches(&line)
+            .into_iter()
+            .map(|(start, end, _)| (start as u16, end as u16))
+            .collect()
+    }
+
     fn compute_search_matches(&self, pattern: &str) -> Vec<SearchMatch> {
         if pattern.is_empty() {
             return Vec::new();
@@ -1810,6 +1820,22 @@ mod url_detection_tests {
         let end = start + "https://example.com".len();
         assert_eq!(vt.url_span_at(0, start as u16), Some((start as u16, end as u16)));
         assert_eq!(vt.url_span_at(0, 0), None);
+    }
+
+    #[test]
+    fn vt_url_spans_in_row_finds_every_url_on_the_line() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"https://a.example and https://b.example");
+        let spans = vt.url_spans_in_row(0);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0], (0, "https://a.example".len() as u16));
+    }
+
+    #[test]
+    fn vt_url_spans_in_row_is_empty_for_a_plain_text_row() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"no links here");
+        assert!(vt.url_spans_in_row(0).is_empty());
     }
 }
 
