@@ -48,7 +48,7 @@ Ver la sección correspondiente en `docs/2026-11-20-monkeycode-design.md` y `doc
 
 ## Testing — deadline de tests con shell real
 
-Varios tests (`monkeycode_pty/tests/spawn_echo.rs`, `monkeycode_pty/tests/spawn_cwd.rs`, `monkeycode/src/session.rs::tests::spawn_in_starts_the_pane_in_the_requested_directory`) spawnean un shell real (zsh+starship) y esperan que imprima un marker dentro de un deadline fijo. Eran flaky con un deadline de 2s bajo carga de CPU alta (varios `cargo build`/agentes en paralelo) — subido a 8s (commit `e5ac9d1`), confirmado estable incluso con load average >20 en esta máquina. Si alguno de estos tests vuelve a fallar, es señal real de algo roto, no asumir que es el flake viejo sin confirmar la carga de la máquina primero.
+Varios tests (`monkeycode_pty/tests/spawn_echo.rs`, `monkeycode_pty/tests/spawn_cwd.rs`, `monkeycode/src/session.rs::tests::spawn_in_starts_the_pane_in_the_requested_directory`, `monkeycode/src/main.rs::control_socket_app_tests::a_real_bell_starts_the_bell_flash_when_the_feature_is_enabled`) spawnean un shell real (zsh+starship) y esperan que imprima un marker (o suene un bell real) dentro de un deadline fijo. Eran flaky con deadlines de 2-4s bajo carga de CPU alta (varios `cargo build`/agentes en paralelo, o simplemente `cargo test --workspace` corriendo muchos binarios de test en paralelo) — todos subidos a 8s (commit `e5ac9d1` para los primeros 3, el del bell el mismo día que se separó `kitty_keyboard.rs`), confirmado estable incluso con load average >20 en esta máquina. Si alguno de estos tests vuelve a fallar, es señal real de algo roto, no asumir que es el flake viejo sin confirmar la carga de la máquina primero.
 
 ## Modelo
 
