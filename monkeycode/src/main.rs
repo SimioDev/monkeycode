@@ -103,8 +103,12 @@ const BELL_FLASH_DURATION: Duration = Duration::from_millis(130);
 const EXTERNAL_INPUT_FLASH_DURATION: Duration = Duration::from_millis(130);
 const ACTIVITY_LOG_LIMIT: usize = 200;
 
+fn flash_active(started: Instant, now: Instant, duration: Duration) -> bool {
+    now.saturating_duration_since(started) < duration
+}
+
 fn bell_flash_active(started: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(started) < BELL_FLASH_DURATION
+    flash_active(started, now, BELL_FLASH_DURATION)
 }
 
 fn should_notify_agent_status_transition(previous: AgentStatus, current: AgentStatus) -> bool {
@@ -140,7 +144,7 @@ fn notify_agent_status_change(pane_title: Option<&str>, status: AgentStatus) {
 }
 
 fn external_input_flash_active(started: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(started) < EXTERNAL_INPUT_FLASH_DURATION
+    flash_active(started, now, EXTERNAL_INPUT_FLASH_DURATION)
 }
 
 fn pixel_to_cell(x: f64, y: f64, cell_size: (f32, f32), rows: u16, cols: u16) -> (u16, u16, CellEdge) {
