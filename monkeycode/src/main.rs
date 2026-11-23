@@ -134,6 +134,7 @@ fn notify_agent_status_change(pane_title: Option<&str>, status: AgentStatus) {
     let _ = std::process::Command::new("notify-send")
         .arg("-a")
         .arg("MonkeyCode")
+        .arg("--")
         .arg("Agent status changed")
         .arg(body)
         .spawn();
