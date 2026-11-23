@@ -26,7 +26,7 @@ use monkeycode_vt::{
 };
 
 use control_socket::{ControlRequest, ControlSocketServer};
-use layout::{PaneId, PixelRect, compute_rects};
+use layout::{PaneId, PixelRect, compute_rects, inset_rect};
 use session::{Pane, Tab};
 
 struct ControlSubscription {
@@ -1909,6 +1909,14 @@ impl App {
         compute_rects(&tab.root, window_rect, tab.zoomed)
     }
 
+    fn focused_pane_content_origin(&self, width: f32, height: f32) -> Option<(f64, f64)> {
+        let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused)?;
+        let rects = self.pane_rects_for_active_tab(width, height);
+        let rect = rects.get(&pane_id)?;
+        let content_rect = inset_rect(*rect, monkeycode_renderer::CONTENT_PADDING_PX);
+        Some((content_rect.x as f64, content_rect.y as f64))
+    }
+
     fn pane_id_at(&self, x: f64, y: f64, width: f32, height: f32) -> Option<PaneId> {
         let rects = self.pane_rects_for_active_tab(width, height);
         layout::hit_test_pane(&rects, x as f32, y as f32)
@@ -1970,7 +1978,9 @@ impl App {
         let rects = self.pane_rects_for_active_tab(width, height);
         for (pane_id, rect) in rects {
             if let Some(pane) = self.panes.get_mut(&pane_id) {
-                let (rows, cols) = size_to_grid(rect.width as u32, rect.height as u32, self.cell_size);
+                let content_rect = inset_rect(rect, monkeycode_renderer::CONTENT_PADDING_PX);
+                let (rows, cols) =
+                    size_to_grid(content_rect.width as u32, content_rect.height as u32, self.cell_size);
                 if (rows, cols) != (pane.rows, pane.cols) {
                     pane.rows = rows;
                     pane.cols = cols;
@@ -2869,12 +2879,20 @@ impl ApplicationHandler for App {
                         menu.hovered = hovered;
                         self.context_menu_dirty = true;
                     }
-                } else if let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+                } else if let Some(window_size) = self.window.as_ref().map(|w| w.inner_size())
+                    && let Some((origin_x, origin_y)) = self
+                        .focused_pane_content_origin(window_size.width as f32, window_size.height as f32)
+                    && let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
                     && let Some(pane) = self.panes.get_mut(&pane_id)
                     && pane.mouse_button_down
                 {
-                    let (row, col, edge) =
-                        pixel_to_cell(position.x, position.y, self.cell_size, pane.rows, pane.cols);
+                    let (row, col, edge) = pixel_to_cell(
+                        position.x - origin_x,
+                        position.y - origin_y,
+                        self.cell_size,
+                        pane.rows,
+                        pane.cols,
+                    );
                     pane.vt.update_selection(row, col, edge);
                     self.selection_dirty = true;
                 }
@@ -2896,6 +2914,14 @@ impl ApplicationHandler for App {
                         }
                         self.focus_pane_at(x, y);
                     }
+                    let Some(window_size) = self.window.as_ref().map(|w| w.inner_size()) else {
+                        return;
+                    };
+                    let Some((origin_x, origin_y)) = self
+                        .focused_pane_content_origin(window_size.width as f32, window_size.height as f32)
+                    else {
+                        return;
+                    };
                     let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
                         return;
                     };
@@ -2904,8 +2930,13 @@ impl ApplicationHandler for App {
                     };
                     match state {
                         ElementState::Pressed => {
-                            let (row, col, edge) =
-                                pixel_to_cell(x, y, self.cell_size, pane.rows, pane.cols);
+                            let (row, col, edge) = pixel_to_cell(
+                                x - origin_x,
+                                y - origin_y,
+                                self.cell_size,
+                                pane.rows,
+                                pane.cols,
+                            );
                             if self.modifiers.control_key() {
                                 if let Some(url) =
                                     ctrl_click_url_to_open(self.config.features.clickable_urls, pane.vt.url_at(row, col))

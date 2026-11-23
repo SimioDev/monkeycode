@@ -109,6 +109,18 @@ impl PixelRect {
     }
 }
 
+pub fn inset_rect(rect: PixelRect, padding: f32) -> PixelRect {
+    let padding = padding.max(0.0);
+    let pad_x = padding.min(rect.width / 2.0);
+    let pad_y = padding.min(rect.height / 2.0);
+    PixelRect {
+        x: rect.x + pad_x,
+        y: rect.y + pad_y,
+        width: rect.width - 2.0 * pad_x,
+        height: rect.height - 2.0 * pad_y,
+    }
+}
+
 pub fn compute_rects(
     root: &SplitNode,
     rect: PixelRect,
@@ -229,6 +241,22 @@ mod tests {
     use super::*;
 
     const FULL_WINDOW: PixelRect = PixelRect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+
+    #[test]
+    fn inset_rect_shrinks_symmetrically_on_every_side() {
+        let rect = PixelRect { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
+        let inset = inset_rect(rect, 4.0);
+        assert_eq!(inset, PixelRect { x: 14.0, y: 24.0, width: 92.0, height: 42.0 });
+    }
+
+    #[test]
+    fn inset_rect_clamps_padding_so_dimensions_never_go_negative() {
+        let rect = PixelRect { x: 0.0, y: 0.0, width: 6.0, height: 2.0 };
+        let inset = inset_rect(rect, 4.0);
+        assert!(inset.width >= 0.0);
+        assert!(inset.height >= 0.0);
+        assert_eq!(inset, PixelRect { x: 3.0, y: 1.0, width: 0.0, height: 0.0 });
+    }
 
     #[test]
     fn single_leaf_fills_the_whole_rect() {

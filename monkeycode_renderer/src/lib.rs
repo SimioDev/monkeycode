@@ -212,6 +212,7 @@ const QUAD_VERTICES: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 
 
 const DIVIDER_THICKNESS_PX: f32 = 2.0;
 const DIVIDER_EPSILON_PX: f32 = 0.5;
+pub const CONTENT_PADDING_PX: f32 = 4.0;
 const FOCUS_BORDER_THICKNESS_PX: f32 = 2.0;
 
 const TAB_BAR_BACKGROUND: monkeycode_vt::Rgb = monkeycode_vt::Rgb {
@@ -796,7 +797,57 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    fn rasterize_char(
+    fn box_drawing_quads(c: char, cell_width: f32, cell_height: f32) -> Option<Vec<(f32, f32, f32, f32)>> {
+        let stroke = (cell_width.min(cell_height) * 0.14).max(1.0);
+        let half_stroke = stroke / 2.0;
+        let cx = cell_width / 2.0;
+        let cy = cell_height / 2.0;
+
+        let h_full = (0.0, cy - half_stroke, cell_width, stroke);
+        let v_full = (cx - half_stroke, 0.0, stroke, cell_height);
+        let h_right = (cx, cy - half_stroke, cell_width - cx, stroke);
+        let h_left = (0.0, cy - half_stroke, cx, stroke);
+        let v_down = (cx - half_stroke, cy, stroke, cell_height - cy);
+        let v_up = (cx - half_stroke, 0.0, stroke, cy);
+
+        let ul = (0.0, 0.0, cx, cy);
+        let ur = (cx, 0.0, cell_width - cx, cy);
+        let ll = (0.0, cy, cx, cell_height - cy);
+        let lr = (cx, cy, cell_width - cx, cell_height - cy);
+
+        Some(match c {
+            '\u{2500}' | '\u{2501}' => vec![h_full],
+            '\u{2502}' | '\u{2503}' => vec![v_full],
+            '\u{250C}' | '\u{250F}' | '\u{256D}' => vec![h_right, v_down],
+            '\u{2510}' | '\u{2513}' | '\u{256E}' => vec![h_left, v_down],
+            '\u{2514}' | '\u{2517}' | '\u{2570}' => vec![h_right, v_up],
+            '\u{2518}' | '\u{251B}' | '\u{256F}' => vec![h_left, v_up],
+            '\u{251C}' | '\u{2523}' => vec![v_full, h_right],
+            '\u{2524}' | '\u{252B}' => vec![v_full, h_left],
+            '\u{252C}' | '\u{2533}' => vec![h_full, v_down],
+            '\u{2534}' | '\u{253B}' => vec![h_full, v_up],
+            '\u{253C}' | '\u{254B}' => vec![h_full, v_full],
+            '\u{2580}' => vec![(0.0, 0.0, cell_width, cy)],
+            '\u{2584}' => vec![(0.0, cy, cell_width, cell_height - cy)],
+            '\u{2588}' => vec![(0.0, 0.0, cell_width, cell_height)],
+            '\u{258C}' => vec![(0.0, 0.0, cx, cell_height)],
+            '\u{2590}' => vec![(cx, 0.0, cell_width - cx, cell_height)],
+            '\u{258E}' => vec![(0.0, 0.0, cell_width / 4.0, cell_height)],
+            '\u{2596}' => vec![ll],
+            '\u{2597}' => vec![lr],
+            '\u{2598}' => vec![ul],
+            '\u{2599}' => vec![ul, ll, lr],
+            '\u{259A}' => vec![ul, lr],
+            '\u{259B}' => vec![ul, ur, ll],
+            '\u{259C}' => vec![ul, ur, lr],
+            '\u{259D}' => vec![ur],
+            '\u{259E}' => vec![ur, ll],
+            '\u{259F}' => vec![ur, ll, lr],
+            _ => return None,
+        })
+    }
+
+    fn rasterize_char_at(
         c: char,
         font_system: &mut glyphon::FontSystem,
         swash_cache: &mut glyphon::SwashCache,
@@ -840,6 +891,36 @@ impl<'window> Renderer<'window> {
         })
     }
 
+    const MIN_FALLBACK_FONT_SIZE_PX: f32 = 4.0;
+
+    fn rasterize_char(
+        c: char,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+        max_width: f32,
+        max_height: f32,
+    ) -> Option<CachedGlyph> {
+        let glyph = Self::rasterize_char_at(c, font_system, swash_cache, metrics, attrs)?;
+        if max_width <= 0.0 || max_height <= 0.0 {
+            return Some(glyph);
+        }
+        let natural_width = glyph.width as f32;
+        let natural_height = glyph.height as f32;
+        if natural_width <= max_width && natural_height <= max_height {
+            return Some(glyph);
+        }
+
+        let scale = (max_width / natural_width).min(max_height / natural_height);
+        let shrunk_font_size = (metrics.font_size * scale).max(Self::MIN_FALLBACK_FONT_SIZE_PX);
+        let shrunk_line_height =
+            (metrics.line_height * scale).max(Self::MIN_FALLBACK_FONT_SIZE_PX);
+        let shrunk_metrics = glyphon::Metrics::new(shrunk_font_size, shrunk_line_height);
+        Self::rasterize_char_at(c, font_system, swash_cache, shrunk_metrics, attrs)
+            .or(Some(glyph))
+    }
+
     fn face_has_char(db: &glyphon::fontdb::Database, face_id: glyphon::fontdb::ID, c: char) -> bool {
         db.with_face_data(face_id, |data, face_index| {
             ttf_parser::Face::parse(data, face_index)
@@ -861,6 +942,7 @@ impl<'window> Renderer<'window> {
         names
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn glyph_id_for_char(
         glyph_cache: &mut GlyphCache,
         c: char,
@@ -868,6 +950,8 @@ impl<'window> Renderer<'window> {
         swash_cache: &mut glyphon::SwashCache,
         metrics: glyphon::Metrics,
         attrs: &glyphon::Attrs,
+        max_width: f32,
+        max_height: f32,
     ) -> Option<u16> {
         glyph_cache.tick += 1;
         let tick = glyph_cache.tick;
@@ -882,7 +966,8 @@ impl<'window> Renderer<'window> {
                 .map(|_| id);
         }
 
-        let mut rasterized = Self::rasterize_char(c, font_system, swash_cache, metrics, attrs);
+        let mut rasterized =
+            Self::rasterize_char(c, font_system, swash_cache, metrics, attrs, max_width, max_height);
 
         if rasterized.is_none() {
             let families = glyph_cache
@@ -895,8 +980,15 @@ impl<'window> Renderer<'window> {
                     .family(glyphon::Family::Name(family_name.as_str()))
                     .weight(attrs.weight)
                     .style(attrs.style);
-                rasterized =
-                    Self::rasterize_char(c, font_system, swash_cache, metrics, &fallback_attrs);
+                rasterized = Self::rasterize_char(
+                    c,
+                    font_system,
+                    swash_cache,
+                    metrics,
+                    &fallback_attrs,
+                    max_width,
+                    max_height,
+                );
                 if rasterized.is_some() {
                     break;
                 }
@@ -1089,6 +1181,31 @@ impl<'window> Renderer<'window> {
                 attrs
             };
 
+            if let Some(quads) = Self::box_drawing_quads(cell.c, cell_width, cell_height) {
+                for (qx, qy, qw, qh) in quads {
+                    let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
+                        x + qx,
+                        y + qy,
+                        qw,
+                        qh,
+                        surface_width,
+                        surface_height,
+                    );
+                    row_render.bg.push(QuadInstance {
+                        ndc_offset,
+                        ndc_size,
+                        color: Self::rgb_to_color(fg, 1.0, premultiplied_alpha),
+                    });
+                }
+                continue;
+            }
+
+            let available_width = if cells.get(idx + 1).is_some_and(|next| next.wide_spacer) {
+                cell_width * 2.0
+            } else {
+                cell_width
+            };
+
             if let Some(id) = Self::glyph_id_for_char(
                 glyph_cache,
                 cell.c,
@@ -1096,6 +1213,8 @@ impl<'window> Renderer<'window> {
                 swash_cache,
                 metrics,
                 cell_attrs,
+                available_width,
+                cell_height,
             ) && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
             {
                 let pen_x = x;
@@ -1201,7 +1320,7 @@ impl<'window> Renderer<'window> {
             let mut pen_x = menu.x + text_padding;
 
             for c in label.chars() {
-                if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs)
+                if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs, f32::MAX, f32::MAX)
                     && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
                 {
                     glyphs.push(glyphon::CustomGlyph {
@@ -1277,7 +1396,7 @@ impl<'window> Renderer<'window> {
             let text_top = tab_bar.y + (tab_bar.height - cell_height).max(0.0) / 2.0;
             let pen_y_baseline = text_top + baseline;
             let pen_x = tab_bar.x + (button_width - cell_width).max(0.0) / 2.0;
-            if let Some(id) = Self::glyph_id_for_char(glyph_cache, '+', font_system, swash_cache, metrics, attrs)
+            if let Some(id) = Self::glyph_id_for_char(glyph_cache, '+', font_system, swash_cache, metrics, attrs, f32::MAX, f32::MAX)
                 && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
             {
                 glyphs.push(glyphon::CustomGlyph {
@@ -1321,7 +1440,7 @@ impl<'window> Renderer<'window> {
             let tab_rect = (tab_x, tab_bar.y, tab_width, tab_bar.height);
 
             for c in label.chars() {
-                if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs)
+                if let Some(id) = Self::glyph_id_for_char(glyph_cache, c, font_system, swash_cache, metrics, attrs, f32::MAX, f32::MAX)
                     && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
                 {
                     let glyph = glyphon::CustomGlyph {
@@ -1482,8 +1601,8 @@ impl<'window> Renderer<'window> {
             surface_height,
             cursor_pos,
             cursor_shape,
-            panel.x,
-            panel.y,
+            panel.x + CONTENT_PADDING_PX,
+            panel.y + CONTENT_PADDING_PX,
         );
     }
 
@@ -2012,6 +2131,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
         let second = Renderer::glyph_id_for_char(
             &mut glyph_cache,
@@ -2020,6 +2141,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         assert!(first.is_some());
@@ -2042,6 +2165,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
         let b = Renderer::glyph_id_for_char(
             &mut glyph_cache,
@@ -2050,6 +2175,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         assert!(a.is_some());
@@ -2072,6 +2199,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
         let second = Renderer::glyph_id_for_char(
             &mut glyph_cache,
@@ -2080,6 +2209,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         assert_eq!(first, None);
@@ -2102,6 +2233,126 @@ mod tests {
         assert_eq!(straight, [1.0, 0.0, 0.0, 0.5]);
         let premultiplied = Renderer::rgb_to_color(rgb, 0.5, true);
         assert_eq!(premultiplied, [0.5, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn box_drawing_quads_draws_a_full_width_bar_for_a_horizontal_line() {
+        let quads = Renderer::box_drawing_quads('\u{2500}', 10.0, 20.0)
+            .expect("U+2500 should be handled procedurally");
+        assert_eq!(quads.len(), 1);
+        let (x, _y, w, h) = quads[0];
+        assert_eq!(x, 0.0);
+        assert_eq!(w, 10.0);
+        assert!(h > 0.0 && h < 20.0);
+    }
+
+    #[test]
+    fn build_row_renders_adjacent_horizontal_lines_as_one_continuous_bar_in_absolute_pixels() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells = vec![
+            monkeycode_vt::Cell { c: '\u{2500}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell { c: '\u{2500}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell { c: '\u{2500}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+        ];
+        let (cell_width, cell_height) = (7.8, 16.25);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            3,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            None,
+            0.0,
+            0.0,
+        );
+
+        assert_eq!(row.bg.len(), 3);
+        for pair in row.bg.windows(2) {
+            let left_right_edge_ndc = pair[0].ndc_offset[0] + pair[0].ndc_size[0];
+            let right_left_edge_ndc = pair[1].ndc_offset[0];
+            assert!(
+                (left_right_edge_ndc - right_left_edge_ndc).abs() < 1e-5,
+                "gap or overlap between adjacent box-drawing segments: {left_right_edge_ndc} vs {right_left_edge_ndc}"
+            );
+        }
+    }
+
+    #[test]
+    fn box_drawing_quads_full_block_covers_the_entire_cell() {
+        let quads =
+            Renderer::box_drawing_quads('\u{2588}', 8.0, 18.0).expect("U+2588 should draw a quad");
+        assert_eq!(quads, vec![(0.0, 0.0, 8.0, 18.0)]);
+    }
+
+    #[test]
+    fn box_drawing_quads_upper_left_upper_right_lower_left_matches_claude_logo_glyph() {
+        let quads = Renderer::box_drawing_quads('\u{259B}', 10.0, 20.0)
+            .expect("U+259B (used by the Claude Code splash logo) should draw procedurally");
+        assert_eq!(quads.len(), 3);
+    }
+
+    #[test]
+    fn box_drawing_quads_returns_none_for_an_ordinary_letter() {
+        assert!(Renderer::box_drawing_quads('A', 10.0, 20.0).is_none());
+    }
+
+    #[test]
+    fn build_row_draws_box_drawing_chars_as_quads_not_glyphs() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let cells = vec![
+            monkeycode_vt::Cell { c: '\u{2500}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+            monkeycode_vt::Cell { c: '\u{2500}', bg: default_bg, ..monkeycode_vt::Cell::default() },
+        ];
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            2,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+            0.0,
+            0.0,
+        );
+
+        assert!(row.glyphs.is_empty());
+        assert_eq!(row.bg.len(), 2);
     }
 
     #[test]
@@ -2531,7 +2782,9 @@ mod tests {
                 &mut swash_cache,
                 metrics,
                 &attrs,
-            );
+                        f32::MAX,
+            f32::MAX,
+        );
             assert!(glyph_cache.entries.len() <= GLYPH_CACHE_CAPACITY);
         }
 
@@ -2559,7 +2812,9 @@ mod tests {
                 &mut swash_cache,
                 metrics,
                 &attrs,
-            ) {
+                        f32::MAX,
+            f32::MAX,
+        ) {
                 assert!(glyph_cache.entries[id as usize].is_some());
             }
         }
@@ -3418,6 +3673,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         )
         .expect("normal glyph must rasterize");
         let italic_id = Renderer::glyph_id_for_char(
@@ -3427,6 +3684,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &italic_attrs,
+                    f32::MAX,
+            f32::MAX,
         )
         .expect("italic glyph must rasterize");
 
@@ -3471,9 +3730,54 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+            f32::MAX,
+            f32::MAX,
         );
 
         assert!(rasterized.is_none());
+    }
+
+    #[test]
+    fn rasterize_char_re_rasterizes_smaller_when_the_natural_glyph_overflows_the_cell() {
+        let mut font_system = glyphon::FontSystem::new();
+        let large_metrics = glyphon::Metrics::new(64.0, 70.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+
+        let unconstrained = Renderer::rasterize_char(
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            large_metrics,
+            &attrs,
+            f32::MAX,
+            f32::MAX,
+        )
+        .expect("a basic ASCII letter should always rasterize in a generic monospace font");
+        assert!(unconstrained.width as f32 > 8.0 || unconstrained.height as f32 > 8.0);
+
+        let constrained = Renderer::rasterize_char(
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            large_metrics,
+            &attrs,
+            8.0,
+            8.0,
+        )
+        .expect("shrinking the font size should still produce a glyph");
+
+        assert!(
+            constrained.width as f32 <= 8.0 + 1.0,
+            "glyph width {} did not shrink to fit an 8px cell",
+            constrained.width
+        );
+        assert!(
+            constrained.height as f32 <= 8.0 + 1.0,
+            "glyph height {} did not shrink to fit an 8px cell",
+            constrained.height
+        );
+        assert_eq!(constrained.data.len(), constrained.width as usize * constrained.height as usize);
     }
 
     #[test]
@@ -3491,6 +3795,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         let id = id.expect("a nerd-font fallback should resolve a real glyph for this icon");
@@ -3516,6 +3822,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
         assert!(first.is_some());
         let families_after_first_lookup = glyph_cache
@@ -3531,6 +3839,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         assert_eq!(first, second);
@@ -3559,6 +3869,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         assert_eq!(id, None);
@@ -3580,6 +3892,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &bold_attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         let id = id.expect(
@@ -3610,6 +3924,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         let id = id.expect("a charset-based fallback should resolve a real glyph for this CJK character");
@@ -3635,6 +3951,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         let id = id.expect("a charset-based fallback should resolve a real glyph for this emoji");
@@ -3663,6 +3981,8 @@ mod tests {
             &mut swash_cache,
             metrics,
             &attrs,
+                    f32::MAX,
+            f32::MAX,
         );
 
         assert_eq!(id, None);
