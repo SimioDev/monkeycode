@@ -9,7 +9,7 @@ mod saved_layouts;
 mod session;
 mod tab_bar;
 
-use app::App;
+use app::{App, BroadcastMode};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -230,6 +230,14 @@ fn notify_agent_status_change(pane_title: Option<&str>, status: AgentStatus) {
 
 fn external_input_flash_active(started: Instant, now: Instant) -> bool {
     flash_active(started, now, EXTERNAL_INPUT_FLASH_DURATION)
+}
+
+pub(crate) fn pane_should_show_focus_border(
+    is_focused: bool,
+    broadcast_mode: BroadcastMode,
+    is_broadcast_group_member: bool,
+) -> bool {
+    is_focused || (broadcast_mode == BroadcastMode::Group && is_broadcast_group_member)
 }
 
 fn cursor_shape_for_pane(
@@ -1101,6 +1109,21 @@ mod key_event_tests {
     }
 
     #[test]
+    fn pane_should_show_focus_border_is_true_for_the_focused_pane_in_any_broadcast_mode() {
+        assert!(pane_should_show_focus_border(true, BroadcastMode::Off, false));
+        assert!(pane_should_show_focus_border(true, BroadcastMode::All, false));
+        assert!(pane_should_show_focus_border(true, BroadcastMode::Group, false));
+    }
+
+    #[test]
+    fn pane_should_show_focus_border_highlights_group_members_only_in_group_mode() {
+        assert!(pane_should_show_focus_border(false, BroadcastMode::Group, true));
+        assert!(!pane_should_show_focus_border(false, BroadcastMode::All, true));
+        assert!(!pane_should_show_focus_border(false, BroadcastMode::Off, true));
+        assert!(!pane_should_show_focus_border(false, BroadcastMode::Group, false));
+    }
+
+    #[test]
     fn selection_kind_for_click_cycles_simple_semantic_lines() {
         assert_eq!(selection_kind_for_click(1, false), SelectionKind::Simple);
         assert_eq!(selection_kind_for_click(2, false), SelectionKind::Semantic);
@@ -1636,13 +1659,74 @@ mod app_wiring_tests {
     }
 
     #[test]
-    fn toggle_broadcast_flips_the_flag() {
+    fn cycle_broadcast_mode_goes_off_all_group_off() {
         let mut app = test_app();
-        assert!(!app.broadcast_input);
-        app.toggle_broadcast();
-        assert!(app.broadcast_input);
-        app.toggle_broadcast();
-        assert!(!app.broadcast_input);
+        assert_eq!(app.broadcast_mode, BroadcastMode::Off);
+        app.cycle_broadcast_mode();
+        assert_eq!(app.broadcast_mode, BroadcastMode::All);
+        app.cycle_broadcast_mode();
+        assert_eq!(app.broadcast_mode, BroadcastMode::Group);
+        app.cycle_broadcast_mode();
+        assert_eq!(app.broadcast_mode, BroadcastMode::Off);
+    }
+
+    #[test]
+    fn toggle_broadcast_group_member_flips_the_pane_flag() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        assert!(!app.panes.get(&pane_id).unwrap().broadcast_group_member);
+        app.toggle_broadcast_group_member(pane_id);
+        assert!(app.panes.get(&pane_id).unwrap().broadcast_group_member);
+        app.toggle_broadcast_group_member(pane_id);
+        assert!(!app.panes.get(&pane_id).unwrap().broadcast_group_member);
+    }
+
+    #[test]
+    fn write_to_tab_panes_does_nothing_in_group_mode_when_the_focused_pane_is_not_a_group_member() {
+        let mut app = test_app();
+        let original_pane_id = app.tabs[0].focused;
+        app.split_focused(Orientation::Vertical);
+        let new_focused_pane_id = app.tabs[0].focused;
+        assert_ne!(original_pane_id, new_focused_pane_id);
+        app.panes.get_mut(&original_pane_id).unwrap().broadcast_group_member = true;
+        app.broadcast_mode = BroadcastMode::Group;
+
+        app.write_to_tab_panes(b"monkeycode_group_test\n");
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut buf = [0u8; 4096];
+        let seen_on_member = matches!(
+            app.panes.get_mut(&original_pane_id).unwrap().pty.read(&mut buf),
+            Ok(n) if n > 0 && String::from_utf8_lossy(&buf[..n]).contains("monkeycode_group_test")
+        );
+        assert!(!seen_on_member, "el grupo no debería recibir nada si el pane enfocado no es miembro");
+    }
+
+    #[test]
+    fn write_to_tab_panes_only_reaches_group_members_in_group_mode() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.split_focused(Orientation::Vertical);
+        let other_pane_id = *app.tabs[0].panes.iter().find(|id| **id != pane_id).unwrap();
+        app.panes.get_mut(&pane_id).unwrap().broadcast_group_member = true;
+        app.panes.get_mut(&other_pane_id).unwrap().broadcast_group_member = true;
+        app.broadcast_mode = BroadcastMode::Group;
+
+        app.write_to_tab_panes(b"monkeycode_group_test2\n");
+
+        let mut seen_other = false;
+        for _ in 0..100 {
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = app.panes.get_mut(&other_pane_id).unwrap().pty.read(&mut buf)
+                && n > 0
+                && String::from_utf8_lossy(&buf[..n]).contains("monkeycode_group_test2")
+            {
+                seen_other = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(seen_other, "el otro miembro del grupo debería haber recibido el broadcast");
     }
 
     #[test]
@@ -1652,6 +1736,7 @@ mod app_wiring_tests {
         app.split_focused(Orientation::Vertical);
         let second_id = app.tabs[0].focused;
         assert_ne!(first_id, second_id);
+        app.broadcast_mode = BroadcastMode::All;
 
         app.write_to_tab_panes(b"monkeycode_broadcast_test\n");
 

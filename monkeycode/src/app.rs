@@ -2,6 +2,24 @@ use super::*;
 
 const AUTOSCROLL_LINES_PER_SEC: f64 = 20.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum BroadcastMode {
+    #[default]
+    Off,
+    All,
+    Group,
+}
+
+impl BroadcastMode {
+    pub(crate) fn next(self) -> BroadcastMode {
+        match self {
+            BroadcastMode::Off => BroadcastMode::All,
+            BroadcastMode::All => BroadcastMode::Group,
+            BroadcastMode::Group => BroadcastMode::Off,
+        }
+    }
+}
+
 pub(crate) struct App {
     pub(crate) config: Config,
     pub(crate) config_path: PathBuf,
@@ -18,7 +36,7 @@ pub(crate) struct App {
     pub(crate) panes: HashMap<PaneId, Pane>,
     pub(crate) next_pane_id: u64,
     pub(crate) next_tab_number: u64,
-    pub(crate) broadcast_input: bool,
+    pub(crate) broadcast_mode: BroadcastMode,
     pub(crate) cell_size: (f32, f32),
     pub(crate) chrome_cell_size: (f32, f32),
     pub(crate) chrome_font_size: f32,
@@ -87,7 +105,7 @@ impl App {
             panes,
             next_pane_id: 0,
             next_tab_number: 1,
-            broadcast_input: false,
+            broadcast_mode: BroadcastMode::Off,
             cell_size,
             chrome_cell_size: cell_size,
             chrome_font_size,
@@ -161,6 +179,12 @@ impl App {
                 self.open_preferences();
                 return;
             }
+            MenuAction::ToggleBroadcastGroupMember => {
+                if let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) {
+                    self.toggle_broadcast_group_member(pane_id);
+                }
+                return;
+            }
             MenuAction::Copy | MenuAction::Paste | MenuAction::SelectAll | MenuAction::ClearScrollback => {}
         }
         let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
@@ -202,7 +226,8 @@ impl App {
             | MenuAction::ClosePane
             | MenuAction::NewTab
             | MenuAction::NewAgentWorktree
-            | MenuAction::Preferences => unreachable!(),
+            | MenuAction::Preferences
+            | MenuAction::ToggleBroadcastGroupMember => unreachable!(),
         }
     }
 
@@ -1458,8 +1483,16 @@ impl App {
         self.relayout_active_tab_to_window();
     }
 
-    pub(crate) fn toggle_broadcast(&mut self) {
-        self.broadcast_input = !self.broadcast_input;
+    pub(crate) fn cycle_broadcast_mode(&mut self) {
+        self.broadcast_mode = self.broadcast_mode.next();
+        self.layout_dirty = true;
+    }
+
+    pub(crate) fn toggle_broadcast_group_member(&mut self, pane_id: PaneId) {
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return;
+        };
+        pane.broadcast_group_member = !pane.broadcast_group_member;
         self.layout_dirty = true;
     }
 
@@ -1467,7 +1500,21 @@ impl App {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        let pane_ids: Vec<PaneId> = tab.panes.clone();
+        let focused = tab.focused;
+        let pane_ids: Vec<PaneId> = match self.broadcast_mode {
+            BroadcastMode::Off => return,
+            BroadcastMode::All => tab.panes.clone(),
+            BroadcastMode::Group => {
+                if !self.panes.get(&focused).is_some_and(|pane| pane.broadcast_group_member) {
+                    return;
+                }
+                tab.panes
+                    .iter()
+                    .copied()
+                    .filter(|id| self.panes.get(id).is_some_and(|pane| pane.broadcast_group_member))
+                    .collect()
+            }
+        };
         for id in pane_ids {
             if let Some(pane) = self.panes.get_mut(&id) {
                 let _ = pane.pty.write(bytes);
@@ -1894,7 +1941,11 @@ impl App {
                     cells.push(cell);
                 }
             }
-            let focused = *pane_id == focused_pane_id;
+            let focused = pane_should_show_focus_border(
+                *pane_id == focused_pane_id,
+                self.broadcast_mode,
+                pane.broadcast_group_member,
+            );
             let agent_status =
                 agent_status_for_panel(self.config.features.agent_status_indicator, pane.vt.agent_status());
             panel_cells.push((
@@ -2021,7 +2072,7 @@ impl App {
         else {
             return;
         };
-        if self.broadcast_input {
+        if self.broadcast_mode != BroadcastMode::Off {
             self.write_to_tab_panes(&bytes);
         } else {
             let _ = pane.pty.write(&bytes);

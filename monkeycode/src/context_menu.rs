@@ -12,6 +12,7 @@ pub(crate) enum MenuAction {
     NewTab,
     NewAgentWorktree,
     Preferences,
+    ToggleBroadcastGroupMember,
 }
 
 impl MenuAction {
@@ -27,6 +28,7 @@ impl MenuAction {
             MenuAction::NewTab => "New Tab",
             MenuAction::NewAgentWorktree => "New Agent Worktree…",
             MenuAction::Preferences => "Preferences",
+            MenuAction::ToggleBroadcastGroupMember => "Toggle Broadcast Group Membership",
         }
     }
 
@@ -46,6 +48,7 @@ pub(crate) fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
     actions.push(MenuAction::Paste);
     actions.push(MenuAction::SelectAll);
     actions.push(MenuAction::ClearScrollback);
+    actions.push(MenuAction::ToggleBroadcastGroupMember);
     actions.push(MenuAction::SplitHorizontal);
     actions.push(MenuAction::SplitVertical);
     actions.push(MenuAction::ClosePane);
@@ -279,6 +282,7 @@ mod context_menu_tests {
                 MenuAction::Paste,
                 MenuAction::SelectAll,
                 MenuAction::ClearScrollback,
+                MenuAction::ToggleBroadcastGroupMember,
                 MenuAction::SplitHorizontal,
                 MenuAction::SplitVertical,
                 MenuAction::ClosePane,
@@ -295,6 +299,7 @@ mod context_menu_tests {
                 MenuAction::Paste,
                 MenuAction::SelectAll,
                 MenuAction::ClearScrollback,
+                MenuAction::ToggleBroadcastGroupMember,
                 MenuAction::SplitHorizontal,
                 MenuAction::SplitVertical,
                 MenuAction::ClosePane,

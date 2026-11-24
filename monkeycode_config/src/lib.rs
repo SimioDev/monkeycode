@@ -17,11 +17,12 @@ pub enum KeyAction {
     ToggleZoom,
     NewTab,
     ToggleBroadcast,
+    ToggleBroadcastGroupMember,
     OpenSearch,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 10] = [
+    pub const ALL: [KeyAction; 11] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -31,6 +32,7 @@ impl KeyAction {
         KeyAction::ToggleZoom,
         KeyAction::NewTab,
         KeyAction::ToggleBroadcast,
+        KeyAction::ToggleBroadcastGroupMember,
         KeyAction::OpenSearch,
     ];
 
@@ -45,6 +47,7 @@ impl KeyAction {
             KeyAction::ToggleZoom => "Toggle zoom",
             KeyAction::NewTab => "New tab",
             KeyAction::ToggleBroadcast => "Toggle broadcast input",
+            KeyAction::ToggleBroadcastGroupMember => "Toggle broadcast group membership",
             KeyAction::OpenSearch => "Search scrollback",
         }
     }
@@ -60,6 +63,7 @@ impl KeyAction {
             KeyAction::ToggleZoom => "toggle_zoom",
             KeyAction::NewTab => "new_tab",
             KeyAction::ToggleBroadcast => "toggle_broadcast",
+            KeyAction::ToggleBroadcastGroupMember => "toggle_broadcast_group_member",
             KeyAction::OpenSearch => "open_search",
         }
     }
@@ -173,6 +177,7 @@ impl Default for Keybindings {
                 (KeyAction::NewTab, KeyCombo::new(true, true, "t")),
                 (KeyAction::ToggleZoom, KeyCombo::new(true, true, "x")),
                 (KeyAction::ToggleBroadcast, KeyCombo::new(true, true, "g")),
+                (KeyAction::ToggleBroadcastGroupMember, KeyCombo::new(true, true, "b")),
                 (KeyAction::OpenPreferences, KeyCombo::new(true, true, "p")),
                 (KeyAction::CopySelection, KeyCombo::new(true, true, "c")),
                 (KeyAction::PasteClipboard, KeyCombo::new(true, true, "v")),
@@ -689,6 +694,7 @@ mod keybindings_tests {
             (KeyAction::NewTab, "t"),
             (KeyAction::ToggleZoom, "x"),
             (KeyAction::ToggleBroadcast, "g"),
+            (KeyAction::ToggleBroadcastGroupMember, "b"),
             (KeyAction::OpenPreferences, "p"),
             (KeyAction::CopySelection, "c"),
             (KeyAction::PasteClipboard, "v"),

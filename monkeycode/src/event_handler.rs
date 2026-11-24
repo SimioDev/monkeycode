@@ -408,7 +408,10 @@ impl ApplicationHandler for App {
                         }
                         KeyAction::ToggleZoom => self.toggle_zoom_focused(),
                         KeyAction::NewTab => self.new_tab(),
-                        KeyAction::ToggleBroadcast => self.toggle_broadcast(),
+                        KeyAction::ToggleBroadcast => self.cycle_broadcast_mode(),
+                        KeyAction::ToggleBroadcastGroupMember => {
+                            self.toggle_broadcast_group_member(pane_id)
+                        }
                         KeyAction::OpenSearch => self.open_search(),
                     }
                     return;
@@ -452,7 +455,7 @@ impl ApplicationHandler for App {
                         pane.vt.scroll(Scroll::Bottom);
                         self.scroll_dirty = true;
                     }
-                    if self.broadcast_input {
+                    if self.broadcast_mode != BroadcastMode::Off {
                         self.write_to_tab_panes(&bytes);
                     } else {
                         let _ = pane.pty.write(&bytes);
