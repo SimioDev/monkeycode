@@ -398,9 +398,10 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        let autoscrolled = self.tick_selection_autoscroll();
         let resize_dirty = std::mem::take(&mut self.resize_dirty);
         let scroll_dirty = std::mem::take(&mut self.scroll_dirty);
-        let selection_dirty = std::mem::take(&mut self.selection_dirty);
+        let selection_dirty = std::mem::take(&mut self.selection_dirty) || autoscrolled;
         let context_menu_dirty = std::mem::take(&mut self.context_menu_dirty);
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
         let search_dirty = std::mem::take(&mut self.search_dirty);

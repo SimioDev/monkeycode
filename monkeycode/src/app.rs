@@ -1,5 +1,7 @@
 use super::*;
 
+const AUTOSCROLL_LINES_PER_SEC: f64 = 20.0;
+
 pub(crate) struct App {
     pub(crate) config: Config,
     pub(crate) config_path: PathBuf,
@@ -959,12 +961,72 @@ impl App {
         compute_rects(&tab.root, window_rect, tab.zoomed)
     }
 
-    pub(crate) fn focused_pane_content_origin(&self, width: f32, height: f32) -> Option<(f64, f64)> {
+    pub(crate) fn focused_pane_content_rect(&self, width: f32, height: f32) -> Option<PixelRect> {
         let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused)?;
         let rects = self.pane_rects_for_active_tab(width, height);
         let rect = rects.get(&pane_id)?;
-        let content_rect = inset_rect(*rect, monkeycode_renderer::CONTENT_PADDING_PX);
+        Some(inset_rect(*rect, monkeycode_renderer::CONTENT_PADDING_PX))
+    }
+
+    pub(crate) fn focused_pane_content_origin(&self, width: f32, height: f32) -> Option<(f64, f64)> {
+        let content_rect = self.focused_pane_content_rect(width, height)?;
         Some((content_rect.x as f64, content_rect.y as f64))
+    }
+
+    pub(crate) fn tick_selection_autoscroll_with_size(&mut self, width: f32, height: f32) -> bool {
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return false;
+        };
+        let Some(content_rect) = self.focused_pane_content_rect(width, height) else {
+            return false;
+        };
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return false;
+        };
+        if !pane.mouse_button_down || pane.vt.alt_screen_active() {
+            pane.autoscroll_accumulator = 0.0;
+            return false;
+        }
+
+        let (_, mouse_y) = self.mouse_pos;
+        let direction = if mouse_y < content_rect.y as f64 {
+            1
+        } else if mouse_y > (content_rect.y + content_rect.height) as f64 && pane.vt.is_scrolled_back() {
+            -1
+        } else {
+            pane.autoscroll_accumulator = 0.0;
+            return false;
+        };
+
+        pane.autoscroll_accumulator += AUTOSCROLL_LINES_PER_SEC * (WAIT_MS as f64 / 1000.0);
+        let mut scrolled = false;
+        while pane.autoscroll_accumulator >= 1.0 {
+            pane.autoscroll_accumulator -= 1.0;
+            pane.vt.scroll(Scroll::Delta(direction));
+            scrolled = true;
+        }
+        if !scrolled {
+            return false;
+        }
+
+        let (mouse_x, mouse_y) = self.mouse_pos;
+        let (row, col, edge) = pixel_to_cell(
+            mouse_x - content_rect.x as f64,
+            mouse_y - content_rect.y as f64,
+            self.cell_size,
+            pane.rows,
+            pane.cols,
+        );
+        pane.vt.update_selection(row, col, edge);
+        true
+    }
+
+    pub(crate) fn tick_selection_autoscroll(&mut self) -> bool {
+        let Some(window) = self.window.as_ref() else {
+            return false;
+        };
+        let size = window.inner_size();
+        self.tick_selection_autoscroll_with_size(size.width as f32, size.height as f32)
     }
 
     pub(crate) fn compute_hovered_url_span(&self, x: f64, y: f64) -> Option<(PaneId, u16, u16, u16)> {

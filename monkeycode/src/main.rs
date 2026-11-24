@@ -1406,6 +1406,93 @@ mod app_wiring_tests {
         assert!(seen_first, "el primer pane nunca vio el input broadcast");
         assert!(seen_second, "el segundo pane nunca vio el input broadcast");
     }
+
+    fn feed_enough_lines_to_scroll_back(app: &mut App) {
+        let pane_id = app.tabs[0].focused;
+        let pane = app.panes.get_mut(&pane_id).unwrap();
+        for i in 0..200 {
+            pane.vt.feed(format!("line {i}\r\n").as_bytes());
+        }
+    }
+
+    #[test]
+    fn tick_selection_autoscroll_scrolls_up_and_extends_the_selection_while_dragging_above_the_pane() {
+        let mut app = test_app();
+        feed_enough_lines_to_scroll_back(&mut app);
+        let pane_id = app.tabs[0].focused;
+        let content_rect = app.focused_pane_content_rect(WINDOW_W, WINDOW_H).unwrap();
+
+        {
+            let pane = app.panes.get_mut(&pane_id).unwrap();
+            pane.vt.start_selection(SelectionKind::Simple, 0, 0, CellEdge::Left);
+            pane.mouse_button_down = true;
+        }
+        app.mouse_pos = (content_rect.x as f64 + 10.0, content_rect.y as f64 - 50.0);
+
+        let mut scrolled = false;
+        for _ in 0..10 {
+            if app.tick_selection_autoscroll_with_size(WINDOW_W, WINDOW_H) {
+                scrolled = true;
+            }
+        }
+
+        assert!(scrolled);
+        assert!(app.panes[&pane_id].vt.is_scrolled_back());
+    }
+
+    #[test]
+    fn tick_selection_autoscroll_does_nothing_while_the_mouse_stays_inside_the_pane() {
+        let mut app = test_app();
+        feed_enough_lines_to_scroll_back(&mut app);
+        let pane_id = app.tabs[0].focused;
+        let content_rect = app.focused_pane_content_rect(WINDOW_W, WINDOW_H).unwrap();
+
+        {
+            let pane = app.panes.get_mut(&pane_id).unwrap();
+            pane.vt.start_selection(SelectionKind::Simple, 0, 0, CellEdge::Left);
+            pane.mouse_button_down = true;
+        }
+        app.mouse_pos = (content_rect.x as f64 + 10.0, content_rect.y as f64 + 10.0);
+
+        for _ in 0..10 {
+            assert!(!app.tick_selection_autoscroll_with_size(WINDOW_W, WINDOW_H));
+        }
+        assert!(!app.panes[&pane_id].vt.is_scrolled_back());
+    }
+
+    #[test]
+    fn tick_selection_autoscroll_does_nothing_without_an_active_drag() {
+        let mut app = test_app();
+        feed_enough_lines_to_scroll_back(&mut app);
+        let pane_id = app.tabs[0].focused;
+        let content_rect = app.focused_pane_content_rect(WINDOW_W, WINDOW_H).unwrap();
+        app.mouse_pos = (content_rect.x as f64 + 10.0, content_rect.y as f64 - 50.0);
+
+        for _ in 0..10 {
+            assert!(!app.tick_selection_autoscroll_with_size(WINDOW_W, WINDOW_H));
+        }
+        assert!(!app.panes[&pane_id].vt.is_scrolled_back());
+    }
+
+    #[test]
+    fn tick_selection_autoscroll_does_not_scroll_down_past_the_live_tail() {
+        let mut app = test_app();
+        feed_enough_lines_to_scroll_back(&mut app);
+        let pane_id = app.tabs[0].focused;
+        let content_rect = app.focused_pane_content_rect(WINDOW_W, WINDOW_H).unwrap();
+
+        {
+            let pane = app.panes.get_mut(&pane_id).unwrap();
+            pane.vt.start_selection(SelectionKind::Simple, 0, 0, CellEdge::Left);
+            pane.mouse_button_down = true;
+        }
+        app.mouse_pos = (content_rect.x as f64 + 10.0, (content_rect.y + content_rect.height) as f64 + 50.0);
+
+        for _ in 0..10 {
+            assert!(!app.tick_selection_autoscroll_with_size(WINDOW_W, WINDOW_H));
+        }
+        assert!(!app.panes[&pane_id].vt.is_scrolled_back());
+    }
 }
 
 #[cfg(test)]
