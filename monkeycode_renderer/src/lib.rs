@@ -1537,6 +1537,15 @@ mod tests {
     }
 
     #[test]
+    fn box_drawing_quads_draws_the_claude_code_tree_connector_like_a_light_corner() {
+        let (w, h) = (10.0, 20.0);
+        let tree_connector = Renderer::box_drawing_quads('\u{23BF}', w, h)
+            .expect("U+23BF (Claude Code's own tool-output connector) should draw procedurally");
+        let light_corner = Renderer::box_drawing_quads('\u{2514}', w, h).unwrap();
+        assert_eq!(tree_connector, light_corner);
+    }
+
+    #[test]
     fn box_drawing_quads_double_horizontal_and_vertical_draw_two_parallel_lines_each() {
         let h = Renderer::box_drawing_quads('\u{2550}', 10.0, 20.0).unwrap();
         assert_eq!(h.len(), 2);

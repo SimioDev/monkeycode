@@ -57,7 +57,7 @@ impl<'window> Renderer<'window> {
             '\u{2502}' | '\u{2503}' => vec![v_full],
             '\u{250C}' | '\u{250F}' | '\u{256D}' => vec![h_right, v_down],
             '\u{2510}' | '\u{2513}' | '\u{256E}' => vec![h_left, v_down],
-            '\u{2514}' | '\u{2517}' | '\u{2570}' => vec![h_right, v_up],
+            '\u{2514}' | '\u{2517}' | '\u{2570}' | '\u{23BF}' => vec![h_right, v_up],
             '\u{2518}' | '\u{251B}' | '\u{256F}' => vec![h_left, v_up],
             '\u{251C}' | '\u{2523}' => vec![v_full, h_right],
             '\u{2524}' | '\u{252B}' => vec![v_full, h_left],
