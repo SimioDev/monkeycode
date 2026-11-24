@@ -2069,6 +2069,37 @@ mod control_socket_app_tests {
     }
 
     #[test]
+    fn a_real_decset_2026_holds_the_pane_and_auto_releases_past_the_timeout() {
+        let mut app = test_app();
+        let pane_id = app.tabs[0].focused;
+        app.control_send_input(pane_id.raw(), b"printf '\\033[?2026hstill mid-frame'\n");
+
+        let mut saw_held = false;
+        for _ in 0..400 {
+            app.pump_pty();
+            if app.panes.get_mut(&pane_id).unwrap().vt.sync_update_held() {
+                saw_held = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_held, "expected DECSET 2026 to engage the synchronized-update hold");
+
+        let mut saw_catch_up_redraw = false;
+        for _ in 0..200 {
+            if app.pump_pty() {
+                saw_catch_up_redraw = true;
+            }
+            if !app.panes.get_mut(&pane_id).unwrap().vt.sync_update_held() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!app.panes.get_mut(&pane_id).unwrap().vt.sync_update_held());
+        assert!(saw_catch_up_redraw, "expected a dirty redraw once the safety timeout released the hold");
+    }
+
+    #[test]
     fn send_input_on_a_real_pane_records_an_activity_log_entry() {
         let mut app = test_app();
         let pane_id = app.tabs[0].focused;

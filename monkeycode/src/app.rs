@@ -1495,11 +1495,18 @@ impl App {
                         if let Some(text) = pane.vt.take_osc52_clipboard_copy() {
                             osc52_clipboard_copy = Some(text);
                         }
-                        dirty = true;
+                        if !pane.vt.sync_update_held() {
+                            dirty = true;
+                        }
                     }
                     Err(_) => break, // WouldBlock (no data yet) or a real I/O error either way
                 }
             }
+            let held_now = pane.vt.sync_update_held();
+            if pane.sync_update_was_held && !held_now {
+                dirty = true;
+            }
+            pane.sync_update_was_held = held_now;
             let status = pane.vt.agent_status();
             if should_fire_agent_status_notification(
                 self.config.features.agent_notifications,

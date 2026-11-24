@@ -39,6 +39,7 @@ mod vi_mode;
 use std::cell::{Cell as StdCell, RefCell};
 use std::rc::Rc;
 use std::str;
+use std::time::{Duration, Instant};
 
 use event::{Event, EventListener};
 use grid::Dimensions;
@@ -734,6 +735,89 @@ enum KittyScanEvent {
     Pop { count: u32 },
 }
 
+const SYNC_UPDATE_PARAMS_CAP: usize = 8;
+const SYNC_UPDATE_MAX_HOLD: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncUpdateScanState {
+    Ground,
+    Escape,
+    Bracket,
+    Params,
+}
+
+#[derive(Clone)]
+struct SyncUpdateScanner {
+    state: SyncUpdateScanState,
+    params: Vec<u8>,
+}
+
+impl Default for SyncUpdateScanner {
+    fn default() -> Self {
+        SyncUpdateScanner { state: SyncUpdateScanState::Ground, params: Vec::new() }
+    }
+}
+
+impl SyncUpdateScanner {
+    fn feed(&mut self, bytes: &[u8]) -> Option<bool> {
+        let mut result = None;
+        for &byte in bytes {
+            if let Some(active) = self.feed_byte(byte) {
+                result = Some(active);
+            }
+        }
+        result
+    }
+
+    fn feed_byte(&mut self, byte: u8) -> Option<bool> {
+        match self.state {
+            SyncUpdateScanState::Ground => {
+                if byte == 0x1b {
+                    self.state = SyncUpdateScanState::Escape;
+                }
+                None
+            }
+            SyncUpdateScanState::Escape => {
+                self.state = if byte == b'[' {
+                    SyncUpdateScanState::Bracket
+                } else {
+                    SyncUpdateScanState::Ground
+                };
+                None
+            }
+            SyncUpdateScanState::Bracket => {
+                if byte == b'?' {
+                    self.params.clear();
+                    self.state = SyncUpdateScanState::Params;
+                } else {
+                    self.state = SyncUpdateScanState::Ground;
+                }
+                None
+            }
+            SyncUpdateScanState::Params => match byte {
+                b'0'..=b'9' => {
+                    if self.params.len() < SYNC_UPDATE_PARAMS_CAP {
+                        self.params.push(byte);
+                    }
+                    None
+                }
+                b'h' | b'l' => {
+                    self.state = SyncUpdateScanState::Ground;
+                    (self.params == b"2026").then_some(byte == b'h')
+                }
+                0x1b => {
+                    self.state = SyncUpdateScanState::Escape;
+                    None
+                }
+                _ => {
+                    self.state = SyncUpdateScanState::Ground;
+                    None
+                }
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KittyScanState {
     Ground,
@@ -968,6 +1052,9 @@ pub struct Vt {
     kitty_alt_stack: Vec<u8>,
     pending_writes: Vec<u8>,
     osc52_clipboard_copy: Option<String>,
+    sync_update_scanner: SyncUpdateScanner,
+    sync_update_active: bool,
+    sync_update_started_at: Option<Instant>,
 }
 
 impl Vt {
@@ -997,6 +1084,9 @@ impl Vt {
             kitty_alt_stack: Vec::new(),
             pending_writes: Vec::new(),
             osc52_clipboard_copy: None,
+            sync_update_scanner: SyncUpdateScanner::default(),
+            sync_update_active: false,
+            sync_update_started_at: None,
         }
     }
 
@@ -1023,6 +1113,10 @@ impl Vt {
         self.title = self.events.title.borrow().clone();
         if let Some(text) = self.events.clipboard_store.borrow_mut().take() {
             self.osc52_clipboard_copy = Some(text);
+        }
+        if let Some(active) = self.sync_update_scanner.feed(bytes) {
+            self.sync_update_active = active;
+            self.sync_update_started_at = if active { Some(Instant::now()) } else { None };
         }
         {
             let mut engine_writes = self.events.pty_write.borrow_mut();
@@ -1057,6 +1151,17 @@ impl Vt {
 
     pub fn take_osc52_clipboard_copy(&mut self) -> Option<String> {
         self.osc52_clipboard_copy.take()
+    }
+
+    pub fn sync_update_held(&mut self) -> bool {
+        if self.sync_update_active
+            && let Some(started_at) = self.sync_update_started_at
+            && started_at.elapsed() > SYNC_UPDATE_MAX_HOLD
+        {
+            self.sync_update_active = false;
+            self.sync_update_started_at = None;
+        }
+        self.sync_update_active
     }
 
     fn current_absolute_cursor_line(&self) -> i64 {
@@ -2114,6 +2219,46 @@ mod engine_query_response_tests {
         let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
         vt.feed(b"\x1b[5n");
         assert_eq!(vt.take_pending_writes(), b"\x1b[0n".to_vec());
+    }
+}
+
+#[cfg(test)]
+mod sync_update_tests {
+    use super::*;
+
+    fn fresh_vt() -> Vt {
+        Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 })
+    }
+
+    #[test]
+    fn starts_not_held() {
+        let mut vt = fresh_vt();
+        assert!(!vt.sync_update_held());
+    }
+
+    #[test]
+    fn decset_2026_holds_and_decrst_2026_releases() {
+        let mut vt = fresh_vt();
+        vt.feed(b"\x1b[?2026h");
+        assert!(vt.sync_update_held());
+        vt.feed(b"\x1b[?2026l");
+        assert!(!vt.sync_update_held());
+    }
+
+    #[test]
+    fn an_unrelated_private_mode_does_not_trigger_the_hold() {
+        let mut vt = fresh_vt();
+        vt.feed(b"\x1b[?1049h");
+        assert!(!vt.sync_update_held());
+    }
+
+    #[test]
+    fn the_hold_auto_releases_past_the_safety_timeout_if_no_decrst_ever_arrives() {
+        let mut vt = fresh_vt();
+        vt.feed(b"\x1b[?2026h");
+        assert!(vt.sync_update_held());
+        std::thread::sleep(SYNC_UPDATE_MAX_HOLD + Duration::from_millis(50));
+        assert!(!vt.sync_update_held());
     }
 }
 
