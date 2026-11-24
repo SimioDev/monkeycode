@@ -139,21 +139,40 @@ impl ApplicationHandler for App {
                 let Some(pane_id) = self.pane_id_under_or_focused(x, y) else {
                     return;
                 };
+                let content_origin = self.window.as_ref().and_then(|w| {
+                    let size = w.inner_size();
+                    self.pane_content_origin(pane_id, size.width as f32, size.height as f32)
+                });
+                let cell_size = self.cell_size;
+                let modifiers = self.modifiers;
                 let Some(pane) = self.panes.get_mut(&pane_id) else {
                     return;
                 };
-                let lines =
-                    accumulate_scroll_lines(&mut pane.scroll_accumulator, delta, self.cell_size.1);
-                if lines != 0 {
-                    if pane.vt.alt_screen_active() {
-                        let bytes: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
-                        for _ in 0..lines.unsigned_abs() {
-                            let _ = pane.pty.write(bytes);
-                        }
-                    } else {
-                        pane.vt.scroll(Scroll::Delta(lines));
-                        self.scroll_dirty = true;
+                let lines = accumulate_scroll_lines(&mut pane.scroll_accumulator, delta, cell_size.1);
+                if lines == 0 {
+                    return;
+                }
+                if !modifiers.shift_key()
+                    && pane.vt.mouse_reporting_active()
+                    && pane.vt.sgr_mouse_mode_active()
+                    && let Some((origin_x, origin_y)) = content_origin
+                {
+                    let (row, col, _) =
+                        pixel_to_cell(x - origin_x, y - origin_y, cell_size, pane.rows, pane.cols);
+                    let bytes = sgr_wheel_report_bytes(lines > 0, col, row, modifiers);
+                    for _ in 0..lines.unsigned_abs() {
+                        let _ = pane.pty.write(&bytes);
                     }
+                    return;
+                }
+                if pane.vt.alt_screen_active() {
+                    let bytes: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                    for _ in 0..lines.unsigned_abs() {
+                        let _ = pane.pty.write(bytes);
+                    }
+                } else {
+                    pane.vt.scroll(Scroll::Delta(lines));
+                    self.scroll_dirty = true;
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -176,11 +195,11 @@ impl ApplicationHandler for App {
                         self.context_menu_dirty = true;
                     }
                 } else if let Some(window_size) = self.window.as_ref().map(|w| w.inner_size())
-                    && let Some((origin_x, origin_y)) = self
-                        .focused_pane_content_origin(window_size.width as f32, window_size.height as f32)
                     && let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+                    && let Some((origin_x, origin_y)) =
+                        self.pane_content_origin(pane_id, window_size.width as f32, window_size.height as f32)
                     && let Some(pane) = self.panes.get_mut(&pane_id)
-                    && pane.mouse_button_down
+                    && (pane.mouse_button_down || pane.reporting_mouse_button.is_some())
                 {
                     let (row, col, edge) = pixel_to_cell(
                         position.x - origin_x,
@@ -189,11 +208,45 @@ impl ApplicationHandler for App {
                         pane.rows,
                         pane.cols,
                     );
-                    pane.vt.update_selection(row, col, edge);
-                    self.selection_dirty = true;
+                    if let Some(button_code) =
+                        pane.reporting_mouse_button.filter(|_| pane.vt.mouse_drag_reporting_active())
+                    {
+                        if pane.last_reported_mouse_cell != Some((row, col)) {
+                            pane.last_reported_mouse_cell = Some((row, col));
+                            let bytes = sgr_mouse_report_bytes(
+                                button_code,
+                                MouseReportKind::Motion,
+                                col,
+                                row,
+                                self.modifiers,
+                            );
+                            let _ = pane.pty.write(&bytes);
+                        }
+                    } else if pane.mouse_button_down {
+                        pane.vt.update_selection(row, col, edge);
+                        self.selection_dirty = true;
+                    }
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => match button {
+            WindowEvent::MouseInput { state, button, .. } => {
+                let (x, y) = self.mouse_pos;
+                let over_chrome =
+                    self.context_menu.is_some() || y < tab_bar_height(self.chrome_cell_size.1) as f64;
+                if !over_chrome {
+                    if state == ElementState::Pressed {
+                        self.focus_pane_at(x, y);
+                    }
+                    let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused);
+                    if !self.modifiers.shift_key()
+                        && !self.modifiers.control_key()
+                        && let Some(button_code) = mouse_report_button_code(button)
+                        && let Some(pane_id) = pane_id
+                        && self.send_mouse_button_report(pane_id, button_code, state == ElementState::Pressed)
+                    {
+                        return;
+                    }
+                }
+                match button {
                 MouseButton::Left => {
                     if state == ElementState::Released {
                         self.dragging_tab = None;
@@ -206,12 +259,9 @@ impl ApplicationHandler for App {
                         return;
                     }
                     let (x, y) = self.mouse_pos;
-                    if state == ElementState::Pressed {
-                        if y < tab_bar_height(self.chrome_cell_size.1) as f64 {
-                            self.handle_tab_bar_click(x, y);
-                            return;
-                        }
-                        self.focus_pane_at(x, y);
+                    if state == ElementState::Pressed && y < tab_bar_height(self.chrome_cell_size.1) as f64 {
+                        self.handle_tab_bar_click(x, y);
+                        return;
                     }
                     let Some(window_size) = self.window.as_ref().map(|w| w.inner_size()) else {
                         return;
@@ -272,8 +322,6 @@ impl ApplicationHandler for App {
                     }
                 }
                 MouseButton::Right if state == ElementState::Pressed => {
-                    let (click_x, click_y) = self.mouse_pos;
-                    self.focus_pane_at(click_x, click_y);
                     let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
                         return;
                     };
@@ -309,7 +357,8 @@ impl ApplicationHandler for App {
                     self.context_menu_dirty = true;
                 }
                 _ => {}
-            },
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
                     self.handle_key_release(&event);

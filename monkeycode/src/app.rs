@@ -981,11 +981,67 @@ impl App {
         compute_rects(&tab.root, window_rect, tab.zoomed)
     }
 
-    pub(crate) fn focused_pane_content_rect(&self, width: f32, height: f32) -> Option<PixelRect> {
-        let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused)?;
+    pub(crate) fn pane_content_rect(&self, pane_id: PaneId, width: f32, height: f32) -> Option<PixelRect> {
         let rects = self.pane_rects_for_active_tab(width, height);
         let rect = rects.get(&pane_id)?;
         Some(inset_rect(*rect, monkeycode_renderer::CONTENT_PADDING_PX))
+    }
+
+    pub(crate) fn pane_content_origin(
+        &self,
+        pane_id: PaneId,
+        width: f32,
+        height: f32,
+    ) -> Option<(f64, f64)> {
+        let content_rect = self.pane_content_rect(pane_id, width, height)?;
+        Some((content_rect.x as f64, content_rect.y as f64))
+    }
+
+    pub(crate) fn send_mouse_button_report(
+        &mut self,
+        pane_id: PaneId,
+        button_code: u16,
+        pressed: bool,
+    ) -> bool {
+        let (x, y) = self.mouse_pos;
+        let Some(window_size) = self.window.as_ref().map(|w| w.inner_size()) else {
+            return false;
+        };
+        let Some((origin_x, origin_y)) =
+            self.pane_content_origin(pane_id, window_size.width as f32, window_size.height as f32)
+        else {
+            return false;
+        };
+        let cell_size = self.cell_size;
+        let modifiers = self.modifiers;
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return false;
+        };
+        let eligible = if pressed {
+            pane.vt.mouse_reporting_active() && pane.vt.sgr_mouse_mode_active()
+        } else {
+            pane.reporting_mouse_button == Some(button_code)
+        };
+        if !eligible {
+            return false;
+        }
+        let (row, col, _) = pixel_to_cell(x - origin_x, y - origin_y, cell_size, pane.rows, pane.cols);
+        let kind = if pressed { MouseReportKind::Press } else { MouseReportKind::Release };
+        let bytes = sgr_mouse_report_bytes(button_code, kind, col, row, modifiers);
+        let _ = pane.pty.write(&bytes);
+        if pressed {
+            pane.reporting_mouse_button = Some(button_code);
+            pane.last_reported_mouse_cell = Some((row, col));
+        } else {
+            pane.reporting_mouse_button = None;
+            pane.last_reported_mouse_cell = None;
+        }
+        true
+    }
+
+    pub(crate) fn focused_pane_content_rect(&self, width: f32, height: f32) -> Option<PixelRect> {
+        let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused)?;
+        self.pane_content_rect(pane_id, width, height)
     }
 
     pub(crate) fn focused_pane_content_origin(&self, width: f32, height: f32) -> Option<(f64, f64)> {

@@ -1271,6 +1271,20 @@ impl Vt {
         self.term.mode().contains(TermMode::FOCUS_IN_OUT)
     }
 
+    pub fn mouse_reporting_active(&self) -> bool {
+        self.term.mode().intersects(
+            TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+        )
+    }
+
+    pub fn mouse_drag_reporting_active(&self) -> bool {
+        self.term.mode().intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+    }
+
+    pub fn sgr_mouse_mode_active(&self) -> bool {
+        self.term.mode().contains(TermMode::SGR_MOUSE)
+    }
+
     pub fn damaged_lines(&mut self) -> Damage {
         let damage = match self.term.damage() {
             TermDamage::Full => Damage::Full,
@@ -2009,6 +2023,52 @@ mod focus_reporting_tests {
         assert!(vt.focus_reporting_active());
         vt.feed(b"\x1b[?1004l");
         assert!(!vt.focus_reporting_active());
+    }
+}
+
+#[cfg(test)]
+mod mouse_reporting_tests {
+    use super::*;
+
+    fn fresh_vt() -> Vt {
+        Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 })
+    }
+
+    #[test]
+    fn starts_inactive_by_default() {
+        let vt = fresh_vt();
+        assert!(!vt.mouse_reporting_active());
+        assert!(!vt.mouse_drag_reporting_active());
+        assert!(!vt.sgr_mouse_mode_active());
+    }
+
+    #[test]
+    fn decset_1000_enables_click_reporting_only() {
+        let mut vt = fresh_vt();
+        vt.feed(b"\x1b[?1000h");
+        assert!(vt.mouse_reporting_active());
+        assert!(!vt.mouse_drag_reporting_active());
+        vt.feed(b"\x1b[?1000l");
+        assert!(!vt.mouse_reporting_active());
+    }
+
+    #[test]
+    fn decset_1002_enables_drag_reporting() {
+        let mut vt = fresh_vt();
+        vt.feed(b"\x1b[?1002h");
+        assert!(vt.mouse_reporting_active());
+        assert!(vt.mouse_drag_reporting_active());
+        vt.feed(b"\x1b[?1002l");
+        assert!(!vt.mouse_drag_reporting_active());
+    }
+
+    #[test]
+    fn decset_1006_enables_sgr_coordinates() {
+        let mut vt = fresh_vt();
+        vt.feed(b"\x1b[?1006h");
+        assert!(vt.sgr_mouse_mode_active());
+        vt.feed(b"\x1b[?1006l");
+        assert!(!vt.sgr_mouse_mode_active());
     }
 }
 

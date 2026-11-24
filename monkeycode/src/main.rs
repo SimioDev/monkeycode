@@ -112,6 +112,55 @@ fn accumulate_scroll_lines(accumulator: &mut f64, delta: MouseScrollDelta, cell_
     whole_lines as i32
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MouseReportKind {
+    Press,
+    Release,
+    Motion,
+}
+
+pub(crate) fn mouse_report_button_code(button: MouseButton) -> Option<u16> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        _ => None,
+    }
+}
+
+pub(crate) fn sgr_mouse_report_bytes(
+    button_code: u16,
+    kind: MouseReportKind,
+    col: u16,
+    row: u16,
+    modifiers: ModifiersState,
+) -> Vec<u8> {
+    let mut code = button_code;
+    if kind == MouseReportKind::Motion {
+        code |= 0x20;
+    }
+    if modifiers.shift_key() {
+        code |= 0x04;
+    }
+    if modifiers.alt_key() {
+        code |= 0x08;
+    }
+    if modifiers.control_key() {
+        code |= 0x10;
+    }
+    let final_char = if kind == MouseReportKind::Release { 'm' } else { 'M' };
+    format!("\x1b[<{code};{};{}{final_char}", col as u32 + 1, row as u32 + 1).into_bytes()
+}
+
+pub(crate) fn sgr_wheel_report_bytes(
+    scrolled_up: bool,
+    col: u16,
+    row: u16,
+    modifiers: ModifiersState,
+) -> Vec<u8> {
+    sgr_mouse_report_bytes(if scrolled_up { 64 } else { 65 }, MouseReportKind::Press, col, row, modifiers)
+}
+
 const FONT_ZOOM_POINTS_PER_WHEEL_NOTCH: f64 = 1.0;
 
 fn accumulate_font_zoom_points(accumulator: &mut f64, delta: MouseScrollDelta, cell_height: f32) -> i32 {
@@ -721,6 +770,55 @@ mod key_event_tests {
         assert_eq!(
             accumulate_font_zoom_points(&mut accumulator, MouseScrollDelta::LineDelta(0.0, -1.0), 20.0),
             -1
+        );
+    }
+
+    #[test]
+    fn mouse_report_button_code_maps_the_three_buttons_winit_supports() {
+        assert_eq!(mouse_report_button_code(MouseButton::Left), Some(0));
+        assert_eq!(mouse_report_button_code(MouseButton::Middle), Some(1));
+        assert_eq!(mouse_report_button_code(MouseButton::Right), Some(2));
+        assert_eq!(mouse_report_button_code(MouseButton::Back), None);
+        assert_eq!(mouse_report_button_code(MouseButton::Forward), None);
+    }
+
+    #[test]
+    fn sgr_mouse_report_bytes_encodes_a_left_press_with_one_based_coordinates() {
+        let bytes = sgr_mouse_report_bytes(0, MouseReportKind::Press, 4, 9, ModifiersState::empty());
+        assert_eq!(bytes, b"\x1b[<0;5;10M".to_vec());
+    }
+
+    #[test]
+    fn sgr_mouse_report_bytes_release_uses_lowercase_m() {
+        let bytes = sgr_mouse_report_bytes(0, MouseReportKind::Release, 0, 0, ModifiersState::empty());
+        assert_eq!(bytes, b"\x1b[<0;1;1m".to_vec());
+    }
+
+    #[test]
+    fn sgr_mouse_report_bytes_motion_sets_the_motion_bit() {
+        let bytes = sgr_mouse_report_bytes(0, MouseReportKind::Motion, 0, 0, ModifiersState::empty());
+        assert_eq!(bytes, b"\x1b[<32;1;1M".to_vec());
+    }
+
+    #[test]
+    fn sgr_mouse_report_bytes_encodes_modifiers() {
+        let bytes =
+            sgr_mouse_report_bytes(2, MouseReportKind::Press, 0, 0, ModifiersState::SHIFT);
+        assert_eq!(bytes, b"\x1b[<6;1;1M".to_vec());
+        let bytes =
+            sgr_mouse_report_bytes(2, MouseReportKind::Press, 0, 0, ModifiersState::CONTROL);
+        assert_eq!(bytes, b"\x1b[<18;1;1M".to_vec());
+    }
+
+    #[test]
+    fn sgr_wheel_report_bytes_uses_the_wheel_button_codes() {
+        assert_eq!(
+            sgr_wheel_report_bytes(true, 0, 0, ModifiersState::empty()),
+            b"\x1b[<64;1;1M".to_vec()
+        );
+        assert_eq!(
+            sgr_wheel_report_bytes(false, 0, 0, ModifiersState::empty()),
+            b"\x1b[<65;1;1M".to_vec()
         );
     }
 
