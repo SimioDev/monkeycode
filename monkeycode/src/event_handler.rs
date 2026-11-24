@@ -360,6 +360,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let kitty_flags = pane.vt.kitty_flags();
+                let app_cursor_keys = pane.vt.application_cursor_keys_active();
                 let bytes = if kitty_flags != 0 {
                     let event_type = if event.repeat {
                         KittyEventType::Repeat
@@ -367,9 +368,9 @@ impl ApplicationHandler for App {
                         KittyEventType::Press
                     };
                     kitty_key_event_to_bytes(&event, self.modifiers, kitty_flags, event_type)
-                        .or_else(|| key_event_to_bytes(&event))
+                        .or_else(|| key_event_to_bytes(&event, app_cursor_keys))
                 } else {
-                    key_event_to_bytes(&event)
+                    key_event_to_bytes(&event, app_cursor_keys)
                 };
                 if let Some(bytes) = bytes {
                     if pane.vt.has_selection() {

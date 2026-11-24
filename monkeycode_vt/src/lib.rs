@@ -1237,6 +1237,10 @@ impl Vt {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
+    pub fn application_cursor_keys_active(&self) -> bool {
+        self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
     pub fn damaged_lines(&mut self) -> Damage {
         let damage = match self.term.damage() {
             TermDamage::Full => Damage::Full,
@@ -1864,6 +1868,26 @@ mod title_sanitization_tests {
         let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
         vt.feed(b"\x1b]0;evil\ntitle\x07");
         assert_eq!(vt.title(), Some("eviltitle"));
+    }
+}
+
+#[cfg(test)]
+mod application_cursor_keys_tests {
+    use super::*;
+
+    #[test]
+    fn starts_inactive_by_default() {
+        let vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        assert!(!vt.application_cursor_keys_active());
+    }
+
+    #[test]
+    fn decset_1_turns_it_on_and_decrst_1_turns_it_back_off() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"\x1b[?1h");
+        assert!(vt.application_cursor_keys_active());
+        vt.feed(b"\x1b[?1l");
+        assert!(!vt.application_cursor_keys_active());
     }
 }
 

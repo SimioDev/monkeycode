@@ -482,17 +482,17 @@ fn shift_scroll_shortcut(named: &NamedKey) -> Option<Scroll> {
     }
 }
 
-fn named_key_bytes(key: &NamedKey) -> Option<&'static [u8]> {
+fn named_key_bytes(key: &NamedKey, app_cursor_keys: bool) -> Option<&'static [u8]> {
     match key {
         NamedKey::Enter => Some(b"\r"),
         NamedKey::Backspace => Some(&[0x7f]),
         NamedKey::Tab => Some(b"\t"),
-        NamedKey::ArrowUp => Some(b"\x1b[A"),
-        NamedKey::ArrowDown => Some(b"\x1b[B"),
-        NamedKey::ArrowRight => Some(b"\x1b[C"),
-        NamedKey::ArrowLeft => Some(b"\x1b[D"),
-        NamedKey::Home => Some(b"\x1bOH"),
-        NamedKey::End => Some(b"\x1bOF"),
+        NamedKey::ArrowUp => Some(if app_cursor_keys { b"\x1bOA" } else { b"\x1b[A" }),
+        NamedKey::ArrowDown => Some(if app_cursor_keys { b"\x1bOB" } else { b"\x1b[B" }),
+        NamedKey::ArrowRight => Some(if app_cursor_keys { b"\x1bOC" } else { b"\x1b[C" }),
+        NamedKey::ArrowLeft => Some(if app_cursor_keys { b"\x1bOD" } else { b"\x1b[D" }),
+        NamedKey::Home => Some(if app_cursor_keys { b"\x1bOH" } else { b"\x1b[H" }),
+        NamedKey::End => Some(if app_cursor_keys { b"\x1bOF" } else { b"\x1b[F" }),
         NamedKey::Delete => Some(b"\x1b[3~"),
         NamedKey::PageUp => Some(b"\x1b[5~"),
         NamedKey::PageDown => Some(b"\x1b[6~"),
@@ -500,9 +500,9 @@ fn named_key_bytes(key: &NamedKey) -> Option<&'static [u8]> {
     }
 }
 
-fn key_event_to_bytes(event: &winit::event::KeyEvent) -> Option<Vec<u8>> {
+fn key_event_to_bytes(event: &winit::event::KeyEvent, app_cursor_keys: bool) -> Option<Vec<u8>> {
     if let Key::Named(named) = &event.logical_key
-        && let Some(bytes) = named_key_bytes(named)
+        && let Some(bytes) = named_key_bytes(named, app_cursor_keys)
     {
         return Some(bytes.to_vec());
     }
@@ -576,25 +576,42 @@ mod key_event_tests {
     use super::*;
 
     #[test]
-    fn named_keys_map_to_expected_control_sequences() {
-        assert_eq!(named_key_bytes(&NamedKey::Enter), Some(&b"\r"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::Backspace), Some(&[0x7f][..]));
-        assert_eq!(named_key_bytes(&NamedKey::Tab), Some(&b"\t"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::ArrowUp), Some(&b"\x1b[A"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::ArrowDown), Some(&b"\x1b[B"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::ArrowRight), Some(&b"\x1b[C"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::ArrowLeft), Some(&b"\x1b[D"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::Home), Some(&b"\x1bOH"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::End), Some(&b"\x1bOF"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::Delete), Some(&b"\x1b[3~"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::PageUp), Some(&b"\x1b[5~"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::PageDown), Some(&b"\x1b[6~"[..]));
+    fn named_keys_map_to_expected_control_sequences_in_normal_cursor_mode() {
+        assert_eq!(named_key_bytes(&NamedKey::Enter, false), Some(&b"\r"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Backspace, false), Some(&[0x7f][..]));
+        assert_eq!(named_key_bytes(&NamedKey::Tab, false), Some(&b"\t"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowUp, false), Some(&b"\x1b[A"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowDown, false), Some(&b"\x1b[B"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowRight, false), Some(&b"\x1b[C"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowLeft, false), Some(&b"\x1b[D"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Home, false), Some(&b"\x1b[H"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::End, false), Some(&b"\x1b[F"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Delete, false), Some(&b"\x1b[3~"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::PageUp, false), Some(&b"\x1b[5~"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::PageDown, false), Some(&b"\x1b[6~"[..]));
+    }
+
+    #[test]
+    fn cursor_keys_switch_to_ss3_sequences_in_application_cursor_mode() {
+        assert_eq!(named_key_bytes(&NamedKey::ArrowUp, true), Some(&b"\x1bOA"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowDown, true), Some(&b"\x1bOB"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowRight, true), Some(&b"\x1bOC"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::ArrowLeft, true), Some(&b"\x1bOD"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Home, true), Some(&b"\x1bOH"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::End, true), Some(&b"\x1bOF"[..]));
+    }
+
+    #[test]
+    fn keys_unrelated_to_cursor_mode_stay_the_same_in_either_mode() {
+        assert_eq!(named_key_bytes(&NamedKey::Delete, true), Some(&b"\x1b[3~"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::PageUp, true), Some(&b"\x1b[5~"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::PageDown, true), Some(&b"\x1b[6~"[..]));
     }
 
     #[test]
     fn unmapped_named_keys_return_none() {
-        assert_eq!(named_key_bytes(&NamedKey::F1), None);
-        assert_eq!(named_key_bytes(&NamedKey::Escape), None);
+        assert_eq!(named_key_bytes(&NamedKey::F1, false), None);
+        assert_eq!(named_key_bytes(&NamedKey::Escape, false), None);
     }
 
     #[test]
