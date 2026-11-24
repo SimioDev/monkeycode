@@ -1,6 +1,10 @@
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
+
+mod glyph_cache;
+
+pub use glyph_cache::GlyphCache;
+use glyph_cache::{CachedGlyph, GLYPH_CACHE_CAPACITY, GlyphCacheKey};
 
 const GENERIC_MONOSPACE_FAMILY: &str = "monospace";
 const MENU_BORDER_THICKNESS_PX: f32 = 1.0;
@@ -112,30 +116,6 @@ impl fmt::Display for RendererInitError {
 
 impl std::error::Error for RendererInitError {}
 
-#[derive(Clone)]
-struct CachedGlyph {
-    width: u16,
-    height: u16,
-    left: i32,
-    top: i32,
-    content_type: glyphon::ContentType,
-    data: Vec<u8>,
-}
-
-const GLYPH_CACHE_CAPACITY: usize = 16384;
-
-type GlyphCacheKey = (char, glyphon::Weight, glyphon::Style);
-
-#[derive(Default)]
-pub struct GlyphCache {
-    by_char: HashMap<GlyphCacheKey, u16>,
-    entries: Vec<Option<CachedGlyph>>,
-    entry_chars: Vec<GlyphCacheKey>,
-    last_used: Vec<u64>,
-    tick: u64,
-    evicted_this_pass: bool,
-    fallback_families_by_char: HashMap<char, Vec<String>>,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
