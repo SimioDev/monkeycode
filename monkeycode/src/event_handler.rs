@@ -20,6 +20,10 @@ impl ApplicationHandler for App {
             &self.config.font_family,
             Renderer::physical_font_size(self.config.font_size, self.scale_factor),
         );
+        self.chrome_cell_size = Renderer::measure_cell_size(
+            &self.config.font_family,
+            Renderer::physical_font_size(self.chrome_font_size, self.scale_factor),
+        );
 
         let size = window.inner_size();
         self.handle_resize(size.width, size.height);
@@ -104,6 +108,10 @@ impl ApplicationHandler for App {
                     &self.config.font_family,
                     Renderer::physical_font_size(self.config.font_size, self.scale_factor),
                 );
+                self.chrome_cell_size = Renderer::measure_cell_size(
+                    &self.config.font_family,
+                    Renderer::physical_font_size(self.chrome_font_size, self.scale_factor),
+                );
                 if let Some(window) = self.window.as_ref() {
                     let size = window.inner_size();
                     self.handle_resize(size.width, size.height);
@@ -186,7 +194,7 @@ impl ApplicationHandler for App {
                     }
                     let (x, y) = self.mouse_pos;
                     if state == ElementState::Pressed {
-                        if y < tab_bar_height(self.cell_size.1) as f64 {
+                        if y < tab_bar_height(self.chrome_cell_size.1) as f64 {
                             self.handle_tab_bar_click(x, y);
                             return;
                         }
@@ -280,8 +288,8 @@ impl ApplicationHandler for App {
                         x,
                         y,
                         has_selection,
-                        self.cell_size.0,
-                        self.cell_size.1,
+                        self.chrome_cell_size.0,
+                        self.chrome_cell_size.1,
                         window_width,
                         window_height,
                     );

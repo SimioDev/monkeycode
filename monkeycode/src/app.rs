@@ -20,6 +20,8 @@ pub(crate) struct App {
     pub(crate) next_tab_number: u64,
     pub(crate) broadcast_input: bool,
     pub(crate) cell_size: (f32, f32),
+    pub(crate) chrome_cell_size: (f32, f32),
+    pub(crate) chrome_font_size: f32,
     pub(crate) resize_dirty: bool,
     pub(crate) scroll_dirty: bool,
     pub(crate) selection_dirty: bool,
@@ -55,6 +57,7 @@ impl App {
     pub(crate) fn new(config: Config, config_path: PathBuf) -> App {
         let profiles_dir = monkeycode_config::profiles_dir(&config_path);
         let cell_size = Renderer::measure_cell_size(&config.font_family, config.font_size);
+        let chrome_font_size = config.font_size;
         let control_socket_enabled = config.features.control_socket;
 
         // Default starting grid before we have a real window size; the
@@ -85,6 +88,8 @@ impl App {
             next_tab_number: 1,
             broadcast_input: false,
             cell_size,
+            chrome_cell_size: cell_size,
+            chrome_font_size,
             resize_dirty: false,
             scroll_dirty: false,
             selection_dirty: false,
@@ -969,7 +974,7 @@ impl App {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return HashMap::new();
         };
-        let window_rect = window_rect_below_tab_bar(self.cell_size.1, width, height);
+        let window_rect = window_rect_below_tab_bar(self.chrome_cell_size.1, width, height);
         compute_rects(&tab.root, window_rect, tab.zoomed)
     }
 
@@ -1106,12 +1111,13 @@ impl App {
     }
 
     pub(crate) fn handle_tab_bar_click_with_width(&mut self, x: f64, y: f64, width: f32) {
-        let bar = build_tab_bar(&self.tabs, &self.panes, width, self.cell_size.0, self.cell_size.1);
+        let bar =
+            build_tab_bar(&self.tabs, &self.panes, width, self.chrome_cell_size.0, self.chrome_cell_size.1);
         if tab_bar_new_tab_button_hit_test(&bar, x, y) {
             self.new_tab();
             return;
         }
-        if let Some(index) = tab_bar_close_button_hit_test(&bar, self.cell_size.0, x, y) {
+        if let Some(index) = tab_bar_close_button_hit_test(&bar, self.chrome_cell_size.0, x, y) {
             self.close_tab(index);
             return;
         }
@@ -1125,7 +1131,8 @@ impl App {
     }
 
     pub(crate) fn handle_tab_drag_with_width(&mut self, dragging_index: usize, x: f64, y: f64, width: f32) {
-        let bar = build_tab_bar(&self.tabs, &self.panes, width, self.cell_size.0, self.cell_size.1);
+        let bar =
+            build_tab_bar(&self.tabs, &self.panes, width, self.chrome_cell_size.0, self.chrome_cell_size.1);
         let Some(target_index) = tab_bar_tab_hit_test(&bar, x, y) else {
             return;
         };
@@ -1738,7 +1745,7 @@ impl App {
         };
 
         let size = window.inner_size();
-        let window_rect = window_rect_below_tab_bar(self.cell_size.1, size.width as f32, size.height as f32);
+        let window_rect = window_rect_below_tab_bar(self.chrome_cell_size.1, size.width as f32, size.height as f32);
         let rects = compute_rects(&tab.root, window_rect, tab.zoomed);
         let focused_pane_id = tab.focused;
         let mut pane_ids: Vec<PaneId> = rects.keys().copied().collect();
@@ -1866,8 +1873,8 @@ impl App {
             &self.tabs,
             &self.panes,
             size.width as f32,
-            self.cell_size.0,
-            self.cell_size.1,
+            self.chrome_cell_size.0,
+            self.chrome_cell_size.1,
         );
         let tab_label_refs: Vec<&str> = tab_bar.labels.iter().map(|label| label.as_str()).collect();
         let tab_bar_view = TabBarView {
@@ -1876,7 +1883,7 @@ impl App {
             width: tab_bar.width,
             height: tab_bar.height,
             new_tab_button_width: tab_bar.new_tab_button_width,
-            close_button_width: close_button_width(self.cell_size.0),
+            close_button_width: close_button_width(self.chrome_cell_size.0),
             labels: &tab_label_refs,
             widths: &tab_bar.widths,
             active: self.active_tab,

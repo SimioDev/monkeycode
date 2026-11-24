@@ -1403,6 +1403,22 @@ mod app_wiring_tests {
     }
 
     #[test]
+    fn zooming_the_font_leaves_the_chrome_cell_size_and_font_size_untouched() {
+        let mut app = test_app();
+        let starting_chrome_cell_size = app.chrome_cell_size;
+        let starting_chrome_font_size = app.chrome_font_size;
+        let starting_cell_size = app.cell_size;
+
+        for _ in 0..20 {
+            app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+        }
+
+        assert_ne!(app.cell_size, starting_cell_size);
+        assert_eq!(app.chrome_cell_size, starting_chrome_cell_size);
+        assert_eq!(app.chrome_font_size, starting_chrome_font_size);
+    }
+
+    #[test]
     fn close_tab_removes_the_tab_and_its_panes() {
         let mut app = test_app();
         app.new_tab();

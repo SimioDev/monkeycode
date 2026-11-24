@@ -287,6 +287,11 @@ pub struct Renderer<'window> {
     cell_height: f32,
     baseline: f32,
     font_size_logical: f32,
+    chrome_metrics: glyphon::Metrics,
+    chrome_cell_width: f32,
+    chrome_cell_height: f32,
+    chrome_baseline: f32,
+    chrome_font_size_logical: f32,
     scale_factor: f64,
     glyph_cache: GlyphCache,
     quad_pipeline: wgpu::RenderPipeline,
@@ -522,6 +527,11 @@ impl<'window> Renderer<'window> {
             cell_height,
             baseline,
             font_size_logical: config.font_size,
+            chrome_metrics: metrics,
+            chrome_cell_width: cell_width,
+            chrome_cell_height: cell_height,
+            chrome_baseline: baseline,
+            chrome_font_size_logical: config.font_size,
             scale_factor,
             glyph_cache: GlyphCache::default(),
             quad_pipeline,
@@ -614,6 +624,20 @@ impl<'window> Renderer<'window> {
         self.cell_height = cell_height;
         self.baseline =
             Self::measure_baseline(self.font_family.as_str(), &mut self.font_system, self.metrics);
+
+        let chrome_physical_font_size =
+            Self::physical_font_size(self.chrome_font_size_logical, self.scale_factor);
+        let chrome_line_height = chrome_physical_font_size * 1.25;
+        self.chrome_metrics = glyphon::Metrics::new(chrome_physical_font_size, chrome_line_height);
+        let (chrome_cell_width, chrome_cell_height) =
+            Self::measure_cell_size(self.font_family.as_str(), chrome_physical_font_size);
+        self.chrome_cell_width = chrome_cell_width;
+        self.chrome_cell_height = chrome_cell_height;
+        self.chrome_baseline = Self::measure_baseline(
+            self.font_family.as_str(),
+            &mut self.font_system,
+            self.chrome_metrics,
+        );
 
         self.glyph_cache = GlyphCache::default();
         self.panel_caches.clear();
@@ -951,11 +975,11 @@ impl<'window> Renderer<'window> {
                 &mut self.glyph_cache,
                 &mut self.font_system,
                 &mut self.swash_cache,
-                self.metrics,
+                self.chrome_metrics,
                 &attrs,
-                self.cell_width,
-                self.cell_height,
-                self.baseline,
+                self.chrome_cell_width,
+                self.chrome_cell_height,
+                self.chrome_baseline,
                 self.premultiplied_alpha,
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
@@ -973,11 +997,11 @@ impl<'window> Renderer<'window> {
                 &mut self.glyph_cache,
                 &mut self.font_system,
                 &mut self.swash_cache,
-                self.metrics,
+                self.chrome_metrics,
                 &attrs,
-                self.cell_width,
-                self.cell_height,
-                self.baseline,
+                self.chrome_cell_width,
+                self.chrome_cell_height,
+                self.chrome_baseline,
                 self.premultiplied_alpha,
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
