@@ -475,8 +475,8 @@ fn named_key_bytes(key: &NamedKey) -> Option<&'static [u8]> {
         NamedKey::ArrowDown => Some(b"\x1b[B"),
         NamedKey::ArrowRight => Some(b"\x1b[C"),
         NamedKey::ArrowLeft => Some(b"\x1b[D"),
-        NamedKey::Home => Some(b"\x1b[H"),
-        NamedKey::End => Some(b"\x1b[F"),
+        NamedKey::Home => Some(b"\x1bOH"),
+        NamedKey::End => Some(b"\x1bOF"),
         NamedKey::Delete => Some(b"\x1b[3~"),
         NamedKey::PageUp => Some(b"\x1b[5~"),
         NamedKey::PageDown => Some(b"\x1b[6~"),
@@ -568,8 +568,8 @@ mod key_event_tests {
         assert_eq!(named_key_bytes(&NamedKey::ArrowDown), Some(&b"\x1b[B"[..]));
         assert_eq!(named_key_bytes(&NamedKey::ArrowRight), Some(&b"\x1b[C"[..]));
         assert_eq!(named_key_bytes(&NamedKey::ArrowLeft), Some(&b"\x1b[D"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::Home), Some(&b"\x1b[H"[..]));
-        assert_eq!(named_key_bytes(&NamedKey::End), Some(&b"\x1b[F"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::Home), Some(&b"\x1bOH"[..]));
+        assert_eq!(named_key_bytes(&NamedKey::End), Some(&b"\x1bOF"[..]));
         assert_eq!(named_key_bytes(&NamedKey::Delete), Some(&b"\x1b[3~"[..]));
         assert_eq!(named_key_bytes(&NamedKey::PageUp), Some(&b"\x1b[5~"[..]));
         assert_eq!(named_key_bytes(&NamedKey::PageDown), Some(&b"\x1b[6~"[..]));
