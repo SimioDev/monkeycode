@@ -1421,6 +1421,7 @@ impl App {
 
     pub(crate) fn pump_pty(&mut self) -> bool {
         let mut dirty = false;
+        let mut osc52_clipboard_copy: Option<String> = None;
         for pane in self.panes.values_mut() {
             let mut buf = [0u8; PTY_READ_CHUNK_SIZE];
             for _ in 0..MAX_PTY_READS_PER_TICK {
@@ -1434,6 +1435,9 @@ impl App {
                         let pending_writes = pane.vt.take_pending_writes();
                         if !pending_writes.is_empty() {
                             let _ = pane.pty.write(&pending_writes);
+                        }
+                        if let Some(text) = pane.vt.take_osc52_clipboard_copy() {
+                            osc52_clipboard_copy = Some(text);
                         }
                         dirty = true;
                     }
@@ -1449,6 +1453,9 @@ impl App {
                 notify_agent_status_change(pane.vt.title(), status);
             }
             pane.last_notified_agent_status = status;
+        }
+        if let Some(text) = osc52_clipboard_copy {
+            copy_to_clipboard(&mut self.clipboard, &text);
         }
         dirty
     }

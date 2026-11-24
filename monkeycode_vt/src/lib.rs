@@ -46,7 +46,7 @@ use grid::Scroll as VendoredScroll;
 use index::{Column, Line, Point, Side};
 use selection::{Selection as VendoredSelection, SelectionType as VendoredSelectionType};
 use term::test::TermSize;
-use term::{Config, Term, TermDamage, TermMode};
+use term::{ClipboardType, Config, Term, TermDamage, TermMode};
 use vte::ansi::{ClearMode, Color, CursorShape as VteCursorShape, Handler, NamedColor};
 
 /// Plain RGB color: publicly constructible, no alacritty-internal context
@@ -192,6 +192,8 @@ fn to_vendored_side(edge: CellEdge) -> Side {
 struct TermEventSink {
     bell: Rc<StdCell<bool>>,
     title: Rc<RefCell<Option<String>>>,
+    clipboard_store: Rc<RefCell<Option<String>>>,
+    pty_write: Rc<RefCell<Vec<u8>>>,
 }
 
 const AGENT_STATUS_OSC_CODE: &[u8] = b"7501";
@@ -935,6 +937,10 @@ impl EventListener for TermEventSink {
             Event::Bell => self.bell.set(true),
             Event::Title(title) => *self.title.borrow_mut() = Some(sanitize_title(&title)),
             Event::ResetTitle => *self.title.borrow_mut() = None,
+            Event::ClipboardStore(ClipboardType::Clipboard, text) => {
+                *self.clipboard_store.borrow_mut() = Some(text)
+            }
+            Event::PtyWrite(text) => self.pty_write.borrow_mut().extend_from_slice(text.as_bytes()),
             _ => {}
         }
     }
@@ -961,6 +967,7 @@ pub struct Vt {
     kitty_main_stack: Vec<u8>,
     kitty_alt_stack: Vec<u8>,
     pending_writes: Vec<u8>,
+    osc52_clipboard_copy: Option<String>,
 }
 
 impl Vt {
@@ -989,6 +996,7 @@ impl Vt {
             kitty_main_stack: Vec::new(),
             kitty_alt_stack: Vec::new(),
             pending_writes: Vec::new(),
+            osc52_clipboard_copy: None,
         }
     }
 
@@ -1013,6 +1021,15 @@ impl Vt {
         }
         self.parser.advance(&mut self.term, &bytes[cursor..]);
         self.title = self.events.title.borrow().clone();
+        if let Some(text) = self.events.clipboard_store.borrow_mut().take() {
+            self.osc52_clipboard_copy = Some(text);
+        }
+        {
+            let mut engine_writes = self.events.pty_write.borrow_mut();
+            if !engine_writes.is_empty() {
+                self.pending_writes.append(&mut engine_writes);
+            }
+        }
         self.agent_status_scanner.feed(bytes, &mut self.agent_status);
         self.cwd_scanner.feed(bytes, &mut self.cwd);
     }
@@ -1036,6 +1053,10 @@ impl Vt {
 
     pub fn take_pending_writes(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pending_writes)
+    }
+
+    pub fn take_osc52_clipboard_copy(&mut self) -> Option<String> {
+        self.osc52_clipboard_copy.take()
     }
 
     fn current_absolute_cursor_line(&self) -> i64 {
@@ -1937,6 +1958,51 @@ mod focus_reporting_tests {
         assert!(vt.focus_reporting_active());
         vt.feed(b"\x1b[?1004l");
         assert!(!vt.focus_reporting_active());
+    }
+}
+
+#[cfg(test)]
+mod osc52_clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn starts_with_no_pending_clipboard_copy() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        assert_eq!(vt.take_osc52_clipboard_copy(), None);
+    }
+
+    #[test]
+    fn osc_52_c_store_surfaces_the_decoded_text_once() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(vt.take_osc52_clipboard_copy(), Some("hello".to_string()));
+        assert_eq!(vt.take_osc52_clipboard_copy(), None);
+    }
+
+    #[test]
+    fn osc_52_s_primary_selection_store_is_ignored() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"\x1b]52;s;aGVsbG8=\x07");
+        assert_eq!(vt.take_osc52_clipboard_copy(), None);
+    }
+}
+
+#[cfg(test)]
+mod engine_query_response_tests {
+    use super::*;
+
+    #[test]
+    fn cursor_position_report_answers_with_the_current_row_and_column() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"hello\x1b[6n");
+        assert_eq!(vt.take_pending_writes(), b"\x1b[1;6R".to_vec());
+    }
+
+    #[test]
+    fn device_status_report_answers_terminal_ok() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"\x1b[5n");
+        assert_eq!(vt.take_pending_writes(), b"\x1b[0n".to_vec());
     }
 }
 
