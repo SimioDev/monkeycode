@@ -1241,6 +1241,10 @@ impl Vt {
         self.term.mode().contains(TermMode::APP_CURSOR)
     }
 
+    pub fn bracketed_paste_active(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn damaged_lines(&mut self) -> Damage {
         let damage = match self.term.damage() {
             TermDamage::Full => Damage::Full,
@@ -1888,6 +1892,26 @@ mod application_cursor_keys_tests {
         assert!(vt.application_cursor_keys_active());
         vt.feed(b"\x1b[?1l");
         assert!(!vt.application_cursor_keys_active());
+    }
+}
+
+#[cfg(test)]
+mod bracketed_paste_tests {
+    use super::*;
+
+    #[test]
+    fn starts_inactive_by_default() {
+        let vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        assert!(!vt.bracketed_paste_active());
+    }
+
+    #[test]
+    fn decset_2004_turns_it_on_and_decrst_2004_turns_it_back_off() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"\x1b[?2004h");
+        assert!(vt.bracketed_paste_active());
+        vt.feed(b"\x1b[?2004l");
+        assert!(!vt.bracketed_paste_active());
     }
 }
 

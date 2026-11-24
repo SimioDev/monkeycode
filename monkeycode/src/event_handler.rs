@@ -334,7 +334,8 @@ impl ApplicationHandler for App {
                                     pane.vt.scroll(Scroll::Bottom);
                                     self.scroll_dirty = true;
                                 }
-                                let _ = pane.pty.write(text.as_bytes());
+                                let payload = paste_payload(pane.vt.bracketed_paste_active(), &text);
+                                let _ = pane.pty.write(&payload);
                             }
                         }
                         KeyAction::ClosePane => self.close_focused_pane(event_loop),

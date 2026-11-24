@@ -255,6 +255,17 @@ fn read_clipboard(clipboard: &mut Option<arboard::Clipboard>) -> Option<String> 
     clipboard_handle(clipboard)?.get_text().ok()
 }
 
+fn paste_payload(bracketed: bool, text: &str) -> Vec<u8> {
+    if !bracketed {
+        return text.as_bytes().to_vec();
+    }
+    let mut out = Vec::with_capacity(text.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
 fn is_openable_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
@@ -978,6 +989,24 @@ mod link_open_tests {
         assert!(!is_openable_url("ftp://example.com"));
         assert!(!is_openable_url(""));
         assert!(!is_openable_url("not a url at all"));
+    }
+}
+
+#[cfg(test)]
+mod paste_payload_tests {
+    use super::*;
+
+    #[test]
+    fn plain_paste_sends_text_unmodified() {
+        assert_eq!(paste_payload(false, "hello"), b"hello".to_vec());
+    }
+
+    #[test]
+    fn bracketed_paste_wraps_text_in_bracket_markers() {
+        let mut expected = b"\x1b[200~".to_vec();
+        expected.extend_from_slice(b"hello");
+        expected.extend_from_slice(b"\x1b[201~");
+        assert_eq!(paste_payload(true, "hello"), expected);
     }
 }
 
