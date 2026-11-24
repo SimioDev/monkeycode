@@ -2590,7 +2590,7 @@ mod tests {
     }
 
     #[test]
-    fn build_row_composes_inverse_and_dim_without_panicking_or_nonsensical_colors() {
+    fn build_row_dims_the_ink_not_the_background_fill_when_a_cell_is_inverse_and_dim() {
         let mut font_system = glyphon::FontSystem::new();
         let metrics = glyphon::Metrics::new(16.0, 20.0);
         let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
@@ -2637,17 +2637,63 @@ mod tests {
             0.0,
         );
 
-        let dimmed_source_fg = Renderer::dim_color(fg);
+        let dimmed_bg = Renderer::dim_color(bg);
         assert_eq!(row.bg.len(), 2);
-        assert_eq!(
-            row.bg[0].color,
-            Renderer::rgb_to_color(dimmed_source_fg, 1.0, false)
-        );
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
         assert_eq!(
             row.glyphs[0].color,
-            Some(glyphon::Color::rgb(bg.r, bg.g, bg.b))
+            Some(glyphon::Color::rgb(dimmed_bg.r, dimmed_bg.g, dimmed_bg.b))
         );
-        assert_eq!(row.bg[1].color, Renderer::rgb_to_color(bg, 1.0, false));
+        assert_eq!(row.bg[1].color, Renderer::rgb_to_color(dimmed_bg, 1.0, false));
+    }
+
+    #[test]
+    fn build_row_fills_an_inverse_dim_space_with_full_brightness_background() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0x15, g: 0x18, b: 0x1f };
+        let fg = monkeycode_vt::Rgb {
+            r: 0xff,
+            g: 0xff,
+            b: 0xff,
+        };
+        let cell = monkeycode_vt::Cell {
+            c: ' ',
+            fg,
+            bg: default_bg,
+            inverse: true,
+            dim: true,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &[cell],
+            0,
+            1,
+            10.0,
+            20.0,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            800.0,
+            400.0,
+            None,
+            0.0,
+            0.0,
+        );
+
+        assert_eq!(row.bg.len(), 1);
+        assert_eq!(row.bg[0].color, Renderer::rgb_to_color(fg, 1.0, false));
     }
 
     #[test]

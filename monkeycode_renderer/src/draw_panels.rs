@@ -328,16 +328,13 @@ impl<'window> Renderer<'window> {
             let cell = cells.get(idx).copied().unwrap_or_default();
             let cursor_shape_here = cursor.and_then(|(c, shape)| (c == col).then_some(shape));
             let is_block_cursor = cursor_shape_here == Some(monkeycode_vt::CursorShape::Block);
-            let source_fg = if cell.dim {
-                Self::dim_color(cell.fg)
-            } else {
-                cell.fg
-            };
+            let source_fg = if cell.dim { Self::dim_color(cell.fg) } else { cell.fg };
             let (fg, bg) = if cell.inverse != is_block_cursor {
-                (cell.bg, source_fg)
+                (cell.bg, cell.fg)
             } else {
-                (source_fg, cell.bg)
+                (cell.fg, cell.bg)
             };
+            let fg = if cell.dim { Self::dim_color(fg) } else { fg };
             let (fg, bg) = if cell.selected && !is_block_cursor {
                 (bg, fg)
             } else {
