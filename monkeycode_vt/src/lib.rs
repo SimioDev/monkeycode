@@ -1442,25 +1442,76 @@ impl Vt {
         Some(line)
     }
 
+    pub fn hyperlink_at(&self, row: u16, col: u16) -> Option<String> {
+        let grid = self.term.grid();
+        let (row, col) = (row as usize, col as usize);
+        if row >= grid.screen_lines() || col >= grid.columns() {
+            return None;
+        }
+        let line = (row as i32 - grid.display_offset() as i32)
+            .clamp(grid.topmost_line().0, grid.bottommost_line().0);
+        let point = Point::new(Line(line), Column(col));
+        grid[point].hyperlink().map(|link| link.uri().to_string())
+    }
+
     pub fn url_at(&self, row: u16, col: u16) -> Option<String> {
-        let line = self.screen_line_text(row)?;
-        url_in_text(&line, col as usize)
+        self.hyperlink_at(row, col).or_else(|| {
+            let line = self.screen_line_text(row)?;
+            url_in_text(&line, col as usize)
+        })
     }
 
     pub fn url_span_at(&self, row: u16, col: u16) -> Option<(u16, u16)> {
-        let line = self.screen_line_text(row)?;
-        let (start, end) = url_span_in_text(&line, col as usize)?;
-        Some((start as u16, end as u16))
+        self.hyperlink_spans_in_row(row).into_iter().find(|&(s, e)| col >= s && col < e).or_else(
+            || {
+                let line = self.screen_line_text(row)?;
+                let (start, end) = url_span_in_text(&line, col as usize)?;
+                Some((start as u16, end as u16))
+            },
+        )
     }
 
     pub fn url_spans_in_row(&self, row: u16) -> Vec<(u16, u16)> {
+        let mut spans = self.hyperlink_spans_in_row(row);
         let Some(line) = self.screen_line_text(row) else {
-            return Vec::new();
+            return spans;
         };
-        find_url_matches(&line)
-            .into_iter()
-            .map(|(start, end, _)| (start as u16, end as u16))
-            .collect()
+        for (start, end, _) in find_url_matches(&line) {
+            let (start, end) = (start as u16, end as u16);
+            if !spans.iter().any(|&(s, e)| start < e && end > s) {
+                spans.push((start, end));
+            }
+        }
+        spans
+    }
+
+    fn hyperlink_spans_in_row(&self, row: u16) -> Vec<(u16, u16)> {
+        let grid = self.term.grid();
+        let row = row as usize;
+        if row >= grid.screen_lines() {
+            return Vec::new();
+        }
+        let line = (row as i32 - grid.display_offset() as i32)
+            .clamp(grid.topmost_line().0, grid.bottommost_line().0);
+        let cols = grid.columns();
+        let mut spans = Vec::new();
+        let mut col = 0usize;
+        while col < cols {
+            let Some(uri) = grid[Point::new(Line(line), Column(col))].hyperlink() else {
+                col += 1;
+                continue;
+            };
+            let start = col;
+            let mut end = col + 1;
+            while end < cols
+                && grid[Point::new(Line(line), Column(end))].hyperlink().as_ref() == Some(&uri)
+            {
+                end += 1;
+            }
+            spans.push((start as u16, end as u16));
+            col = end;
+        }
+        spans
     }
 
     fn compute_search_matches(&self, pattern: &str) -> Vec<SearchMatch> {
@@ -2003,6 +2054,47 @@ mod engine_query_response_tests {
         let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
         vt.feed(b"\x1b[5n");
         assert_eq!(vt.take_pending_writes(), b"\x1b[0n".to_vec());
+    }
+}
+
+#[cfg(test)]
+mod osc8_hyperlink_tests {
+    use super::*;
+
+    fn vt_with_hyperlinked_text(uri: &str, text: &str) -> Vt {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(format!("\x1b]8;;{uri}\x07{text}\x1b]8;;\x07").as_bytes());
+        vt
+    }
+
+    #[test]
+    fn hyperlink_at_reads_back_the_uri_from_any_cell_it_covers() {
+        let vt = vt_with_hyperlinked_text("https://example.com", "click here");
+        assert_eq!(vt.hyperlink_at(0, 0), Some("https://example.com".to_string()));
+        assert_eq!(vt.hyperlink_at(0, 5), Some("https://example.com".to_string()));
+        assert_eq!(vt.hyperlink_at(0, 10), None);
+    }
+
+    #[test]
+    fn hyperlink_at_takes_priority_over_a_plain_text_url_match() {
+        let vt = vt_with_hyperlinked_text("https://real-target.example", "https://decoy.example");
+        assert_eq!(vt.url_at(0, 0), Some("https://real-target.example".to_string()));
+    }
+
+    #[test]
+    fn url_span_at_covers_exactly_the_hyperlinked_run() {
+        let vt = vt_with_hyperlinked_text("https://example.com", "click here");
+        assert_eq!(vt.url_span_at(0, 3), Some((0, 10)));
+        assert_eq!(vt.url_span_at(0, 10), None);
+    }
+
+    #[test]
+    fn url_spans_in_row_finds_both_a_hyperlink_and_a_separate_plain_url() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"see \x1b]8;;https://a.example\x07link\x1b]8;;\x07 and https://b.example too");
+        let spans = vt.url_spans_in_row(0);
+        assert_eq!(spans.len(), 2);
+        assert!(spans.contains(&(4, 8)));
     }
 }
 
