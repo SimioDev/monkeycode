@@ -183,6 +183,18 @@ fn external_input_flash_active(started: Instant, now: Instant) -> bool {
     flash_active(started, now, EXTERNAL_INPUT_FLASH_DURATION)
 }
 
+fn cursor_shape_for_pane(
+    shape: monkeycode_vt::CursorShape,
+    is_focused_pane: bool,
+    window_focused: bool,
+) -> monkeycode_vt::CursorShape {
+    if shape == monkeycode_vt::CursorShape::Block && !(is_focused_pane && window_focused) {
+        monkeycode_vt::CursorShape::HollowBlock
+    } else {
+        shape
+    }
+}
+
 fn pixel_to_cell(x: f64, y: f64, cell_size: (f32, f32), rows: u16, cols: u16) -> (u16, u16, CellEdge) {
     let (cell_w, cell_h) = cell_size;
     let col_f = if cell_w > 0.0 {
@@ -952,6 +964,42 @@ mod key_event_tests {
         let started = Instant::now();
         let later = started + EXTERNAL_INPUT_FLASH_DURATION + Duration::from_millis(500);
         assert!(!external_input_flash_active(started, later));
+    }
+
+    #[test]
+    fn cursor_shape_for_pane_stays_filled_block_for_the_focused_pane_in_a_focused_window() {
+        assert_eq!(
+            cursor_shape_for_pane(monkeycode_vt::CursorShape::Block, true, true),
+            monkeycode_vt::CursorShape::Block
+        );
+    }
+
+    #[test]
+    fn cursor_shape_for_pane_goes_hollow_for_the_focused_pane_in_an_unfocused_window() {
+        assert_eq!(
+            cursor_shape_for_pane(monkeycode_vt::CursorShape::Block, true, false),
+            monkeycode_vt::CursorShape::HollowBlock
+        );
+    }
+
+    #[test]
+    fn cursor_shape_for_pane_goes_hollow_for_an_unfocused_pane_even_in_a_focused_window() {
+        assert_eq!(
+            cursor_shape_for_pane(monkeycode_vt::CursorShape::Block, false, true),
+            monkeycode_vt::CursorShape::HollowBlock
+        );
+    }
+
+    #[test]
+    fn cursor_shape_for_pane_leaves_non_block_shapes_untouched() {
+        assert_eq!(
+            cursor_shape_for_pane(monkeycode_vt::CursorShape::Beam, false, false),
+            monkeycode_vt::CursorShape::Beam
+        );
+        assert_eq!(
+            cursor_shape_for_pane(monkeycode_vt::CursorShape::Underline, false, false),
+            monkeycode_vt::CursorShape::Underline
+        );
     }
 
     #[test]

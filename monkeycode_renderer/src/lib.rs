@@ -2039,6 +2039,63 @@ mod tests {
     }
 
     #[test]
+    fn build_row_draws_a_hollow_outline_for_a_hollow_block_cursor_without_swapping_fg_and_bg() {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let default_bg = monkeycode_vt::Rgb { r: 0, g: 0, b: 0 };
+        let fg = monkeycode_vt::Rgb {
+            r: 200,
+            g: 200,
+            b: 200,
+        };
+        let plain_cell = monkeycode_vt::Cell {
+            c: 'A',
+            fg,
+            bg: default_bg,
+            ..monkeycode_vt::Cell::default()
+        };
+
+        let cells = vec![plain_cell];
+        let (cell_width, cell_height) = (10.0, 20.0);
+        let (surface_width, surface_height) = (800.0, 400.0);
+
+        let row = Renderer::build_row(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            &cells,
+            0,
+            1,
+            cell_width,
+            cell_height,
+            16.0,
+            default_bg,
+            1.0,
+            false,
+            surface_width,
+            surface_height,
+            Some((0, monkeycode_vt::CursorShape::HollowBlock)),
+            0.0,
+            0.0,
+        );
+
+        assert_eq!(row.bg.len(), 4);
+        for quad in &row.bg {
+            assert_eq!(quad.color, Renderer::rgb_to_color(fg, 1.0, false));
+        }
+        assert_eq!(
+            row.glyphs[0].color,
+            Some(glyphon::Color::rgb(fg.r, fg.g, fg.b))
+        );
+    }
+
+    #[test]
     fn build_row_draws_a_thin_quad_at_the_bottom_for_an_underline_cursor_without_swapping_fg_and_bg()
      {
         let mut font_system = glyphon::FontSystem::new();

@@ -22,6 +22,7 @@ pub(crate) struct App {
     pub(crate) cell_size: (f32, f32),
     pub(crate) chrome_cell_size: (f32, f32),
     pub(crate) chrome_font_size: f32,
+    pub(crate) window_focused: bool,
     pub(crate) resize_dirty: bool,
     pub(crate) scroll_dirty: bool,
     pub(crate) selection_dirty: bool,
@@ -90,6 +91,7 @@ impl App {
             cell_size,
             chrome_cell_size: cell_size,
             chrome_font_size,
+            window_focused: true,
             resize_dirty: false,
             scroll_dirty: false,
             selection_dirty: false,
@@ -1769,7 +1771,14 @@ impl App {
             } else {
                 None
             };
-            let cursor = cursor_pos.map(|(row, col)| (row, col, pane.vt.cursor_shape()));
+            let cursor = cursor_pos.map(|(row, col)| {
+                let shape = cursor_shape_for_pane(
+                    pane.vt.cursor_shape(),
+                    *pane_id == focused_pane_id,
+                    self.window_focused,
+                );
+                (row, col, shape)
+            });
 
             let now = Instant::now();
             let bell_flash = match pane.bell_flash_started {

@@ -430,6 +430,25 @@ impl<'window> Renderer<'window> {
                         color: Self::rgb_to_color(source_fg, 1.0, premultiplied_alpha),
                     });
                 }
+                Some(monkeycode_vt::CursorShape::HollowBlock) => {
+                    let h_thickness = (cell_height / 14.0).max(1.0).min(cell_height);
+                    let v_thickness = (cell_width / 14.0).max(1.0).min(cell_width);
+                    let border_rects = [
+                        (x, y, cell_width, h_thickness),
+                        (x, y + cell_height - h_thickness, cell_width, h_thickness),
+                        (x, y, v_thickness, cell_height),
+                        (x + cell_width - v_thickness, y, v_thickness, cell_height),
+                    ];
+                    for (rx, ry, rw, rh) in border_rects {
+                        let (ndc_offset, ndc_size) =
+                            Self::pixel_rect_to_ndc(rx, ry, rw, rh, surface_width, surface_height);
+                        row_render.bg.push(QuadInstance {
+                            ndc_offset,
+                            ndc_size,
+                            color: Self::rgb_to_color(source_fg, 1.0, premultiplied_alpha),
+                        });
+                    }
+                }
                 Some(monkeycode_vt::CursorShape::Block) | None => {}
             }
 

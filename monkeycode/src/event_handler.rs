@@ -117,6 +117,19 @@ impl ApplicationHandler for App {
                     self.handle_resize(size.width, size.height);
                 }
             }
+            WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
+                if let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused)
+                    && let Some(pane) = self.panes.get_mut(&pane_id)
+                    && pane.vt.focus_reporting_active()
+                {
+                    let bytes: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+                    let _ = pane.pty.write(bytes);
+                }
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.modifiers.control_key() {
                     self.zoom_font_with_wheel(delta);

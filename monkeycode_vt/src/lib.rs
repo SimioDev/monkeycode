@@ -153,6 +153,7 @@ pub enum AgentStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
     Block,
+    HollowBlock,
     Beam,
     Underline,
 }
@@ -1245,6 +1246,10 @@ impl Vt {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
     }
 
+    pub fn focus_reporting_active(&self) -> bool {
+        self.term.mode().contains(TermMode::FOCUS_IN_OUT)
+    }
+
     pub fn damaged_lines(&mut self) -> Damage {
         let damage = match self.term.damage() {
             TermDamage::Full => Damage::Full,
@@ -1912,6 +1917,26 @@ mod bracketed_paste_tests {
         assert!(vt.bracketed_paste_active());
         vt.feed(b"\x1b[?2004l");
         assert!(!vt.bracketed_paste_active());
+    }
+}
+
+#[cfg(test)]
+mod focus_reporting_tests {
+    use super::*;
+
+    #[test]
+    fn starts_inactive_by_default() {
+        let vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        assert!(!vt.focus_reporting_active());
+    }
+
+    #[test]
+    fn decset_1004_turns_it_on_and_decrst_1004_turns_it_back_off() {
+        let mut vt = Vt::new(24, 80, Rgb { r: 0, g: 0, b: 0 }, Rgb { r: 0, g: 0, b: 0 });
+        vt.feed(b"\x1b[?1004h");
+        assert!(vt.focus_reporting_active());
+        vt.feed(b"\x1b[?1004l");
+        assert!(!vt.focus_reporting_active());
     }
 }
 
