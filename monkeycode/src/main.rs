@@ -536,6 +536,7 @@ struct App {
     renderer: Option<Renderer<'static>>,
     tabs: Vec<Tab>,
     active_tab: usize,
+    dragging_tab: Option<usize>,
     panes: HashMap<PaneId, Pane>,
     next_pane_id: u64,
     next_tab_number: u64,
@@ -599,6 +600,7 @@ impl App {
             renderer: None,
             tabs: vec![tab],
             active_tab: 0,
+            dragging_tab: None,
             panes,
             next_pane_id: 0,
             next_tab_number: 1,
@@ -1564,12 +1566,39 @@ impl App {
             self.close_tab(index);
             return;
         }
-        if let Some(index) = tab_bar_tab_hit_test(&bar, x, y)
-            && index != self.active_tab
-        {
-            self.active_tab = index;
-            self.layout_dirty = true;
+        if let Some(index) = tab_bar_tab_hit_test(&bar, x, y) {
+            if index != self.active_tab {
+                self.active_tab = index;
+                self.layout_dirty = true;
+            }
+            self.dragging_tab = Some(index);
         }
+    }
+
+    fn handle_tab_drag_with_width(&mut self, dragging_index: usize, x: f64, y: f64, width: f32) {
+        let bar = build_tab_bar(&self.tabs, &self.panes, width, self.cell_size.0, self.cell_size.1);
+        let Some(target_index) = tab_bar_tab_hit_test(&bar, x, y) else {
+            return;
+        };
+        if target_index == dragging_index {
+            return;
+        }
+        self.tabs.swap(dragging_index, target_index);
+        if self.active_tab == dragging_index {
+            self.active_tab = target_index;
+        } else if self.active_tab == target_index {
+            self.active_tab = dragging_index;
+        }
+        self.dragging_tab = Some(target_index);
+        self.layout_dirty = true;
+    }
+
+    fn handle_tab_drag(&mut self, dragging_index: usize, x: f64, y: f64) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let size = window.inner_size();
+        self.handle_tab_drag_with_width(dragging_index, x, y, size.width as f32);
     }
 
     fn close_tab(&mut self, tab_index: usize) {
@@ -2498,7 +2527,9 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
                 self.update_hovered_url(position.x, position.y);
-                if let Some(menu) = self.context_menu.as_mut() {
+                if let Some(dragging_index) = self.dragging_tab {
+                    self.handle_tab_drag(dragging_index, position.x, position.y);
+                } else if let Some(menu) = self.context_menu.as_mut() {
                     let hovered = context_menu_hit_test(
                         menu.x,
                         menu.y,
@@ -2532,6 +2563,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => match button {
                 MouseButton::Left => {
+                    if state == ElementState::Released {
+                        self.dragging_tab = None;
+                    }
                     if self.context_menu.is_some() {
                         if state == ElementState::Pressed {
                             let (x, y) = self.mouse_pos;
@@ -3536,6 +3570,49 @@ mod app_wiring_tests {
         app.handle_tab_bar_click_with_width(first_tab_x, 1.0, WINDOW_W);
 
         assert_eq!(app.active_tab, 0);
+    }
+
+    #[test]
+    fn handle_tab_bar_click_on_a_tab_starts_a_drag_from_that_tab() {
+        let mut app = test_app();
+        app.new_tab();
+
+        let bar = build_tab_bar(&app.tabs, &app.panes, WINDOW_W, app.cell_size.0, app.cell_size.1);
+        let first_tab_x = (bar.new_tab_button_width + 1.0) as f64;
+        app.handle_tab_bar_click_with_width(first_tab_x, 1.0, WINDOW_W);
+
+        assert_eq!(app.dragging_tab, Some(0));
+    }
+
+    #[test]
+    fn handle_tab_drag_swaps_the_dragged_tab_with_the_one_under_the_cursor() {
+        let mut app = test_app();
+        app.new_tab();
+        app.new_tab();
+        let names: Vec<String> = app.tabs.iter().map(|tab| tab.name.clone()).collect();
+        assert_eq!(names, vec!["1", "2", "3"]);
+
+        let bar = build_tab_bar(&app.tabs, &app.panes, WINDOW_W, app.cell_size.0, app.cell_size.1);
+        let third_tab_x = (bar.new_tab_button_width + bar.widths[0] + bar.widths[1] + 1.0) as f64;
+        app.handle_tab_drag_with_width(0, third_tab_x, 1.0, WINDOW_W);
+
+        let names: Vec<String> = app.tabs.iter().map(|tab| tab.name.clone()).collect();
+        assert_eq!(names, vec!["3", "2", "1"]);
+    }
+
+    #[test]
+    fn handle_tab_drag_moves_the_active_tab_index_along_with_the_dragged_tab() {
+        let mut app = test_app();
+        app.new_tab();
+        app.new_tab();
+        assert_eq!(app.active_tab, 2);
+
+        let bar = build_tab_bar(&app.tabs, &app.panes, WINDOW_W, app.cell_size.0, app.cell_size.1);
+        let first_tab_x = (bar.new_tab_button_width + 1.0) as f64;
+        app.handle_tab_drag_with_width(2, first_tab_x, 1.0, WINDOW_W);
+
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.dragging_tab, Some(0));
     }
 
     #[test]

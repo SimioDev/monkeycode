@@ -157,15 +157,16 @@ mod tab_bar_tests {
     }
 
     #[test]
-    fn build_tab_bar_does_not_stretch_tabs_with_short_labels_past_their_natural_width() {
+    fn build_tab_bar_stretches_tabs_with_short_labels_to_fill_the_whole_bar() {
         let pane_id = PaneId::new(0);
         let label = "a".repeat(10);
         let tabs = vec![Tab::single_pane(label.as_str(), pane_id), Tab::single_pane(label.as_str(), pane_id)];
         let panes = HashMap::new();
         let bar = build_tab_bar(&tabs, &panes, 4000.0, 10.0, 10.0);
         let natural = tab_label_width(10.0, &label);
-        assert_eq!(bar.widths[0], natural);
-        assert_eq!(bar.widths[1], natural);
+        assert!(bar.widths[0] > natural);
+        assert_eq!(bar.widths[0], bar.widths[1]);
+        assert!((bar.widths.iter().sum::<f32>() - (4000.0 - bar.new_tab_button_width)).abs() < 0.01);
     }
 
     #[test]

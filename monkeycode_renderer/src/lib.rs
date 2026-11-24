@@ -257,23 +257,27 @@ pub fn distribute_tab_widths(available_width: f32, label_widths: &[f32], min_wid
         return vec![available_width];
     }
 
-    let fair_share = (available_width / count as f32).max(min_width);
-    let mut widths: Vec<f32> =
-        label_widths.iter().map(|&natural| natural.max(min_width).min(fair_share)).collect();
+    let base: Vec<f32> = label_widths.iter().map(|&natural| natural.max(min_width)).collect();
+    let total_base: f32 = base.iter().sum();
 
-    let needs_more: Vec<usize> =
-        (0..count).filter(|&i| label_widths[i] >= fair_share).collect();
-    if !needs_more.is_empty() {
-        let used: f32 = widths.iter().sum();
-        let slack = (available_width - used).max(0.0);
-        let bonus = slack / needs_more.len() as f32;
-        for &i in &needs_more {
-            let natural_cap = label_widths[i].max(min_width);
-            widths[i] = (widths[i] + bonus).min(natural_cap);
+    if total_base >= available_width {
+        let fair_share = (available_width / count as f32).max(min_width);
+        let mut widths: Vec<f32> = base.iter().map(|&b| b.min(fair_share)).collect();
+
+        let needs_more: Vec<usize> = (0..count).filter(|&i| base[i] >= fair_share).collect();
+        if !needs_more.is_empty() {
+            let used: f32 = widths.iter().sum();
+            let slack = (available_width - used).max(0.0);
+            let bonus = slack / needs_more.len() as f32;
+            for &i in &needs_more {
+                widths[i] = (widths[i] + bonus).min(base[i]);
+            }
         }
+        widths
+    } else {
+        let bonus = (available_width - total_base) / count as f32;
+        base.iter().map(|&b| b + bonus).collect()
     }
-
-    widths
 }
 
 pub struct Renderer<'window> {
@@ -841,21 +845,13 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    const SHADE_DITHER_ORDER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-
-    fn shade_block_quads(density_of_16: u8, cell_width: f32, cell_height: f32) -> Vec<(f32, f32, f32, f32)> {
-        let sub_w = cell_width / 4.0;
-        let sub_h = cell_height / 4.0;
-        Self::SHADE_DITHER_ORDER
-            .iter()
-            .enumerate()
-            .filter(|&(_, &order)| order < density_of_16)
-            .map(|(index, _)| {
-                let row = (index / 4) as f32;
-                let col = (index % 4) as f32;
-                (col * sub_w, row * sub_h, sub_w, sub_h)
-            })
-            .collect()
+    fn box_drawing_alpha(c: char) -> f32 {
+        match c {
+            '\u{2591}' => 0.25,
+            '\u{2592}' => 0.5,
+            '\u{2593}' => 0.75,
+            _ => 1.0,
+        }
     }
 
     fn box_drawing_quads(c: char, cell_width: f32, cell_height: f32) -> Option<Vec<(f32, f32, f32, f32)>> {
@@ -952,9 +948,7 @@ impl<'window> Renderer<'window> {
                 vec![(0.0, 0.0, cell_width * eighths / 8.0, cell_height)]
             }
             '\u{2590}' => vec![(cell_width / 2.0, 0.0, cell_width / 2.0, cell_height)],
-            '\u{2591}' => Self::shade_block_quads(4, cell_width, cell_height),
-            '\u{2592}' => Self::shade_block_quads(8, cell_width, cell_height),
-            '\u{2593}' => Self::shade_block_quads(12, cell_width, cell_height),
+            '\u{2591}' | '\u{2592}' | '\u{2593}' => vec![(0.0, 0.0, cell_width, cell_height)],
             '\u{2594}' => vec![(0.0, 0.0, cell_width, cell_height / 8.0)],
             '\u{2595}' => vec![(cell_width * 7.0 / 8.0, 0.0, cell_width / 8.0, cell_height)],
             '\u{2596}' => vec![ll],
@@ -1306,6 +1300,7 @@ impl<'window> Renderer<'window> {
             };
 
             if let Some(quads) = Self::box_drawing_quads(cell.c, cell_width, cell_height) {
+                let alpha = Self::box_drawing_alpha(cell.c);
                 for (qx, qy, qw, qh) in quads {
                     let (ndc_offset, ndc_size) = Self::pixel_rect_to_ndc(
                         x + qx,
@@ -1318,7 +1313,7 @@ impl<'window> Renderer<'window> {
                     row_render.bg.push(QuadInstance {
                         ndc_offset,
                         ndc_size,
-                        color: Self::rgb_to_color(fg, 1.0, premultiplied_alpha),
+                        color: Self::rgb_to_color(fg, alpha, premultiplied_alpha),
                     });
                 }
                 continue;
@@ -2521,17 +2516,19 @@ mod tests {
     }
 
     #[test]
-    fn box_drawing_quads_shade_blocks_fill_increasing_density_with_sixteenths() {
+    fn box_drawing_quads_shade_blocks_fill_the_whole_cell_with_increasing_alpha() {
         let (w, h) = (8.0, 16.0);
         let light = Renderer::box_drawing_quads('\u{2591}', w, h).unwrap();
         let medium = Renderer::box_drawing_quads('\u{2592}', w, h).unwrap();
         let dark = Renderer::box_drawing_quads('\u{2593}', w, h).unwrap();
-        assert_eq!(light.len(), 4);
-        assert_eq!(medium.len(), 8);
-        assert_eq!(dark.len(), 12);
+        assert_eq!(light, vec![(0.0, 0.0, w, h)]);
+        assert_eq!(medium, vec![(0.0, 0.0, w, h)]);
+        assert_eq!(dark, vec![(0.0, 0.0, w, h)]);
 
-        let light_area: f32 = light.iter().map(|&(_, _, qw, qh)| qw * qh).sum();
-        assert!((light_area - w * h / 4.0).abs() < 0.01);
+        assert_eq!(Renderer::box_drawing_alpha('\u{2591}'), 0.25);
+        assert_eq!(Renderer::box_drawing_alpha('\u{2592}'), 0.5);
+        assert_eq!(Renderer::box_drawing_alpha('\u{2593}'), 0.75);
+        assert_eq!(Renderer::box_drawing_alpha('\u{2588}'), 1.0);
     }
 
     #[test]
@@ -5051,9 +5048,17 @@ mod tests {
     }
 
     #[test]
-    fn distribute_tab_widths_does_not_stretch_short_labels_when_space_is_truly_spare() {
+    fn distribute_tab_widths_stretches_short_labels_to_fill_all_spare_space() {
         let widths = distribute_tab_widths(2000.0, &[80.0, 80.0], 10.0);
-        assert_eq!(widths, vec![80.0, 80.0]);
+        assert_eq!(widths, vec![1000.0, 1000.0]);
+        assert_eq!(widths.iter().sum::<f32>(), 2000.0);
+    }
+
+    #[test]
+    fn distribute_tab_widths_gives_the_extra_space_only_to_the_shorter_label() {
+        let widths = distribute_tab_widths(400.0, &[300.0, 50.0], 10.0);
+        assert_eq!(widths[0], 325.0);
+        assert_eq!(widths[1], 75.0);
     }
 
     #[test]
