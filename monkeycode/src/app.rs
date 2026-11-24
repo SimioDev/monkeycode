@@ -14,6 +14,7 @@ pub(crate) struct App {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active_tab: usize,
     pub(crate) dragging_tab: Option<usize>,
+    pub(crate) font_zoom_accumulator: f64,
     pub(crate) panes: HashMap<PaneId, Pane>,
     pub(crate) next_pane_id: u64,
     pub(crate) next_tab_number: u64,
@@ -78,6 +79,7 @@ impl App {
             tabs: vec![tab],
             active_tab: 0,
             dragging_tab: None,
+            font_zoom_accumulator: 0.0,
             panes,
             next_pane_id: 0,
             next_tab_number: 1,
@@ -869,6 +871,16 @@ impl App {
             let size = window.inner_size();
             self.handle_resize(size.width, size.height);
         }
+    }
+
+    pub(crate) fn zoom_font_with_wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        let points = accumulate_font_zoom_points(&mut self.font_zoom_accumulator, delta, self.cell_size.1);
+        if points == 0 {
+            return false;
+        }
+        let new_size = monkeycode_config::clamp_font_size(self.config.font_size + points as f32);
+        self.apply_font_size_change(new_size);
+        true
     }
 
     pub(crate) fn apply_colors_change(&mut self) {

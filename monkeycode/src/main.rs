@@ -112,6 +112,22 @@ fn accumulate_scroll_lines(accumulator: &mut f64, delta: MouseScrollDelta, cell_
     whole_lines as i32
 }
 
+const FONT_ZOOM_POINTS_PER_WHEEL_NOTCH: f64 = 1.0;
+
+fn accumulate_font_zoom_points(accumulator: &mut f64, delta: MouseScrollDelta, cell_height: f32) -> i32 {
+    let raw_points = match delta {
+        MouseScrollDelta::LineDelta(_, y) => y as f64 * FONT_ZOOM_POINTS_PER_WHEEL_NOTCH,
+        MouseScrollDelta::PixelDelta(position) if cell_height > 0.0 => {
+            position.y / cell_height as f64
+        }
+        MouseScrollDelta::PixelDelta(_) => 0.0,
+    };
+    *accumulator += raw_points;
+    let whole_points = accumulator.trunc();
+    *accumulator -= whole_points;
+    whole_points as i32
+}
+
 const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(500);
 const MULTI_CLICK_DISTANCE_PX: f64 = 4.0;
 const BELL_FLASH_DURATION: Duration = Duration::from_millis(130);
@@ -652,6 +668,20 @@ mod key_event_tests {
             );
         }
         assert!(total_lines > 0);
+    }
+
+    #[test]
+    fn font_zoom_line_delta_changes_one_point_per_notch_in_either_direction() {
+        let mut accumulator = 0.0;
+        assert_eq!(
+            accumulate_font_zoom_points(&mut accumulator, MouseScrollDelta::LineDelta(0.0, 1.0), 20.0),
+            1
+        );
+        let mut accumulator = 0.0;
+        assert_eq!(
+            accumulate_font_zoom_points(&mut accumulator, MouseScrollDelta::LineDelta(0.0, -1.0), 20.0),
+            -1
+        );
     }
 
     #[test]
@@ -1321,6 +1351,38 @@ mod app_wiring_tests {
 
         assert_eq!(app.active_tab, 0);
         assert_eq!(app.dragging_tab, Some(0));
+    }
+
+    #[test]
+    fn zoom_font_with_wheel_increases_the_configured_font_size_on_scroll_up() {
+        let mut app = test_app();
+        let starting_size = app.config.font_size;
+
+        let changed = app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+
+        assert!(changed);
+        assert_eq!(app.config.font_size, starting_size + 1.0);
+    }
+
+    #[test]
+    fn zoom_font_with_wheel_decreases_the_configured_font_size_on_scroll_down() {
+        let mut app = test_app();
+        let starting_size = app.config.font_size;
+
+        let changed = app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));
+
+        assert!(changed);
+        assert_eq!(app.config.font_size, starting_size - 1.0);
+    }
+
+    #[test]
+    fn zoom_font_with_wheel_clamps_at_the_configured_minimum() {
+        let mut app = test_app();
+        app.config.font_size = monkeycode_config::MIN_FONT_SIZE;
+
+        app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));
+
+        assert_eq!(app.config.font_size, monkeycode_config::MIN_FONT_SIZE);
     }
 
     #[test]

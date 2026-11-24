@@ -110,6 +110,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.modifiers.control_key() {
+                    self.zoom_font_with_wheel(delta);
+                    return;
+                }
                 let (x, y) = self.mouse_pos;
                 let Some(pane_id) = self.pane_id_under_or_focused(x, y) else {
                     return;
