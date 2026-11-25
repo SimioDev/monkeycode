@@ -623,6 +623,7 @@ type PanelRenderData = (
     bool,
     bool,
     Option<monkeycode_vt::AgentStatus>,
+    f32,
 );
 
 
@@ -1569,49 +1570,60 @@ mod app_wiring_tests {
     }
 
     #[test]
-    fn zoom_font_with_wheel_increases_the_configured_font_size_on_scroll_up() {
+    fn zoom_pane_font_with_wheel_increases_that_panes_font_size_on_scroll_up() {
         let mut app = test_app();
-        let starting_size = app.config.font_size;
+        let pane_id = app.tabs[0].focused;
+        let starting_size = app.panes.get(&pane_id).unwrap().font_size;
 
-        let changed = app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+        let changed = app.zoom_pane_font_with_wheel(pane_id, MouseScrollDelta::LineDelta(0.0, 1.0));
 
         assert!(changed);
-        assert_eq!(app.config.font_size, starting_size + 1.0);
+        assert_eq!(app.panes.get(&pane_id).unwrap().font_size, starting_size + 1.0);
     }
 
     #[test]
-    fn zoom_font_with_wheel_decreases_the_configured_font_size_on_scroll_down() {
+    fn zoom_pane_font_with_wheel_decreases_that_panes_font_size_on_scroll_down() {
         let mut app = test_app();
-        let starting_size = app.config.font_size;
+        let pane_id = app.tabs[0].focused;
+        let starting_size = app.panes.get(&pane_id).unwrap().font_size;
 
-        let changed = app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));
+        let changed = app.zoom_pane_font_with_wheel(pane_id, MouseScrollDelta::LineDelta(0.0, -1.0));
 
         assert!(changed);
-        assert_eq!(app.config.font_size, starting_size - 1.0);
+        assert_eq!(app.panes.get(&pane_id).unwrap().font_size, starting_size - 1.0);
     }
 
     #[test]
-    fn zoom_font_with_wheel_clamps_at_the_configured_minimum() {
+    fn zoom_pane_font_with_wheel_clamps_at_the_configured_minimum() {
         let mut app = test_app();
-        app.config.font_size = monkeycode_config::MIN_FONT_SIZE;
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().font_size = monkeycode_config::MIN_FONT_SIZE;
 
-        app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));
+        app.zoom_pane_font_with_wheel(pane_id, MouseScrollDelta::LineDelta(0.0, -1.0));
 
-        assert_eq!(app.config.font_size, monkeycode_config::MIN_FONT_SIZE);
+        assert_eq!(app.panes.get(&pane_id).unwrap().font_size, monkeycode_config::MIN_FONT_SIZE);
     }
 
     #[test]
-    fn zooming_the_font_leaves_the_chrome_cell_size_and_font_size_untouched() {
+    fn zooming_one_pane_does_not_affect_another_pane_the_chrome_or_the_global_default() {
         let mut app = test_app();
+        let first_id = app.tabs[0].focused;
+        app.split_focused(Orientation::Vertical);
+        let second_id = app.tabs[0].focused;
+        assert_ne!(first_id, second_id);
+
         let starting_chrome_cell_size = app.chrome_cell_size;
         let starting_chrome_font_size = app.chrome_font_size;
-        let starting_cell_size = app.cell_size;
+        let starting_global_cell_size = app.cell_size;
+        let starting_second_cell_size = app.panes.get(&second_id).unwrap().cell_size;
 
         for _ in 0..20 {
-            app.zoom_font_with_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+            app.zoom_pane_font_with_wheel(first_id, MouseScrollDelta::LineDelta(0.0, 1.0));
         }
 
-        assert_ne!(app.cell_size, starting_cell_size);
+        assert_ne!(app.panes.get(&first_id).unwrap().cell_size, starting_second_cell_size);
+        assert_eq!(app.panes.get(&second_id).unwrap().cell_size, starting_second_cell_size);
+        assert_eq!(app.cell_size, starting_global_cell_size);
         assert_eq!(app.chrome_cell_size, starting_chrome_cell_size);
         assert_eq!(app.chrome_font_size, starting_chrome_font_size);
     }

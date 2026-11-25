@@ -32,7 +32,6 @@ pub(crate) struct App {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active_tab: usize,
     pub(crate) dragging_tab: Option<usize>,
-    pub(crate) font_zoom_accumulator: f64,
     pub(crate) panes: HashMap<PaneId, Pane>,
     pub(crate) next_pane_id: u64,
     pub(crate) next_tab_number: u64,
@@ -101,7 +100,6 @@ impl App {
             tabs: vec![tab],
             active_tab: 0,
             dragging_tab: None,
-            font_zoom_accumulator: 0.0,
             panes,
             next_pane_id: 0,
             next_tab_number: 1,
@@ -900,19 +898,44 @@ impl App {
             &self.config.font_family,
             Renderer::physical_font_size(self.config.font_size, self.scale_factor),
         );
+        for pane in self.panes.values_mut() {
+            pane.font_size = new_size;
+            pane.cell_size = self.cell_size;
+            pane.font_zoom_accumulator = 0.0;
+        }
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             self.handle_resize(size.width, size.height);
         }
     }
 
-    pub(crate) fn zoom_font_with_wheel(&mut self, delta: MouseScrollDelta) -> bool {
-        let points = accumulate_font_zoom_points(&mut self.font_zoom_accumulator, delta, self.cell_size.1);
+    pub(crate) fn zoom_pane_font_with_wheel(&mut self, pane_id: PaneId, delta: MouseScrollDelta) -> bool {
+        let scale_factor = self.scale_factor;
+        let font_family = self.config.font_family.clone();
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return false;
+        };
+        let points = accumulate_font_zoom_points(&mut pane.font_zoom_accumulator, delta, pane.cell_size.1);
         if points == 0 {
             return false;
         }
-        let new_size = monkeycode_config::clamp_font_size(self.config.font_size + points as f32);
-        self.apply_font_size_change(new_size);
+        let new_size = monkeycode_config::clamp_font_size(pane.font_size + points as f32);
+        if new_size == pane.font_size {
+            return false;
+        }
+        pane.font_size = new_size;
+        pane.cell_size =
+            Renderer::measure_cell_size(&font_family, Renderer::physical_font_size(new_size, scale_factor));
+
+        if let Some(window) = self.window.as_ref() {
+            let size = window.inner_size();
+            let rects = self.pane_rects_for_active_tab(size.width as f32, size.height as f32);
+            if let Some(&rect) = rects.get(&pane_id)
+                && let Some(pane) = self.panes.get_mut(&pane_id)
+            {
+                Self::relayout_pane_rect(pane, rect);
+            }
+        }
         true
     }
 
@@ -1165,6 +1188,19 @@ impl App {
             .or_else(|| self.tabs.get(self.active_tab).map(|tab| tab.focused))
     }
 
+    pub(crate) fn pane_with_mouse_button_held(&self, button_code: u16) -> Option<PaneId> {
+        let tab = self.tabs.get(self.active_tab)?;
+        tab.panes
+            .iter()
+            .copied()
+            .find(|id| self.panes.get(id).is_some_and(|pane| pane.reporting_mouse_button == Some(button_code)))
+    }
+
+    pub(crate) fn pane_with_local_selection_held(&self) -> Option<PaneId> {
+        let tab = self.tabs.get(self.active_tab)?;
+        tab.panes.iter().copied().find(|id| self.panes.get(id).is_some_and(|pane| pane.mouse_button_down))
+    }
+
     pub(crate) fn pane_id_under_or_focused(&self, x: f64, y: f64) -> Option<PaneId> {
         let Some(window) = self.window.as_ref() else {
             return self.tabs.get(self.active_tab).map(|tab| tab.focused);
@@ -1263,19 +1299,23 @@ impl App {
         self.handle_tab_bar_click_with_width(x, y, size.width as f32);
     }
 
+    fn relayout_pane_rect(pane: &mut Pane, rect: PixelRect) {
+        let content_rect = inset_rect(rect, monkeycode_renderer::CONTENT_PADDING_PX);
+        let (rows, cols) =
+            size_to_grid(content_rect.width as u32, content_rect.height as u32, pane.cell_size);
+        if (rows, cols) != (pane.rows, pane.cols) {
+            pane.rows = rows;
+            pane.cols = cols;
+            pane.vt.resize(rows, cols);
+            pane.pty.resize(rows, cols);
+        }
+    }
+
     pub(crate) fn relayout_active_tab(&mut self, width: f32, height: f32) {
         let rects = self.pane_rects_for_active_tab(width, height);
         for (pane_id, rect) in rects {
             if let Some(pane) = self.panes.get_mut(&pane_id) {
-                let content_rect = inset_rect(rect, monkeycode_renderer::CONTENT_PADDING_PX);
-                let (rows, cols) =
-                    size_to_grid(content_rect.width as u32, content_rect.height as u32, self.cell_size);
-                if (rows, cols) != (pane.rows, pane.cols) {
-                    pane.rows = rows;
-                    pane.cols = cols;
-                    pane.vt.resize(rows, cols);
-                    pane.pty.resize(rows, cols);
-                }
+                Self::relayout_pane_rect(pane, rect);
             }
         }
     }
@@ -1960,6 +2000,7 @@ impl App {
                 external_input_flash,
                 focused,
                 agent_status,
+                pane.font_size,
             ));
             pane.vt.reset_damage();
         }
@@ -1979,6 +2020,7 @@ impl App {
                     external_input_flash,
                     focused,
                     agent_status,
+                    font_size,
                 )| {
                     PanelView {
                         pane_id: *pane_id_raw,
@@ -1992,6 +2034,7 @@ impl App {
                         cursor: *cursor,
                         damage: damage.clone(),
                         bell_flash: *bell_flash,
+                        font_size: *font_size,
                         external_input_flash: *external_input_flash,
                         focused: *focused,
                         agent_status: *agent_status,

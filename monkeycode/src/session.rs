@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use monkeycode_config::Config;
 use monkeycode_pty::Pty;
+use monkeycode_renderer::Renderer;
 use monkeycode_vt::{AgentStatus, Vt};
 
 use crate::layout::{PaneId, SplitNode};
@@ -13,6 +14,9 @@ pub struct Pane {
     pub pty: Pty,
     pub rows: u16,
     pub cols: u16,
+    pub font_size: f32,
+    pub cell_size: (f32, f32),
+    pub font_zoom_accumulator: f64,
     pub scroll_accumulator: f64,
     pub autoscroll_accumulator: f64,
     pub mouse_button_down: bool,
@@ -34,11 +38,15 @@ impl Pane {
     pub fn spawn_in(rows: u16, cols: u16, config: &Config, cwd: Option<&Path>) -> io::Result<Pane> {
         let pty = Pty::spawn_in_dir(rows, cols, cwd)?;
         let vt = Vt::new(rows, cols, config.colors.foreground, config.colors.background);
+        let cell_size = Renderer::measure_cell_size(&config.font_family, config.font_size);
         Ok(Pane {
             vt,
             pty,
             rows,
             cols,
+            font_size: config.font_size,
+            cell_size,
+            font_zoom_accumulator: 0.0,
             scroll_accumulator: 0.0,
             autoscroll_accumulator: 0.0,
             mouse_button_down: false,

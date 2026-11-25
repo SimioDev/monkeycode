@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 mod glyph_cache;
@@ -75,6 +75,7 @@ pub struct PanelView<'a> {
     pub external_input_flash: bool,
     pub focused: bool,
     pub agent_status: Option<monkeycode_vt::AgentStatus>,
+    pub font_size: f32,
 }
 
 pub struct TabBarView<'a> {
@@ -292,6 +293,7 @@ pub struct Renderer<'window> {
     chrome_cell_height: f32,
     chrome_baseline: f32,
     chrome_font_size_logical: f32,
+    pane_metrics_cache: HashMap<u32, (glyphon::Metrics, f32, f32, f32)>,
     scale_factor: f64,
     glyph_cache: GlyphCache,
     quad_pipeline: wgpu::RenderPipeline,
@@ -532,6 +534,7 @@ impl<'window> Renderer<'window> {
             chrome_cell_height: cell_height,
             chrome_baseline: baseline,
             chrome_font_size_logical: config.font_size,
+            pane_metrics_cache: HashMap::new(),
             scale_factor,
             glyph_cache: GlyphCache::default(),
             quad_pipeline,
@@ -641,6 +644,28 @@ impl<'window> Renderer<'window> {
 
         self.glyph_cache = GlyphCache::default();
         self.panel_caches.clear();
+        self.pane_metrics_cache.clear();
+    }
+
+    fn pane_render_metrics(
+        cache: &mut HashMap<u32, (glyphon::Metrics, f32, f32, f32)>,
+        font_system: &mut glyphon::FontSystem,
+        font_family: &str,
+        scale_factor: f64,
+        font_size_logical: f32,
+    ) -> (glyphon::Metrics, f32, f32, f32) {
+        let physical_font_size = Self::physical_font_size(font_size_logical, scale_factor);
+        let key = physical_font_size.to_bits();
+        if let Some(&cached) = cache.get(&key) {
+            return cached;
+        }
+        let line_height = physical_font_size * 1.25;
+        let metrics = glyphon::Metrics::new(physical_font_size, line_height);
+        let (cell_width, cell_height) = Self::measure_cell_size(font_family, physical_font_size);
+        let baseline = Self::measure_baseline(font_family, font_system, metrics);
+        let value = (metrics, cell_width, cell_height, baseline);
+        cache.insert(key, value);
+        value
     }
 
     pub fn set_colors(
@@ -809,7 +834,20 @@ impl<'window> Renderer<'window> {
         let attrs = glyphon::Attrs::new().family(Self::resolve_family(self.font_family.as_str()));
         self.glyph_cache.evicted_this_pass = false;
 
-        for (panel, cache) in panels.iter().zip(self.panel_caches.iter_mut()) {
+        let mut pane_metrics: Vec<(glyphon::Metrics, f32, f32, f32)> = Vec::with_capacity(panels.len());
+        for panel in panels {
+            pane_metrics.push(Self::pane_render_metrics(
+                &mut self.pane_metrics_cache,
+                &mut self.font_system,
+                self.font_family.as_str(),
+                self.scale_factor,
+                panel.font_size,
+            ));
+        }
+
+        for ((panel, cache), &(metrics, cell_width, cell_height, baseline)) in
+            panels.iter().zip(self.panel_caches.iter_mut()).zip(pane_metrics.iter())
+        {
             Self::render_panel_into_cache(
                 panel,
                 cache,
@@ -817,11 +855,11 @@ impl<'window> Renderer<'window> {
                 &mut self.glyph_cache,
                 &mut self.font_system,
                 &mut self.swash_cache,
-                self.metrics,
+                metrics,
                 &attrs,
-                self.cell_width,
-                self.cell_height,
-                self.baseline,
+                cell_width,
+                cell_height,
+                baseline,
                 self.default_bg,
                 self.background_opacity,
                 self.premultiplied_alpha,
@@ -832,7 +870,9 @@ impl<'window> Renderer<'window> {
 
         if self.glyph_cache.evicted_this_pass {
             self.glyph_cache.evicted_this_pass = false;
-            for (panel, cache) in panels.iter().zip(self.panel_caches.iter_mut()) {
+            for ((panel, cache), &(metrics, cell_width, cell_height, baseline)) in
+                panels.iter().zip(self.panel_caches.iter_mut()).zip(pane_metrics.iter())
+            {
                 let rows_usize = panel.rows as usize;
                 let cols_usize = panel.cols as usize;
                 let all_dirty = vec![true; rows_usize];
@@ -842,13 +882,13 @@ impl<'window> Renderer<'window> {
                     &mut self.glyph_cache,
                     &mut self.font_system,
                     &mut self.swash_cache,
-                    self.metrics,
+                    metrics,
                     &attrs,
                     panel.cells,
                     cols_usize,
-                    self.cell_width,
-                    self.cell_height,
-                    self.baseline,
+                    cell_width,
+                    cell_height,
+                    baseline,
                     self.default_bg,
                     self.background_opacity,
                     self.premultiplied_alpha,
@@ -1413,6 +1453,31 @@ mod tests {
         let small_glyph = glyph_cache.entries[small_id as usize].as_ref().unwrap();
         let large_glyph = glyph_cache.entries[large_id as usize].as_ref().unwrap();
         assert!(large_glyph.height > small_glyph.height);
+    }
+
+    #[test]
+    fn pane_render_metrics_computes_a_distinct_cell_size_per_font_size() {
+        let mut font_system = glyphon::FontSystem::new();
+        let mut cache = HashMap::new();
+
+        let small = Renderer::pane_render_metrics(&mut cache, &mut font_system, "monospace", 1.0, 14.0);
+        let large = Renderer::pane_render_metrics(&mut cache, &mut font_system, "monospace", 1.0, 28.0);
+
+        assert!(large.1 > small.1, "a bigger font size should measure a wider cell");
+        assert!(large.2 > small.2, "a bigger font size should measure a taller cell");
+        assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn pane_render_metrics_reuses_the_cached_value_for_a_repeated_font_size() {
+        let mut font_system = glyphon::FontSystem::new();
+        let mut cache = HashMap::new();
+
+        let first = Renderer::pane_render_metrics(&mut cache, &mut font_system, "monospace", 1.0, 16.0);
+        let second = Renderer::pane_render_metrics(&mut cache, &mut font_system, "monospace", 1.0, 16.0);
+
+        assert_eq!(first, second);
+        assert_eq!(cache.len(), 1);
     }
 
     #[test]
@@ -4059,6 +4124,7 @@ mod tests {
             external_input_flash: false,
             focused: true,
             agent_status: None,
+            font_size: 16.0,
         };
         Renderer::render_panel_into_cache(
             &panel_a,

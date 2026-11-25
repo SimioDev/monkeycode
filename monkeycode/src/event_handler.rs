@@ -131,23 +131,23 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.modifiers.control_key() {
-                    self.zoom_font_with_wheel(delta);
-                    return;
-                }
                 let (x, y) = self.mouse_pos;
                 let Some(pane_id) = self.pane_id_under_or_focused(x, y) else {
                     return;
                 };
+                if self.modifiers.control_key() {
+                    self.zoom_pane_font_with_wheel(pane_id, delta);
+                    return;
+                }
                 let content_origin = self.window.as_ref().and_then(|w| {
                     let size = w.inner_size();
                     self.pane_content_origin(pane_id, size.width as f32, size.height as f32)
                 });
-                let cell_size = self.cell_size;
                 let modifiers = self.modifiers;
                 let Some(pane) = self.panes.get_mut(&pane_id) else {
                     return;
                 };
+                let cell_size = pane.cell_size;
                 let lines = accumulate_scroll_lines(&mut pane.scroll_accumulator, delta, cell_size.1);
                 if lines == 0 {
                     return;
@@ -204,7 +204,7 @@ impl ApplicationHandler for App {
                     let (row, col, edge) = pixel_to_cell(
                         position.x - origin_x,
                         position.y - origin_y,
-                        self.cell_size,
+                        pane.cell_size,
                         pane.rows,
                         pane.cols,
                     );
@@ -233,15 +233,20 @@ impl ApplicationHandler for App {
                 let over_chrome =
                     self.context_menu.is_some() || y < tab_bar_height(self.chrome_cell_size.1) as f64;
                 if !over_chrome {
-                    if state == ElementState::Pressed {
+                    let pressed = state == ElementState::Pressed;
+                    if pressed {
                         self.focus_pane_at(x, y);
                     }
-                    let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused);
                     if !self.modifiers.shift_key()
                         && !self.modifiers.control_key()
                         && let Some(button_code) = mouse_report_button_code(button)
-                        && let Some(pane_id) = pane_id
-                        && self.send_mouse_button_report(pane_id, button_code, state == ElementState::Pressed)
+                        && let Some(pane_id) = if pressed {
+                            self.tabs.get(self.active_tab).map(|tab| tab.focused)
+                        } else {
+                            self.pane_with_mouse_button_held(button_code)
+                                .or_else(|| self.tabs.get(self.active_tab).map(|tab| tab.focused))
+                        }
+                        && self.send_mouse_button_report(pane_id, button_code, pressed)
                     {
                         return;
                     }
@@ -266,12 +271,17 @@ impl ApplicationHandler for App {
                     let Some(window_size) = self.window.as_ref().map(|w| w.inner_size()) else {
                         return;
                     };
-                    let Some((origin_x, origin_y)) = self
-                        .focused_pane_content_origin(window_size.width as f32, window_size.height as f32)
-                    else {
+                    let Some(pane_id) = (if state == ElementState::Pressed {
+                        self.tabs.get(self.active_tab).map(|tab| tab.focused)
+                    } else {
+                        self.pane_with_local_selection_held()
+                            .or_else(|| self.tabs.get(self.active_tab).map(|tab| tab.focused))
+                    }) else {
                         return;
                     };
-                    let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+                    let Some((origin_x, origin_y)) =
+                        self.pane_content_origin(pane_id, window_size.width as f32, window_size.height as f32)
+                    else {
                         return;
                     };
                     let Some(pane) = self.panes.get_mut(&pane_id) else {
@@ -282,7 +292,7 @@ impl ApplicationHandler for App {
                             let (row, col, edge) = pixel_to_cell(
                                 x - origin_x,
                                 y - origin_y,
-                                self.cell_size,
+                                pane.cell_size,
                                 pane.rows,
                                 pane.cols,
                             );

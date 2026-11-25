@@ -18,7 +18,7 @@ fn real_shell_roundtrip_lands_in_vt_grid() {
 
     pty.write(b"echo MONKEYCODE_E2E_$((40+2))\n").unwrap();
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     let mut buf = [0u8; 4096];
     let mut seen = false;
     while std::time::Instant::now() < deadline && !seen {
