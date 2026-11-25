@@ -128,7 +128,7 @@ impl ApplicationHandler for App {
                     && pane.vt.focus_reporting_active()
                 {
                     let bytes: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
-                    let _ = pane.pty.write(bytes);
+                    pane.queue_write(bytes);
                 }
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
@@ -165,14 +165,14 @@ impl ApplicationHandler for App {
                         pixel_to_cell(x - origin_x, y - origin_y, cell_size, pane.rows, pane.cols);
                     let bytes = sgr_wheel_report_bytes(lines > 0, col, row, modifiers);
                     for _ in 0..lines.unsigned_abs() {
-                        let _ = pane.pty.write(&bytes);
+                        pane.queue_write(&bytes);
                     }
                     return;
                 }
                 if pane.vt.alt_screen_active() {
                     let bytes: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
                     for _ in 0..lines.unsigned_abs() {
-                        let _ = pane.pty.write(bytes);
+                        pane.queue_write(bytes);
                     }
                 } else {
                     pane.vt.scroll(Scroll::Delta(lines));
@@ -224,7 +224,7 @@ impl ApplicationHandler for App {
                                 row,
                                 self.modifiers,
                             );
-                            let _ = pane.pty.write(&bytes);
+                            pane.queue_write(&bytes);
                         }
                     } else if pane.mouse_button_down {
                         pane.vt.update_selection(row, col, edge);
@@ -411,7 +411,7 @@ impl ApplicationHandler for App {
                                     self.scroll_dirty = true;
                                 }
                                 let payload = paste_payload(pane.vt.bracketed_paste_active(), &text);
-                                let _ = pane.pty.write(&payload);
+                                pane.queue_write(&payload);
                             }
                         }
                         KeyAction::ClosePane => self.close_focused_pane(event_loop),
@@ -472,7 +472,7 @@ impl ApplicationHandler for App {
                     if self.broadcast_mode != BroadcastMode::Off {
                         self.write_to_tab_panes(&bytes);
                     } else {
-                        let _ = pane.pty.write(&bytes);
+                        pane.queue_write(&bytes);
                     }
                 }
             }

@@ -208,7 +208,7 @@ impl App {
                         self.scroll_dirty = true;
                     }
                     let payload = paste_payload(pane.vt.bracketed_paste_active(), &text);
-                    let _ = pane.pty.write(&payload);
+                    pane.queue_write(&payload);
                 }
             }
             MenuAction::SelectAll => {
@@ -1076,7 +1076,7 @@ impl App {
         let (row, col, _) = pixel_to_cell(x - origin_x, y - origin_y, cell_size, pane.rows, pane.cols);
         let kind = if pressed { MouseReportKind::Press } else { MouseReportKind::Release };
         let bytes = sgr_mouse_report_bytes(button_code, kind, col, row, modifiers);
-        let _ = pane.pty.write(&bytes);
+        pane.queue_write(&bytes);
         if pressed {
             pane.reporting_mouse_button = Some(button_code);
             pane.last_reported_mouse_cell = Some((row, col));
@@ -1527,7 +1527,7 @@ impl App {
         new_pane.cell_size = self.cell_size;
         if !task_description.is_empty() {
             let keystrokes = agent_worktree::claude_launch_keystrokes(task_description);
-            let _ = new_pane.pty.write(&keystrokes);
+            new_pane.queue_write(&keystrokes);
         }
         let pane_id = self.alloc_pane_id();
         self.panes.insert(pane_id, new_pane);
@@ -1572,7 +1572,7 @@ impl App {
         };
         for id in pane_ids {
             if let Some(pane) = self.panes.get_mut(&id) {
-                let _ = pane.pty.write(bytes);
+                pane.queue_write(bytes);
             }
         }
     }
@@ -1581,6 +1581,7 @@ impl App {
         let mut dirty = false;
         let mut osc52_clipboard_copy: Option<String> = None;
         for pane in self.panes.values_mut() {
+            pane.flush_pending_write();
             let mut buf = [0u8; PTY_READ_CHUNK_SIZE];
             for _ in 0..MAX_PTY_READS_PER_TICK {
                 match pane.pty.read(&mut buf) {
@@ -1592,7 +1593,7 @@ impl App {
                         }
                         let pending_writes = pane.vt.take_pending_writes();
                         if !pending_writes.is_empty() {
-                            let _ = pane.pty.write(&pending_writes);
+                            pane.queue_write(&pending_writes);
                         }
                         if let Some(text) = pane.vt.take_osc52_clipboard_copy() {
                             osc52_clipboard_copy = Some(text);
@@ -1743,7 +1744,7 @@ impl App {
         let Some(pane) = self.find_pane_mut(pane_id) else {
             return json!({ "ok": false, "error": "pane not found" });
         };
-        let _ = pane.pty.write(bytes);
+        pane.queue_write(bytes);
         if external_input_flash_enabled {
             pane.external_input_flash_started = Some(Instant::now());
         }
@@ -2133,7 +2134,7 @@ impl App {
         if self.broadcast_mode != BroadcastMode::Off {
             self.write_to_tab_panes(&bytes);
         } else {
-            let _ = pane.pty.write(&bytes);
+            pane.queue_write(&bytes);
         }
     }
 }

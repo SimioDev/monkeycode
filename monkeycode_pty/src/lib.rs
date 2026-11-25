@@ -73,8 +73,19 @@ impl Pty {
         self.master.read(buf)
     }
 
-    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.master.write_all(bytes)
+    /// Writes as much of `bytes` as the kernel will currently accept without
+    /// blocking (the master fd is `O_NONBLOCK`). Returns the number of bytes
+    /// actually written, which can be less than `bytes.len()` — or `0` — if
+    /// the pty's buffer is full (the child isn't reading fast enough, e.g. a
+    /// shell line-editor processing a very large paste); that is reported as
+    /// `Ok(0)`, not an error, since it isn't one. Callers that need every
+    /// byte delivered must retry with the remainder on a later call.
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.master.write(bytes) {
+            Ok(n) => Ok(n),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(0),
+            Err(err) => Err(err),
+        }
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {

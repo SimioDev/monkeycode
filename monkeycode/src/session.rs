@@ -28,7 +28,10 @@ pub struct Pane {
     pub bell_flash_started: Option<Instant>,
     pub last_notified_agent_status: AgentStatus,
     pub external_input_flash_started: Option<Instant>,
+    pub pending_write: Vec<u8>,
 }
+
+const PENDING_WRITE_CAP: usize = 64 * 1024 * 1024;
 
 impl Pane {
     pub fn spawn(rows: u16, cols: u16, config: &Config) -> io::Result<Pane> {
@@ -58,7 +61,50 @@ impl Pane {
             bell_flash_started: None,
             last_notified_agent_status: AgentStatus::default(),
             external_input_flash_started: None,
+            pending_write: Vec::new(),
         })
+    }
+
+    /// Queues `bytes` for the pty, writing as much as the kernel currently
+    /// accepts without blocking. A paste (or any other large write) that
+    /// outruns the pty's buffer — the child isn't reading fast enough —
+    /// keeps the remainder queued instead of silently dropping it;
+    /// `flush_pending_write` (called every tick from `pump_pty`) drains it
+    /// as the child catches up. Bounded so a child that never drains at all
+    /// can't grow this without limit.
+    pub fn queue_write(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.pending_write.is_empty() {
+            match self.pty.write(bytes) {
+                Ok(n) if n < bytes.len() => self.queue_remainder(&bytes[n..]),
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        } else {
+            self.queue_remainder(bytes);
+        }
+    }
+
+    fn queue_remainder(&mut self, bytes: &[u8]) {
+        let room = PENDING_WRITE_CAP.saturating_sub(self.pending_write.len());
+        let take = bytes.len().min(room);
+        self.pending_write.extend_from_slice(&bytes[..take]);
+    }
+
+    pub fn flush_pending_write(&mut self) {
+        if self.pending_write.is_empty() {
+            return;
+        }
+        match self.pty.write(&self.pending_write) {
+            Ok(n) => {
+                self.pending_write.drain(..n);
+            }
+            Err(_) => {
+                self.pending_write.clear();
+            }
+        }
     }
 }
 
@@ -101,6 +147,44 @@ mod tests {
         pane.pty.write(b"echo monkeycode_session_test\n").expect("pty should accept input");
         let mut buf = [0u8; 4096];
         let _ = pane.pty.read(&mut buf);
+    }
+
+    #[test]
+    fn queue_write_writes_immediately_when_the_pty_is_not_backed_up() {
+        let config = Config::default();
+        let mut pane = Pane::spawn(24, 80, &config).expect("spawning a real shell should succeed");
+
+        pane.queue_write(b"echo monkeycode_queue_write_test\n");
+
+        assert!(pane.pending_write.is_empty(), "a small write should never need queuing");
+    }
+
+    #[test]
+    fn queue_write_keeps_the_remainder_queued_under_real_backpressure_and_drains_once_read() {
+        let config = Config::default();
+        let mut pane = Pane::spawn(24, 80, &config).expect("spawning a real shell should succeed");
+
+        let chunk = vec![b'a'; 1024 * 1024];
+        let fill_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while pane.pending_write.is_empty() && std::time::Instant::now() < fill_deadline {
+            pane.queue_write(&chunk);
+        }
+        assert!(
+            !pane.pending_write.is_empty(),
+            "expected the real pty's buffer to back up and queue a remainder within the deadline"
+        );
+
+        let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut buf = [0u8; 65536];
+        while !pane.pending_write.is_empty() && std::time::Instant::now() < drain_deadline {
+            let _ = pane.pty.read(&mut buf);
+            pane.flush_pending_write();
+        }
+        assert!(
+            pane.pending_write.is_empty(),
+            "expected the queued remainder to fully drain once the real pty keeps getting read, \
+             instead of staying stuck forever"
+        );
     }
 
     #[test]
