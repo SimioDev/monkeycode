@@ -1375,6 +1375,47 @@ mod tests {
     }
 
     #[test]
+    fn glyph_cache_rasterizes_the_same_char_separately_for_different_font_sizes() {
+        let mut font_system = glyphon::FontSystem::new();
+        let small_metrics = glyphon::Metrics::new(14.0, 18.0);
+        let large_metrics = glyphon::Metrics::new(32.0, 40.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+
+        let small_id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            small_metrics,
+            &attrs,
+            f32::MAX,
+            f32::MAX,
+        )
+        .unwrap();
+        let large_id = Renderer::glyph_id_for_char(
+            &mut glyph_cache,
+            'A',
+            &mut font_system,
+            &mut swash_cache,
+            large_metrics,
+            &attrs,
+            f32::MAX,
+            f32::MAX,
+        )
+        .unwrap();
+
+        assert_ne!(
+            small_id, large_id,
+            "the same char at a different font size must not reuse the other size's cached bitmap"
+        );
+        let small_glyph = glyph_cache.entries[small_id as usize].as_ref().unwrap();
+        let large_glyph = glyph_cache.entries[large_id as usize].as_ref().unwrap();
+        assert!(large_glyph.height > small_glyph.height);
+    }
+
+    #[test]
     fn glyph_cache_returns_none_for_a_space_without_repeating_shaping_work() {
         let mut font_system = glyphon::FontSystem::new();
         let metrics = glyphon::Metrics::new(16.0, 20.0);

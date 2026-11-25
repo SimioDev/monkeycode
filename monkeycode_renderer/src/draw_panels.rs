@@ -229,7 +229,7 @@ impl<'window> Renderer<'window> {
     ) -> Option<u16> {
         glyph_cache.tick += 1;
         let tick = glyph_cache.tick;
-        let key: GlyphCacheKey = (c, attrs.weight, attrs.style);
+        let key: GlyphCacheKey = (c, attrs.weight, attrs.style, metrics.font_size.to_bits());
 
         if let Some(&id) = glyph_cache.by_char.get(&key) {
             glyph_cache.last_used[id as usize] = tick;

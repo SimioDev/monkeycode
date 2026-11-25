@@ -12,7 +12,7 @@ pub(crate) struct CachedGlyph {
 
 pub(crate) const GLYPH_CACHE_CAPACITY: usize = 16384;
 
-pub(crate) type GlyphCacheKey = (char, glyphon::Weight, glyphon::Style);
+pub(crate) type GlyphCacheKey = (char, glyphon::Weight, glyphon::Style, u32);
 
 #[derive(Default)]
 pub struct GlyphCache {
