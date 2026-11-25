@@ -1359,6 +1359,30 @@ mod app_wiring_tests {
     }
 
     #[test]
+    fn load_saved_layout_seeds_new_panes_with_the_current_defaults_without_touching_existing_ones() {
+        let config_dir =
+            std::env::temp_dir().join(format!("monkeycode-layout-zoom-apptest-{}", std::process::id()));
+        let config_path = config_dir.join("monkeycode.toml");
+        let mut app = App::new(Config::default(), config_path);
+
+        app.save_current_layout_as("zoom-test".to_string());
+
+        let original_id = app.tabs[0].focused;
+        app.zoom_pane_font_with_wheel(original_id, MouseScrollDelta::LineDelta(0.0, 5.0));
+        let zoomed_cell_size = app.panes.get(&original_id).unwrap().cell_size;
+        assert_ne!(zoomed_cell_size, app.cell_size);
+
+        app.load_saved_layout("zoom-test");
+        let restored_id = app.tabs[app.active_tab].focused;
+
+        assert_eq!(app.panes.get(&restored_id).unwrap().cell_size, app.cell_size);
+        assert_eq!(app.panes.get(&restored_id).unwrap().font_size, app.config.font_size);
+        assert_eq!(app.panes.get(&original_id).unwrap().cell_size, zoomed_cell_size);
+
+        let _ = std::fs::remove_dir_all(&config_dir);
+    }
+
+    #[test]
     fn split_focused_then_relayout_gives_both_panes_a_narrower_grid() {
         let mut app = test_app();
         let first_id = app.tabs[0].focused;
@@ -1626,6 +1650,32 @@ mod app_wiring_tests {
         assert_eq!(app.cell_size, starting_global_cell_size);
         assert_eq!(app.chrome_cell_size, starting_chrome_cell_size);
         assert_eq!(app.chrome_font_size, starting_chrome_font_size);
+    }
+
+    #[test]
+    fn split_focused_seeds_the_new_panes_font_size_and_cell_size_from_the_apps_current_defaults() {
+        let mut app = test_app();
+        app.cell_size = (12.3, 45.6);
+        app.config.font_size = 21.0;
+
+        app.split_focused(Orientation::Vertical);
+        let new_id = app.tabs[0].focused;
+
+        assert_eq!(app.panes.get(&new_id).unwrap().cell_size, app.cell_size);
+        assert_eq!(app.panes.get(&new_id).unwrap().font_size, app.config.font_size);
+    }
+
+    #[test]
+    fn new_tab_seeds_the_new_panes_font_size_and_cell_size_from_the_apps_current_defaults() {
+        let mut app = test_app();
+        app.cell_size = (12.3, 45.6);
+        app.config.font_size = 21.0;
+
+        app.new_tab();
+        let new_id = app.tabs[app.active_tab].focused;
+
+        assert_eq!(app.panes.get(&new_id).unwrap().cell_size, app.cell_size);
+        assert_eq!(app.panes.get(&new_id).unwrap().font_size, app.config.font_size);
     }
 
     #[test]

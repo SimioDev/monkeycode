@@ -1337,9 +1337,11 @@ impl App {
             .get(&focused)
             .map(|pane| (pane.rows, pane.cols))
             .unwrap_or((24, 80));
-        let Ok(new_pane) = Pane::spawn(rows, cols, &self.config) else {
+        let Ok(mut new_pane) = Pane::spawn(rows, cols, &self.config) else {
             return;
         };
+        new_pane.font_size = self.config.font_size;
+        new_pane.cell_size = self.cell_size;
         let new_id = self.alloc_pane_id();
         self.panes.insert(new_id, new_pane);
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
@@ -1410,9 +1412,11 @@ impl App {
             .and_then(|id| self.panes.get(&id))
             .map(|pane| (pane.rows, pane.cols))
             .unwrap_or((24, 80));
-        let Ok(new_pane) = Pane::spawn(rows, cols, &self.config) else {
+        let Ok(mut new_pane) = Pane::spawn(rows, cols, &self.config) else {
             return;
         };
+        new_pane.font_size = self.config.font_size;
+        new_pane.cell_size = self.cell_size;
         let pane_id = self.alloc_pane_id();
         self.panes.insert(pane_id, new_pane);
         let name = self.next_tab_label();
@@ -1445,6 +1449,7 @@ impl App {
             .and_then(|id| self.panes.get(&id))
             .map(|pane| (pane.rows, pane.cols))
             .unwrap_or((24, 80));
+        let pre_existing_pane_ids: std::collections::HashSet<PaneId> = self.panes.keys().copied().collect();
         let first_new_index = self.tabs.len();
         for saved_tab in &saved.tabs {
             let Ok(tab) = saved_layouts::spawn_tab(
@@ -1458,6 +1463,14 @@ impl App {
                 break;
             };
             self.tabs.push(tab);
+        }
+        let default_font_size = self.config.font_size;
+        let default_cell_size = self.cell_size;
+        for (id, pane) in self.panes.iter_mut() {
+            if !pre_existing_pane_ids.contains(id) {
+                pane.font_size = default_font_size;
+                pane.cell_size = default_cell_size;
+            }
         }
         if self.tabs.len() > first_new_index {
             self.active_tab = first_new_index;
@@ -1510,6 +1523,8 @@ impl App {
                 Some(format!("failed to open a pane in {}", worktree_path.display()));
             return;
         };
+        new_pane.font_size = self.config.font_size;
+        new_pane.cell_size = self.cell_size;
         if !task_description.is_empty() {
             let keystrokes = agent_worktree::claude_launch_keystrokes(task_description);
             let _ = new_pane.pty.write(&keystrokes);

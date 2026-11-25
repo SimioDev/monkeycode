@@ -24,6 +24,10 @@ impl ApplicationHandler for App {
             &self.config.font_family,
             Renderer::physical_font_size(self.chrome_font_size, self.scale_factor),
         );
+        for pane in self.panes.values_mut() {
+            pane.font_size = self.config.font_size;
+            pane.cell_size = self.cell_size;
+        }
 
         let size = window.inner_size();
         self.handle_resize(size.width, size.height);
