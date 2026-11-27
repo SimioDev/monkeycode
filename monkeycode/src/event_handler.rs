@@ -389,6 +389,40 @@ impl ApplicationHandler for App {
                 _ => {}
                 }
             }
+            WindowEvent::Touch(touch) => {
+                self.mouse_pos = (touch.location.x, touch.location.y);
+                match touch.phase {
+                    TouchPhase::Started => {
+                        self.window_event(
+                            event_loop,
+                            _id,
+                            WindowEvent::MouseInput {
+                                device_id: touch.device_id,
+                                state: ElementState::Pressed,
+                                button: MouseButton::Left,
+                            },
+                        );
+                    }
+                    TouchPhase::Moved => {
+                        self.window_event(
+                            event_loop,
+                            _id,
+                            WindowEvent::CursorMoved { device_id: touch.device_id, position: touch.location },
+                        );
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.window_event(
+                            event_loop,
+                            _id,
+                            WindowEvent::MouseInput {
+                                device_id: touch.device_id,
+                                state: ElementState::Released,
+                                button: MouseButton::Left,
+                            },
+                        );
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed {
                     self.handle_key_release(&event);
