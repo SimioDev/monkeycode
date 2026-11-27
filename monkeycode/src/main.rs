@@ -32,8 +32,8 @@ use monkeycode_vt::{
 };
 
 use context_menu::{
-    ContextMenu, MenuAction, context_menu_hit_test, context_menu_separator_index, open_or_reposition_context_menu,
-    resolve_context_menu_action,
+    ContextMenu, MenuAction, build_tab_context_menu, context_menu_hit_test, context_menu_separator_index,
+    open_or_reposition_context_menu, resolve_context_menu_action,
 };
 use control_socket::{ControlRequest, ControlSocketServer};
 use kitty_keyboard::{KittyEventType, kitty_key_event_to_bytes};
@@ -2617,6 +2617,31 @@ mod search_tests {
         app.commit_tab_rename();
 
         assert_eq!(app.tabs[0].name, original_name);
+    }
+
+    #[test]
+    fn right_clicking_a_tab_opens_a_tab_menu_targeting_that_tab() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-menu"));
+        app.new_tab();
+        let bar = build_tab_bar(&app.tabs, &app.panes, 800.0, app.chrome_cell_size.0, app.chrome_cell_size.1);
+        let first_tab_x = (bar.new_tab_button_width + 1.0) as f64;
+
+        let opened = app.open_tab_context_menu_at_with_size(first_tab_x, 1.0, 800.0, 600.0);
+
+        assert!(opened);
+        let menu = app.context_menu.as_ref().expect("a tab menu should be open");
+        assert_eq!(menu.target_tab, Some(0));
+        assert!(menu.actions.contains(&MenuAction::RenameTab));
+    }
+
+    #[test]
+    fn right_clicking_the_new_tab_button_area_opens_no_tab_menu() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-menu-empty"));
+
+        let opened = app.open_tab_context_menu_at_with_size(1.0, 1.0, 800.0, 600.0);
+
+        assert!(!opened);
+        assert!(app.context_menu.is_none());
     }
 
     #[test]

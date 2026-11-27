@@ -352,6 +352,11 @@ impl ApplicationHandler for App {
                     }
                 }
                 MouseButton::Right if state == ElementState::Pressed => {
+                    if self.mouse_pos.1 < tab_bar_height(self.chrome_cell_size.1) as f64 {
+                        let (x, y) = self.mouse_pos;
+                        self.open_tab_context_menu_at(x, y);
+                        return;
+                    }
                     let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
                         return;
                     };

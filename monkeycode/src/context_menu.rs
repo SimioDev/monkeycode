@@ -13,6 +13,8 @@ pub(crate) enum MenuAction {
     NewAgentWorktree,
     Preferences,
     ToggleBroadcastGroupMember,
+    RenameTab,
+    CloseTab,
 }
 
 impl MenuAction {
@@ -29,6 +31,8 @@ impl MenuAction {
             MenuAction::NewAgentWorktree => "New Agent Worktree…",
             MenuAction::Preferences => "Preferences",
             MenuAction::ToggleBroadcastGroupMember => "Toggle Broadcast Group Membership",
+            MenuAction::RenameTab => "Rename Tab",
+            MenuAction::CloseTab => "Close Tab",
         }
     }
 
@@ -58,6 +62,10 @@ pub(crate) fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
     actions
 }
 
+pub(crate) fn tab_context_menu_actions() -> Vec<MenuAction> {
+    vec![MenuAction::RenameTab, MenuAction::NewTab, MenuAction::CloseTab]
+}
+
 pub(crate) fn context_menu_separator_index(actions: &[MenuAction]) -> Option<usize> {
     let last_edit = actions.iter().rposition(|action| action.is_edit_group())?;
     let candidate = last_edit + 1;
@@ -80,6 +88,7 @@ pub(crate) struct ContextMenu {
     pub(crate) item_height: f32,
     pub(crate) actions: Vec<MenuAction>,
     pub(crate) hovered: Option<usize>,
+    pub(crate) target_tab: Option<usize>,
 }
 
 pub(crate) fn position_menu_within_bounds(
@@ -125,6 +134,33 @@ pub(crate) fn build_context_menu(
         item_height,
         actions,
         hovered: None,
+        target_tab: None,
+    }
+}
+
+pub(crate) fn build_tab_context_menu(
+    x: f64,
+    y: f64,
+    tab_index: usize,
+    cell_width: f32,
+    cell_height: f32,
+    window_width: f32,
+    window_height: f32,
+) -> ContextMenu {
+    let actions = tab_context_menu_actions();
+    let item_width = context_menu_width(cell_width, &actions);
+    let item_height = cell_height * MENU_ITEM_HEIGHT_SCALE;
+    let total_height = item_height * actions.len() as f32;
+    let (menu_x, menu_y) =
+        position_menu_within_bounds(x as f32, y as f32, item_width, total_height, window_width, window_height);
+    ContextMenu {
+        x: menu_x,
+        y: menu_y,
+        item_width,
+        item_height,
+        actions,
+        hovered: None,
+        target_tab: Some(tab_index),
     }
 }
 
@@ -197,6 +233,27 @@ pub(crate) fn resolve_context_menu_action(menu: &ContextMenu, mouse_x: f64, mous
 #[cfg(test)]
 mod context_menu_tests {
     use super::*;
+
+    #[test]
+    fn tab_context_menu_actions_offer_rename_new_and_close() {
+        assert_eq!(
+            tab_context_menu_actions(),
+            vec![MenuAction::RenameTab, MenuAction::NewTab, MenuAction::CloseTab]
+        );
+    }
+
+    #[test]
+    fn build_tab_context_menu_remembers_which_tab_it_targets() {
+        let menu = build_tab_context_menu(10.0, 5.0, 2, 8.0, 16.0, 800.0, 600.0);
+        assert_eq!(menu.target_tab, Some(2));
+        assert_eq!(menu.actions, tab_context_menu_actions());
+    }
+
+    #[test]
+    fn build_context_menu_for_a_pane_has_no_target_tab() {
+        let menu = build_context_menu(10.0, 5.0, false, 8.0, 16.0, 800.0, 600.0);
+        assert_eq!(menu.target_tab, None);
+    }
 
     #[test]
     fn context_menu_actions_include_copy_only_when_a_selection_is_active() {

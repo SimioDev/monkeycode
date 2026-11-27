@@ -195,6 +195,18 @@ impl App {
                 }
                 return;
             }
+            MenuAction::RenameTab => {
+                if let Some(index) = menu.target_tab {
+                    self.open_tab_rename(index);
+                }
+                return;
+            }
+            MenuAction::CloseTab => {
+                if let Some(index) = menu.target_tab {
+                    self.close_tab(index);
+                }
+                return;
+            }
             MenuAction::Copy | MenuAction::Paste | MenuAction::SelectAll | MenuAction::ClearScrollback => {}
         }
         let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
@@ -237,7 +249,9 @@ impl App {
             | MenuAction::NewTab
             | MenuAction::NewAgentWorktree
             | MenuAction::Preferences
-            | MenuAction::ToggleBroadcastGroupMember => unreachable!(),
+            | MenuAction::ToggleBroadcastGroupMember
+            | MenuAction::RenameTab
+            | MenuAction::CloseTab => unreachable!(),
         }
     }
 
@@ -254,6 +268,44 @@ impl App {
         self.keybinding_capture = None;
         self.keybinding_last_swap = None;
         let _ = self.config.save(&self.config_path);
+    }
+
+    pub(crate) fn open_tab_context_menu_at_with_size(
+        &mut self,
+        x: f64,
+        y: f64,
+        window_width: f32,
+        window_height: f32,
+    ) -> bool {
+        let bar = build_tab_bar(
+            &self.tabs,
+            &self.panes,
+            window_width,
+            self.chrome_cell_size.0,
+            self.chrome_cell_size.1,
+        );
+        let Some(index) = tab_bar_tab_hit_test(&bar, x, y) else {
+            return false;
+        };
+        self.context_menu = Some(build_tab_context_menu(
+            x,
+            y,
+            index,
+            self.chrome_cell_size.0,
+            self.chrome_cell_size.1,
+            window_width,
+            window_height,
+        ));
+        self.context_menu_dirty = true;
+        true
+    }
+
+    pub(crate) fn open_tab_context_menu_at(&mut self, x: f64, y: f64) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let size = window.inner_size();
+        self.open_tab_context_menu_at_with_size(x, y, size.width as f32, size.height as f32);
     }
 
     pub(crate) fn open_tab_rename(&mut self, index: usize) {
