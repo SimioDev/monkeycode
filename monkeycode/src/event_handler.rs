@@ -343,13 +343,22 @@ impl ApplicationHandler for App {
                             pane.mouse_button_down = false;
                             match pane.vt.selected_text() {
                                 Some(text) if !text.is_empty() => {
-                                    copy_to_clipboard(&mut self.clipboard, &text)
+                                    copy_to_clipboard(&mut self.clipboard, &text);
+                                    copy_to_primary(&mut self.clipboard, &text);
                                 }
                                 _ => pane.vt.clear_selection(),
                             }
                             self.selection_dirty = true;
                         }
                     }
+                }
+                MouseButton::Middle if state == ElementState::Pressed => {
+                    if self.mouse_pos.1 < tab_bar_height(self.chrome_cell_size.1) as f64 {
+                        let (x, y) = self.mouse_pos;
+                        self.close_tab_at(x, y);
+                        return;
+                    }
+                    self.paste_primary_into_focused();
                 }
                 MouseButton::Right if state == ElementState::Pressed => {
                     if self.mouse_pos.1 < tab_bar_height(self.chrome_cell_size.1) as f64 {

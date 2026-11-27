@@ -324,6 +324,18 @@ fn read_clipboard(clipboard: &mut Option<arboard::Clipboard>) -> Option<String> 
     clipboard_handle(clipboard)?.get_text().ok()
 }
 
+fn copy_to_primary(clipboard: &mut Option<arboard::Clipboard>, text: &str) {
+    use arboard::{LinuxClipboardKind, SetExtLinux};
+    if let Some(cb) = clipboard_handle(clipboard) {
+        let _ = cb.set().clipboard(LinuxClipboardKind::Primary).text(text.to_owned());
+    }
+}
+
+fn read_primary(clipboard: &mut Option<arboard::Clipboard>) -> Option<String> {
+    use arboard::{GetExtLinux, LinuxClipboardKind};
+    clipboard_handle(clipboard)?.get().clipboard(LinuxClipboardKind::Primary).text().ok()
+}
+
 fn paste_payload(bracketed: bool, text: &str) -> Vec<u8> {
     if !bracketed {
         return text.as_bytes().to_vec();
@@ -2617,6 +2629,28 @@ mod search_tests {
         app.commit_tab_rename();
 
         assert_eq!(app.tabs[0].name, original_name);
+    }
+
+    #[test]
+    fn middle_clicking_a_tab_closes_exactly_that_tab() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-middle-close"));
+        app.new_tab();
+        app.tabs[0].name = "first".to_string();
+        app.tabs[1].name = "second".to_string();
+        let bar = build_tab_bar(&app.tabs, &app.panes, 800.0, app.chrome_cell_size.0, app.chrome_cell_size.1);
+        let first_tab_x = (bar.new_tab_button_width + 1.0) as f64;
+
+        app.close_tab_at_with_width(first_tab_x, 1.0, 800.0);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].name, "second");
+    }
+
+    #[test]
+    fn middle_clicking_empty_space_closes_nothing() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-middle-none"));
+        app.close_tab_at_with_width(1.0, 1.0, 800.0);
+        assert_eq!(app.tabs.len(), 1);
     }
 
     #[test]

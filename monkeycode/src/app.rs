@@ -308,6 +308,40 @@ impl App {
         self.open_tab_context_menu_at_with_size(x, y, size.width as f32, size.height as f32);
     }
 
+    pub(crate) fn paste_primary_into_focused(&mut self) {
+        let Some(text) = read_primary(&mut self.clipboard).filter(|t| !t.is_empty()) else {
+            return;
+        };
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return;
+        };
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return;
+        };
+        if pane.vt.is_scrolled_back() {
+            pane.vt.scroll(Scroll::Bottom);
+            self.scroll_dirty = true;
+        }
+        let payload = paste_payload(pane.vt.bracketed_paste_active(), &text);
+        pane.queue_write(&payload);
+    }
+
+    pub(crate) fn close_tab_at_with_width(&mut self, x: f64, y: f64, width: f32) {
+        let bar =
+            build_tab_bar(&self.tabs, &self.panes, width, self.chrome_cell_size.0, self.chrome_cell_size.1);
+        if let Some(index) = tab_bar_tab_hit_test(&bar, x, y) {
+            self.close_tab(index);
+        }
+    }
+
+    pub(crate) fn close_tab_at(&mut self, x: f64, y: f64) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let width = window.inner_size().width as f32;
+        self.close_tab_at_with_width(x, y, width);
+    }
+
     pub(crate) fn switch_tab_relative(&mut self, delta: isize) {
         let count = self.tabs.len();
         if count < 2 {
