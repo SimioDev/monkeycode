@@ -405,35 +405,77 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Touch(touch) => {
                 self.mouse_pos = (touch.location.x, touch.location.y);
+                self.touch_device_id = Some(touch.device_id);
+                let device_id = touch.device_id;
                 match touch.phase {
                     TouchPhase::Started => {
-                        self.window_event(
-                            event_loop,
-                            _id,
-                            WindowEvent::MouseInput {
-                                device_id: touch.device_id,
-                                state: ElementState::Pressed,
-                                button: MouseButton::Left,
-                            },
-                        );
+                        self.touch_tracker.begin(touch.id, (touch.location.x, touch.location.y), Instant::now());
+                        if self.touch_tracker.finger_count() >= 2 {
+                            if self.touch_pressed {
+                                self.touch_pressed = false;
+                                self.window_event(
+                                    event_loop,
+                                    _id,
+                                    WindowEvent::MouseInput {
+                                        device_id,
+                                        state: ElementState::Released,
+                                        button: MouseButton::Left,
+                                    },
+                                );
+                            }
+                            self.touch_scrolling = true;
+                        } else {
+                            self.touch_pressed = true;
+                            self.window_event(
+                                event_loop,
+                                _id,
+                                WindowEvent::MouseInput {
+                                    device_id,
+                                    state: ElementState::Pressed,
+                                    button: MouseButton::Left,
+                                },
+                            );
+                        }
                     }
                     TouchPhase::Moved => {
-                        self.window_event(
-                            event_loop,
-                            _id,
-                            WindowEvent::CursorMoved { device_id: touch.device_id, position: touch.location },
-                        );
+                        let dy = self.touch_tracker.moved(touch.id, (touch.location.x, touch.location.y));
+                        if self.touch_scrolling {
+                            if dy != 0.0 {
+                                self.window_event(
+                                    event_loop,
+                                    _id,
+                                    WindowEvent::MouseWheel {
+                                        device_id,
+                                        delta: MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, dy)),
+                                        phase: TouchPhase::Moved,
+                                    },
+                                );
+                            }
+                        } else if self.touch_pressed {
+                            self.window_event(
+                                event_loop,
+                                _id,
+                                WindowEvent::CursorMoved { device_id, position: touch.location },
+                            );
+                        }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
-                        self.window_event(
-                            event_loop,
-                            _id,
-                            WindowEvent::MouseInput {
-                                device_id: touch.device_id,
-                                state: ElementState::Released,
-                                button: MouseButton::Left,
-                            },
-                        );
+                        self.touch_tracker.end(touch.id);
+                        if self.touch_tracker.finger_count() == 0 {
+                            self.touch_scrolling = false;
+                        }
+                        if self.touch_pressed {
+                            self.touch_pressed = false;
+                            self.window_event(
+                                event_loop,
+                                _id,
+                                WindowEvent::MouseInput {
+                                    device_id,
+                                    state: ElementState::Released,
+                                    button: MouseButton::Left,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -569,6 +611,27 @@ impl ApplicationHandler for App {
         if self.tabs.is_empty() {
             event_loop.exit();
             return;
+        }
+        if let Some((x, y)) = self.touch_tracker.take_long_press(Instant::now())
+            && let Some(device_id) = self.touch_device_id
+            && let Some(window_id) = self.window.map(|w| w.id())
+        {
+            self.mouse_pos = (x, y);
+            if self.touch_pressed {
+                self.touch_pressed = false;
+                self.window_event(
+                    event_loop,
+                    window_id,
+                    WindowEvent::MouseInput { device_id, state: ElementState::Released, button: MouseButton::Left },
+                );
+            }
+            for state in [ElementState::Pressed, ElementState::Released] {
+                self.window_event(
+                    event_loop,
+                    window_id,
+                    WindowEvent::MouseInput { device_id, state, button: MouseButton::Right },
+                );
+            }
         }
         let autoscrolled = self.tick_selection_autoscroll();
         let resize_dirty = std::mem::take(&mut self.resize_dirty);

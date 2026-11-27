@@ -76,6 +76,10 @@ pub(crate) struct App {
     pub(crate) control_subscriptions: Vec<ControlSubscription>,
     pub(crate) activity_log: VecDeque<ActivityLogEntry>,
     pub(crate) config_notice: Option<String>,
+    pub(crate) touch_tracker: TouchTracker,
+    pub(crate) touch_pressed: bool,
+    pub(crate) touch_scrolling: bool,
+    pub(crate) touch_device_id: Option<winit::event::DeviceId>,
 }
 
 impl App {
@@ -155,6 +159,10 @@ impl App {
             control_subscriptions: Vec::new(),
             activity_log: VecDeque::new(),
             config_notice: None,
+            touch_tracker: TouchTracker::default(),
+            touch_pressed: false,
+            touch_scrolling: false,
+            touch_device_id: None,
         }
     }
 

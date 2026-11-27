@@ -8,8 +8,10 @@ mod layout;
 mod saved_layouts;
 mod session;
 mod tab_bar;
+mod touch;
 
 use app::{App, BroadcastMode};
+use touch::TouchTracker;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
