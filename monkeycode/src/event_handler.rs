@@ -493,7 +493,20 @@ impl ApplicationHandler for App {
                         KeyAction::OpenSearch => self.open_search(),
                         KeyAction::NextTab => self.switch_tab_relative(1),
                         KeyAction::PrevTab => self.switch_tab_relative(-1),
+                        KeyAction::RenameTab => self.rename_active_tab(),
+                        KeyAction::MoveTabLeft => self.move_active_tab(-1),
+                        KeyAction::MoveTabRight => self.move_active_tab(1),
                     }
+                    return;
+                }
+                if self.modifiers.alt_key()
+                    && !self.modifiers.control_key()
+                    && !self.modifiers.shift_key()
+                    && let Key::Character(text) = &event.logical_key
+                    && let Some(number) = text.chars().next().and_then(|c| c.to_digit(10))
+                    && (1..=9).contains(&number)
+                {
+                    self.switch_to_tab_number(number as usize);
                     return;
                 }
                 if self.modifiers.alt_key()

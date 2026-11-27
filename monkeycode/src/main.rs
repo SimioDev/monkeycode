@@ -2656,6 +2656,55 @@ mod search_tests {
     }
 
     #[test]
+    fn switch_to_tab_number_is_one_based_and_ignores_out_of_range() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-number"));
+        app.new_tab();
+        app.new_tab();
+        app.active_tab = 0;
+
+        app.switch_to_tab_number(3);
+        assert_eq!(app.active_tab, 2);
+        app.switch_to_tab_number(9);
+        assert_eq!(app.active_tab, 2);
+        app.switch_to_tab_number(0);
+        assert_eq!(app.active_tab, 2);
+        app.switch_to_tab_number(1);
+        assert_eq!(app.active_tab, 0);
+    }
+
+    #[test]
+    fn move_active_tab_swaps_with_its_neighbour_and_follows_it() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-move"));
+        app.new_tab();
+        app.new_tab();
+        app.tabs[0].name = "a".to_string();
+        app.tabs[1].name = "b".to_string();
+        app.tabs[2].name = "c".to_string();
+        app.active_tab = 0;
+
+        app.move_active_tab(1);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.tabs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["b", "a", "c"]);
+
+        app.move_active_tab(-1);
+        app.move_active_tab(-1);
+        assert_eq!(app.active_tab, 0, "moving past the left edge is a no-op");
+        assert_eq!(app.tabs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn rename_active_tab_opens_the_overlay_for_the_current_tab() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-rename-active"));
+        app.new_tab();
+        app.active_tab = 1;
+
+        app.rename_active_tab();
+
+        assert!(app.tab_rename_open);
+        assert_eq!(app.tab_rename_index, Some(1));
+    }
+
+    #[test]
     fn middle_clicking_a_tab_closes_exactly_that_tab() {
         let mut app = App::new(Config::default(), unique_config_path("tab-middle-close"));
         app.new_tab();

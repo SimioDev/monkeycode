@@ -21,10 +21,13 @@ pub enum KeyAction {
     OpenSearch,
     NextTab,
     PrevTab,
+    RenameTab,
+    MoveTabLeft,
+    MoveTabRight,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 13] = [
+    pub const ALL: [KeyAction; 16] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -38,6 +41,9 @@ impl KeyAction {
         KeyAction::OpenSearch,
         KeyAction::NextTab,
         KeyAction::PrevTab,
+        KeyAction::RenameTab,
+        KeyAction::MoveTabLeft,
+        KeyAction::MoveTabRight,
     ];
 
     pub fn label(self) -> &'static str {
@@ -55,6 +61,9 @@ impl KeyAction {
             KeyAction::OpenSearch => "Search scrollback",
             KeyAction::NextTab => "Next tab",
             KeyAction::PrevTab => "Previous tab",
+            KeyAction::RenameTab => "Rename tab",
+            KeyAction::MoveTabLeft => "Move tab left",
+            KeyAction::MoveTabRight => "Move tab right",
         }
     }
 
@@ -73,6 +82,9 @@ impl KeyAction {
             KeyAction::OpenSearch => "open_search",
             KeyAction::NextTab => "next_tab",
             KeyAction::PrevTab => "prev_tab",
+            KeyAction::RenameTab => "rename_tab",
+            KeyAction::MoveTabLeft => "move_tab_left",
+            KeyAction::MoveTabRight => "move_tab_right",
         }
     }
 
@@ -192,6 +204,9 @@ impl Default for Keybindings {
                 (KeyAction::OpenSearch, KeyCombo::new(true, true, "f")),
                 (KeyAction::NextTab, KeyCombo::new(true, false, "pagedown")),
                 (KeyAction::PrevTab, KeyCombo::new(true, false, "pageup")),
+                (KeyAction::RenameTab, KeyCombo::new(true, true, "r")),
+                (KeyAction::MoveTabLeft, KeyCombo::new(true, true, "pageup")),
+                (KeyAction::MoveTabRight, KeyCombo::new(true, true, "pagedown")),
             ],
         }
     }
@@ -693,6 +708,16 @@ mod features_tests {
 #[cfg(test)]
 mod keybindings_tests {
     use super::*;
+
+    #[test]
+    fn default_tab_management_shortcuts_do_not_collide_with_each_other() {
+        let defaults = Keybindings::default();
+        let mut seen = std::collections::HashSet::new();
+        for action in KeyAction::ALL {
+            let combo = defaults.get(action);
+            assert!(seen.insert((combo.ctrl, combo.shift, combo.key.clone())), "{action:?} collides");
+        }
+    }
 
     #[test]
     fn default_tab_navigation_uses_ctrl_page_up_and_down() {

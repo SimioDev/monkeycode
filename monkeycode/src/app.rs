@@ -342,6 +342,32 @@ impl App {
         self.close_tab_at_with_width(x, y, width);
     }
 
+    pub(crate) fn switch_to_tab_number(&mut self, number: usize) {
+        if number == 0 || number > self.tabs.len() || self.active_tab == number - 1 {
+            return;
+        }
+        self.active_tab = number - 1;
+        self.layout_dirty = true;
+    }
+
+    pub(crate) fn move_active_tab(&mut self, delta: isize) {
+        let count = self.tabs.len();
+        if count < 2 {
+            return;
+        }
+        let target = self.active_tab as isize + delta;
+        if target < 0 || target >= count as isize {
+            return;
+        }
+        self.tabs.swap(self.active_tab, target as usize);
+        self.active_tab = target as usize;
+        self.layout_dirty = true;
+    }
+
+    pub(crate) fn rename_active_tab(&mut self) {
+        self.open_tab_rename(self.active_tab);
+    }
+
     pub(crate) fn switch_tab_relative(&mut self, delta: isize) {
         let count = self.tabs.len();
         if count < 2 {
