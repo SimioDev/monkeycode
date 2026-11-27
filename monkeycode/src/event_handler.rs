@@ -94,6 +94,22 @@ impl ApplicationHandler for App {
                 _ => return,
             }
         }
+        if self.tab_rename_open {
+            if let Some(window) = self.window
+                && let Some(renderer) = self.renderer.as_mut()
+            {
+                renderer.egui_on_window_event(window, &event);
+            }
+            self.tab_rename_dirty = true;
+            match event {
+                WindowEvent::CloseRequested
+                | WindowEvent::Resized(_)
+                | WindowEvent::RedrawRequested
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ModifiersChanged(_) => {}
+                _ => return,
+            }
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.handle_resize(size.width, size.height),
@@ -498,6 +514,7 @@ impl ApplicationHandler for App {
         let context_menu_dirty = std::mem::take(&mut self.context_menu_dirty);
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
         let search_dirty = std::mem::take(&mut self.search_dirty);
+        let tab_rename_dirty = std::mem::take(&mut self.tab_rename_dirty);
         let layout_dirty = std::mem::take(&mut self.layout_dirty);
         let now = Instant::now();
         let bell_flash_pending = self
@@ -511,6 +528,7 @@ impl ApplicationHandler for App {
             || context_menu_dirty
             || preferences_dirty
             || search_dirty
+            || tab_rename_dirty
             || layout_dirty
             || bell_flash_pending)
             && let Some(window) = self.window.as_ref()

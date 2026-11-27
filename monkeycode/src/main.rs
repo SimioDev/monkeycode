@@ -2571,6 +2571,74 @@ mod search_tests {
     }
 
     #[test]
+    fn open_tab_rename_seeds_the_text_field_with_the_tabs_current_name() {
+        let mut app = App::new(Config::default(), unique_config_path("rename-open"));
+
+        app.open_tab_rename(0);
+
+        assert!(app.tab_rename_open);
+        assert_eq!(app.tab_rename_index, Some(0));
+        assert_eq!(app.tab_rename_text, app.tabs[0].name);
+        assert!(app.tab_rename_request_focus);
+    }
+
+    #[test]
+    fn close_tab_rename_clears_the_overlay_without_changing_the_tabs_name() {
+        let mut app = App::new(Config::default(), unique_config_path("rename-close"));
+        let original_name = app.tabs[0].name.clone();
+        app.open_tab_rename(0);
+        app.tab_rename_text = "scratch".to_string();
+
+        app.close_tab_rename();
+
+        assert!(!app.tab_rename_open);
+        assert_eq!(app.tabs[0].name, original_name);
+    }
+
+    #[test]
+    fn commit_tab_rename_applies_the_trimmed_text_and_closes_the_overlay() {
+        let mut app = App::new(Config::default(), unique_config_path("rename-commit"));
+        app.open_tab_rename(0);
+        app.tab_rename_text = "  deploys  ".to_string();
+
+        app.commit_tab_rename();
+
+        assert!(!app.tab_rename_open);
+        assert_eq!(app.tabs[0].name, "deploys");
+    }
+
+    #[test]
+    fn commit_tab_rename_with_blank_text_keeps_the_original_name() {
+        let mut app = App::new(Config::default(), unique_config_path("rename-blank"));
+        let original_name = app.tabs[0].name.clone();
+        app.open_tab_rename(0);
+        app.tab_rename_text = "   ".to_string();
+
+        app.commit_tab_rename();
+
+        assert_eq!(app.tabs[0].name, original_name);
+    }
+
+    #[test]
+    fn double_clicking_a_tab_opens_rename_instead_of_just_switching_focus() {
+        let mut app = App::new(Config::default(), unique_config_path("rename-doubleclick"));
+        app.new_tab();
+        assert_eq!(app.tabs.len(), 2);
+        app.active_tab = 1;
+
+        let bar = build_tab_bar(&app.tabs, &app.panes, 800.0, app.chrome_cell_size.0, app.chrome_cell_size.1);
+        let first_tab_x = (bar.new_tab_button_width + 1.0) as f64;
+
+        app.handle_tab_bar_click_with_width(first_tab_x, 1.0, 800.0);
+        assert_eq!(app.active_tab, 0, "first click should switch focus to tab 0");
+        assert!(!app.tab_rename_open);
+
+        app.handle_tab_bar_click_with_width(first_tab_x, 1.0, 800.0);
+        assert!(app.tab_rename_open, "second click within the window should open rename");
+        assert_eq!(app.tab_rename_index, Some(0));
+    }
+
+    #[test]
     fn search_next_and_prev_cycle_through_matches_on_the_focused_pane() {
         let mut app = App::new(Config::default(), unique_config_path("cycle"));
         let pane_id = app.tabs[0].focused;

@@ -32,6 +32,12 @@ pub(crate) struct App {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active_tab: usize,
     pub(crate) dragging_tab: Option<usize>,
+    pub(crate) last_tab_bar_click: Option<(Instant, f64, f64, u8)>,
+    pub(crate) tab_rename_open: bool,
+    pub(crate) tab_rename_index: Option<usize>,
+    pub(crate) tab_rename_text: String,
+    pub(crate) tab_rename_request_focus: bool,
+    pub(crate) tab_rename_dirty: bool,
     pub(crate) panes: HashMap<PaneId, Pane>,
     pub(crate) next_pane_id: u64,
     pub(crate) next_tab_number: u64,
@@ -100,6 +106,12 @@ impl App {
             tabs: vec![tab],
             active_tab: 0,
             dragging_tab: None,
+            last_tab_bar_click: None,
+            tab_rename_open: false,
+            tab_rename_index: None,
+            tab_rename_text: String::new(),
+            tab_rename_request_focus: false,
+            tab_rename_dirty: false,
             panes,
             next_pane_id: 0,
             next_tab_number: 1,
@@ -242,6 +254,94 @@ impl App {
         self.keybinding_capture = None;
         self.keybinding_last_swap = None;
         let _ = self.config.save(&self.config_path);
+    }
+
+    pub(crate) fn open_tab_rename(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        self.context_menu = None;
+        self.context_menu_dirty = true;
+        self.tab_rename_open = true;
+        self.tab_rename_index = Some(index);
+        self.tab_rename_text = tab.name.clone();
+        self.tab_rename_request_focus = true;
+        self.tab_rename_dirty = true;
+    }
+
+    pub(crate) fn close_tab_rename(&mut self) {
+        self.tab_rename_open = false;
+        self.tab_rename_index = None;
+        self.tab_rename_dirty = true;
+    }
+
+    pub(crate) fn commit_tab_rename(&mut self) {
+        let trimmed = self.tab_rename_text.trim();
+        if let Some(index) = self.tab_rename_index
+            && !trimmed.is_empty()
+            && let Some(tab) = self.tabs.get_mut(index)
+        {
+            tab.name = trimmed.to_string();
+        }
+        self.close_tab_rename();
+    }
+
+    pub(crate) fn update_tab_rename_panel(&mut self) -> Option<egui::FullOutput> {
+        if !self.tab_rename_open {
+            return None;
+        }
+        let window = self.window?;
+        let renderer = self.renderer.as_mut()?;
+
+        let raw_input = renderer.egui_take_input(window);
+        let ctx = renderer.egui_context();
+
+        let mut text = self.tab_rename_text.clone();
+        let request_focus = self.tab_rename_request_focus;
+        let mut should_commit = false;
+        let mut should_cancel = false;
+
+        let full_output = ctx.run_pass(raw_input, |ctx| {
+            egui::Window::new("monkeycode-tab-rename")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 16.0))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Rename tab:");
+                        let response = ui.text_edit_singleline(&mut text);
+                        if request_focus {
+                            response.request_focus();
+                        }
+                        if response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        {
+                            should_commit = true;
+                        }
+                    });
+                });
+            ctx.input(|input| {
+                if input.key_pressed(egui::Key::Escape) {
+                    should_cancel = true;
+                }
+            });
+        });
+
+        renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
+
+        self.tab_rename_text = text;
+        self.tab_rename_request_focus = false;
+
+        if should_commit {
+            self.commit_tab_rename();
+        } else if should_cancel {
+            self.close_tab_rename();
+        } else {
+            self.tab_rename_dirty = true;
+        }
+
+        Some(full_output)
     }
 
     pub(crate) fn open_search(&mut self) {
@@ -1242,6 +1342,13 @@ impl App {
             return;
         }
         if let Some(index) = tab_bar_tab_hit_test(&bar, x, y) {
+            let now = Instant::now();
+            let count = next_click_count(self.last_tab_bar_click, now, x, y);
+            self.last_tab_bar_click = Some((now, x, y, count));
+            if count >= 2 {
+                self.open_tab_rename(index);
+                return;
+            }
             if index != self.active_tab {
                 self.active_tab = index;
                 self.layout_dirty = true;
@@ -1906,6 +2013,8 @@ impl App {
             self.update_preferences_panel()
         } else if self.search_open {
             self.update_search_panel()
+        } else if self.tab_rename_open {
+            self.update_tab_rename_panel()
         } else {
             None
         };
