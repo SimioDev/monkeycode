@@ -41,6 +41,9 @@ pub(crate) struct TabBar {
 }
 
 pub(crate) fn tab_label<'a>(tab: &'a Tab, panes: &'a HashMap<PaneId, Pane>) -> &'a str {
+    if tab.custom_name {
+        return tab.name.as_str();
+    }
     panes
         .get(&tab.focused)
         .and_then(|pane| pane.vt.title())

@@ -57,6 +57,8 @@ pub struct SavedChild {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedTab {
     pub name: String,
+    #[serde(default)]
+    pub custom_name: bool,
     pub root: SavedNode,
 }
 
@@ -80,7 +82,7 @@ fn capture_node<F: Fn(PaneId) -> Option<String>>(node: &SplitNode, pane_cwd: &F)
 }
 
 pub fn capture_tab<F: Fn(PaneId) -> Option<String>>(tab: &Tab, pane_cwd: &F) -> SavedTab {
-    SavedTab { name: tab.name.clone(), root: capture_node(&tab.root, pane_cwd) }
+    SavedTab { name: tab.name.clone(), custom_name: tab.custom_name, root: capture_node(&tab.root, pane_cwd) }
 }
 
 pub fn capture_layout<F: Fn(PaneId) -> Option<String>>(
@@ -138,7 +140,7 @@ pub fn spawn_tab(
             "saved layout has a split node with no leaf panes",
         ));
     };
-    Ok(Tab { name: saved.name.clone(), root, panes: pane_ids, focused, zoomed: None })
+    Ok(Tab { name: saved.name.clone(), custom_name: saved.custom_name, root, panes: pane_ids, focused, zoomed: None })
 }
 
 fn sanitize_file_stem(name: &str) -> String {
@@ -311,10 +313,18 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_tab_without_the_custom_name_field_loads_as_automatic() {
+        let toml_text = "name = \"old\"\n[root]\nkind = \"leaf\"\n";
+        let saved: SavedTab = toml::from_str(toml_text).expect("older layouts must still load");
+        assert!(!saved.custom_name);
+    }
+
+    #[test]
     fn spawn_tab_for_a_nested_split_creates_one_pane_per_leaf() {
         let config = Config::default();
         let saved = SavedTab {
             name: "restored".to_string(),
+            custom_name: false,
             root: SavedNode::Split {
                 orientation: SavedOrientation::Vertical,
                 children: vec![
@@ -338,6 +348,7 @@ mod tests {
         let config = Config::default();
         let saved = SavedTab {
             name: "broken".to_string(),
+            custom_name: false,
             root: SavedNode::Split { orientation: SavedOrientation::Vertical, children: vec![] },
         };
         let mut next_pane_id = 0u64;

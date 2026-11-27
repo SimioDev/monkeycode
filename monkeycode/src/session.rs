@@ -110,6 +110,7 @@ impl Pane {
 
 pub struct Tab {
     pub name: String,
+    pub custom_name: bool,
     pub root: SplitNode,
     pub panes: Vec<PaneId>,
     pub focused: PaneId,
@@ -120,6 +121,7 @@ impl Tab {
     pub fn single_pane(name: impl Into<String>, pane_id: PaneId) -> Tab {
         Tab {
             name: name.into(),
+            custom_name: false,
             root: SplitNode::Leaf(pane_id),
             panes: vec![pane_id],
             focused: pane_id,

@@ -2632,6 +2632,30 @@ mod search_tests {
     }
 
     #[test]
+    fn a_renamed_tab_keeps_its_name_even_when_the_shell_sets_a_title() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-label-custom"));
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]0;zsh: ~/proyecto\x07");
+        assert_eq!(tab_bar::tab_label(&app.tabs[0], &app.panes), "zsh: ~/proyecto");
+
+        app.open_tab_rename(0);
+        app.tab_rename_text = "deploys".to_string();
+        app.commit_tab_rename();
+
+        assert_eq!(tab_bar::tab_label(&app.tabs[0], &app.panes), "deploys");
+    }
+
+    #[test]
+    fn a_tab_that_was_never_renamed_keeps_following_the_shell_title() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-label-auto"));
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"\x1b]0;vim notas.md\x07");
+
+        assert_eq!(tab_bar::tab_label(&app.tabs[0], &app.panes), "vim notas.md");
+        assert!(!app.tabs[0].custom_name);
+    }
+
+    #[test]
     fn middle_clicking_a_tab_closes_exactly_that_tab() {
         let mut app = App::new(Config::default(), unique_config_path("tab-middle-close"));
         app.new_tab();

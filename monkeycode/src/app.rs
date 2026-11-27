@@ -378,6 +378,7 @@ impl App {
             && let Some(tab) = self.tabs.get_mut(index)
         {
             tab.name = trimmed.to_string();
+            tab.custom_name = true;
         }
         self.close_tab_rename();
     }
@@ -1864,6 +1865,7 @@ impl App {
                 tab_index,
                 Tab {
                     name: tab.name,
+                    custom_name: tab.custom_name,
                     root,
                     panes,
                     focused,
