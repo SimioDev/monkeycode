@@ -482,6 +482,8 @@ impl ApplicationHandler for App {
                             self.toggle_broadcast_group_member(pane_id)
                         }
                         KeyAction::OpenSearch => self.open_search(),
+                        KeyAction::NextTab => self.switch_tab_relative(1),
+                        KeyAction::PrevTab => self.switch_tab_relative(-1),
                     }
                     return;
                 }

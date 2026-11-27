@@ -19,10 +19,12 @@ pub enum KeyAction {
     ToggleBroadcast,
     ToggleBroadcastGroupMember,
     OpenSearch,
+    NextTab,
+    PrevTab,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 11] = [
+    pub const ALL: [KeyAction; 13] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -34,6 +36,8 @@ impl KeyAction {
         KeyAction::ToggleBroadcast,
         KeyAction::ToggleBroadcastGroupMember,
         KeyAction::OpenSearch,
+        KeyAction::NextTab,
+        KeyAction::PrevTab,
     ];
 
     pub fn label(self) -> &'static str {
@@ -49,6 +53,8 @@ impl KeyAction {
             KeyAction::ToggleBroadcast => "Toggle broadcast input",
             KeyAction::ToggleBroadcastGroupMember => "Toggle broadcast group membership",
             KeyAction::OpenSearch => "Search scrollback",
+            KeyAction::NextTab => "Next tab",
+            KeyAction::PrevTab => "Previous tab",
         }
     }
 
@@ -65,6 +71,8 @@ impl KeyAction {
             KeyAction::ToggleBroadcast => "toggle_broadcast",
             KeyAction::ToggleBroadcastGroupMember => "toggle_broadcast_group_member",
             KeyAction::OpenSearch => "open_search",
+            KeyAction::NextTab => "next_tab",
+            KeyAction::PrevTab => "prev_tab",
         }
     }
 
@@ -182,6 +190,8 @@ impl Default for Keybindings {
                 (KeyAction::CopySelection, KeyCombo::new(true, true, "c")),
                 (KeyAction::PasteClipboard, KeyCombo::new(true, true, "v")),
                 (KeyAction::OpenSearch, KeyCombo::new(true, true, "f")),
+                (KeyAction::NextTab, KeyCombo::new(true, false, "pagedown")),
+                (KeyAction::PrevTab, KeyCombo::new(true, false, "pageup")),
             ],
         }
     }
@@ -683,6 +693,15 @@ mod features_tests {
 #[cfg(test)]
 mod keybindings_tests {
     use super::*;
+
+    #[test]
+    fn default_tab_navigation_uses_ctrl_page_up_and_down() {
+        let defaults = Keybindings::default();
+        let next = defaults.get(KeyAction::NextTab);
+        let prev = defaults.get(KeyAction::PrevTab);
+        assert!(next.ctrl && !next.shift && next.key == "pagedown");
+        assert!(prev.ctrl && !prev.shift && prev.key == "pageup");
+    }
 
     #[test]
     fn default_keybindings_match_the_legacy_hardcoded_shortcuts() {

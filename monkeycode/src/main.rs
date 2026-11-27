@@ -2620,6 +2620,28 @@ mod search_tests {
     }
 
     #[test]
+    fn switch_tab_relative_wraps_around_in_both_directions() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-nav"));
+        app.new_tab();
+        app.new_tab();
+        app.active_tab = 0;
+
+        app.switch_tab_relative(-1);
+        assert_eq!(app.active_tab, 2);
+        app.switch_tab_relative(1);
+        assert_eq!(app.active_tab, 0);
+        app.switch_tab_relative(1);
+        assert_eq!(app.active_tab, 1);
+    }
+
+    #[test]
+    fn switch_tab_relative_does_nothing_with_a_single_tab() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-nav-single"));
+        app.switch_tab_relative(1);
+        assert_eq!(app.active_tab, 0);
+    }
+
+    #[test]
     fn right_clicking_a_tab_opens_a_tab_menu_targeting_that_tab() {
         let mut app = App::new(Config::default(), unique_config_path("tab-menu"));
         app.new_tab();

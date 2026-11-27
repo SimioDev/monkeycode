@@ -308,6 +308,16 @@ impl App {
         self.open_tab_context_menu_at_with_size(x, y, size.width as f32, size.height as f32);
     }
 
+    pub(crate) fn switch_tab_relative(&mut self, delta: isize) {
+        let count = self.tabs.len();
+        if count < 2 {
+            return;
+        }
+        let next = (self.active_tab as isize + delta).rem_euclid(count as isize) as usize;
+        self.active_tab = next;
+        self.layout_dirty = true;
+    }
+
     pub(crate) fn open_tab_rename(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index) else {
             return;
