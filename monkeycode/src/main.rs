@@ -643,12 +643,19 @@ fn main() {
     let config_path = std::env::var_os("MONKEYCODE_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|| dirs_config_path().unwrap_or_else(|| PathBuf::from("monkeycode.toml")));
-    let config = Config::load_or_default(&config_path);
+    let (config, config_issue) = Config::load_with_status(&config_path);
+    if let Some(issue) = config_issue.as_ref() {
+        eprintln!("monkeycode: {issue}");
+        let mut backup = config_path.clone().into_os_string();
+        backup.push(".broken");
+        let _ = std::fs::copy(&config_path, PathBuf::from(backup));
+    }
 
     let event_loop = EventLoop::new().expect("failed to create event loop");
     event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now()));
 
     let mut app = App::new(config, config_path);
+    app.config_notice = config_issue;
     event_loop.run_app(&mut app).expect("event loop failed");
 }
 

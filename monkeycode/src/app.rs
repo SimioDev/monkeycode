@@ -75,6 +75,7 @@ pub(crate) struct App {
     pub(crate) control_socket: Option<ControlSocketServer>,
     pub(crate) control_subscriptions: Vec<ControlSubscription>,
     pub(crate) activity_log: VecDeque<ActivityLogEntry>,
+    pub(crate) config_notice: Option<String>,
 }
 
 impl App {
@@ -153,6 +154,7 @@ impl App {
             }),
             control_subscriptions: Vec::new(),
             activity_log: VecDeque::new(),
+            config_notice: None,
         }
     }
 
@@ -557,6 +559,7 @@ impl App {
         let mut selection_enabled = self.config.colors.selection_background.is_some();
         let fallback_selection = self.config.colors.selection_background.unwrap_or(self.config.colors.foreground);
         let mut selection = [fallback_selection.r, fallback_selection.g, fallback_selection.b];
+        let config_notice = self.config_notice.clone();
         let mut features = self.config.features;
         let mut should_close = false;
         let mut section = self.preferences_section;
@@ -623,6 +626,13 @@ impl App {
                         match section {
                             PreferencesSection::Global => {
                                 ui.heading("Global");
+                                if let Some(notice) = config_notice.as_ref() {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(230, 160, 60),
+                                        format!("Config problem: {notice}. A copy of the broken file was kept next to it as .broken."),
+                                    );
+                                    ui.add_space(4.0);
+                                }
                                 ui.label("Font, transparency, and the colors MonkeyCode draws with.");
                                 ui.add_space(8.0);
 

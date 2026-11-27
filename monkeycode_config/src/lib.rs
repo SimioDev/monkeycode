@@ -467,13 +467,36 @@ impl Config {
     /// rather than panicking — a broken config file must never stop the
     /// terminal from starting.
     pub fn load_or_default(path: &Path) -> Config {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Config::default();
+        Config::load_with_status(path).0
+    }
+
+    /// Same fallback behavior as `load_or_default`, but also reports why the
+    /// defaults were used when the file existed and couldn't be applied. A
+    /// missing file is the normal first-run case and reports nothing.
+    pub fn load_with_status(path: &Path) -> (Config, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return (Config::default(), None),
+            Err(err) => {
+                return (Config::default(), Some(format!("could not read {}: {err}", path.display())));
+            }
         };
-        let Ok(raw) = toml::from_str::<RawConfig>(&text) else {
-            return Config::default();
+        let raw = match toml::from_str::<RawConfig>(&text) {
+            Ok(raw) => raw,
+            Err(err) => {
+                return (
+                    Config::default(),
+                    Some(format!("{} is not valid TOML ({}); using defaults", path.display(), err.message())),
+                );
+            }
         };
-        Config::try_from(raw).unwrap_or_else(|_| Config::default())
+        match Config::try_from(raw) {
+            Ok(config) => (config, None),
+            Err(_) => (
+                Config::default(),
+                Some(format!("{} has an invalid value (e.g. a bad color); using defaults", path.display())),
+            ),
+        }
     }
 
     fn to_raw(&self) -> RawConfig {
@@ -941,5 +964,54 @@ mod keybindings_tests {
         assert_eq!(cfg.keybindings.get(KeyAction::NewTab), &KeyCombo::new(true, true, "n"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod load_status_tests {
+    use super::*;
+
+    fn temp_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("monkeycode_config_status_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("monkeycode.toml")
+    }
+
+    #[test]
+    fn a_missing_file_is_a_normal_first_run_with_no_issue() {
+        let path = temp_path("missing");
+        let (config, issue) = Config::load_with_status(&path);
+        assert_eq!(config, Config::default());
+        assert_eq!(issue, None);
+    }
+
+    #[test]
+    fn malformed_toml_falls_back_to_defaults_and_says_so() {
+        let path = temp_path("malformed");
+        std::fs::write(&path, "font_size = [[[ nope").unwrap();
+        let (config, issue) = Config::load_with_status(&path);
+        assert_eq!(config, Config::default());
+        let issue = issue.expect("a broken file must be reported");
+        assert!(issue.contains("not valid TOML"), "{issue}");
+    }
+
+    #[test]
+    fn a_bad_color_falls_back_to_defaults_and_says_so() {
+        let path = temp_path("badcolor");
+        std::fs::write(
+            &path,
+            "font_family = \"x\"\n[colors]\nbackground = \"not-a-color\"\nforeground = \"#cdd6f4\"\n",
+        )
+        .unwrap();
+        let (_, issue) = Config::load_with_status(&path);
+        assert!(issue.expect("a bad color must be reported").contains("invalid value"));
+    }
+
+    #[test]
+    fn a_valid_file_reports_no_issue() {
+        let path = temp_path("valid");
+        Config::default().save(&path).unwrap();
+        let (_, issue) = Config::load_with_status(&path);
+        assert_eq!(issue, None);
     }
 }
