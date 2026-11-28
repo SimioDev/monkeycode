@@ -16,6 +16,7 @@ pub(crate) enum MenuAction {
     RenameTab,
     DuplicateTab,
     CloseTab,
+    CloseOtherTabs,
     OpenLink,
     CopyLink,
 }
@@ -37,6 +38,7 @@ impl MenuAction {
             MenuAction::RenameTab => "Rename Tab",
             MenuAction::DuplicateTab => "Duplicate Tab",
             MenuAction::CloseTab => "Close Tab",
+            MenuAction::CloseOtherTabs => "Close Other Tabs",
             MenuAction::OpenLink => "Open Link",
             MenuAction::CopyLink => "Copy Link",
         }
@@ -69,7 +71,13 @@ pub(crate) fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
 }
 
 pub(crate) fn tab_context_menu_actions() -> Vec<MenuAction> {
-    vec![MenuAction::RenameTab, MenuAction::DuplicateTab, MenuAction::NewTab, MenuAction::CloseTab]
+    vec![
+        MenuAction::RenameTab,
+        MenuAction::DuplicateTab,
+        MenuAction::NewTab,
+        MenuAction::CloseTab,
+        MenuAction::CloseOtherTabs,
+    ]
 }
 
 pub(crate) fn context_menu_separator_index(actions: &[MenuAction]) -> Option<usize> {
@@ -295,7 +303,13 @@ mod context_menu_tests {
     fn tab_context_menu_actions_offer_rename_duplicate_new_and_close() {
         assert_eq!(
             tab_context_menu_actions(),
-            vec![MenuAction::RenameTab, MenuAction::DuplicateTab, MenuAction::NewTab, MenuAction::CloseTab]
+            vec![
+                MenuAction::RenameTab,
+                MenuAction::DuplicateTab,
+                MenuAction::NewTab,
+                MenuAction::CloseTab,
+                MenuAction::CloseOtherTabs
+            ]
         );
     }
 

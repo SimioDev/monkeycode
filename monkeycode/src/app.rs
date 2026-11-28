@@ -6,6 +6,7 @@ const AUTOSCROLL_LINES_PER_SEC: f64 = 20.0;
 pub(crate) enum CloseRequest {
     Tab(usize),
     Pane(PaneId),
+    OtherTabs(usize),
     Window,
 }
 
@@ -246,6 +247,12 @@ impl App {
                 }
                 return;
             }
+            MenuAction::CloseOtherTabs => {
+                if let Some(index) = menu.target_tab {
+                    self.request_close_other_tabs(index);
+                }
+                return;
+            }
             MenuAction::DuplicateTab => {
                 if let Some(index) = menu.target_tab {
                     self.duplicate_tab(index);
@@ -303,6 +310,7 @@ impl App {
             | MenuAction::ToggleBroadcastGroupMember
             | MenuAction::RenameTab
             | MenuAction::DuplicateTab
+            | MenuAction::CloseOtherTabs
             | MenuAction::OpenLink
             | MenuAction::CopyLink
             | MenuAction::CloseTab => unreachable!(),
@@ -1752,6 +1760,29 @@ impl App {
         (0..self.tabs.len()).any(|index| self.tab_has_foreground_job(index))
     }
 
+    pub(crate) fn close_other_tabs(&mut self, keep: usize) {
+        if keep >= self.tabs.len() {
+            return;
+        }
+        for index in (0..self.tabs.len()).rev() {
+            if index != keep {
+                self.close_tab(index);
+            }
+        }
+        self.active_tab = 0;
+        self.layout_dirty = true;
+    }
+
+    pub(crate) fn request_close_other_tabs(&mut self, keep: usize) {
+        let busy = (0..self.tabs.len()).any(|index| index != keep && self.tab_has_foreground_job(index));
+        if busy {
+            self.pending_close = Some(CloseRequest::OtherTabs(keep));
+            self.pending_close_dirty = true;
+        } else {
+            self.close_other_tabs(keep);
+        }
+    }
+
     pub(crate) fn request_quit(&mut self) {
         if self.any_tab_has_foreground_job() {
             self.pending_close = Some(CloseRequest::Window);
@@ -1780,6 +1811,7 @@ impl App {
         self.pending_close_dirty = true;
         match request {
             CloseRequest::Tab(index) => self.close_tab(index),
+            CloseRequest::OtherTabs(keep) => self.close_other_tabs(keep),
             CloseRequest::Window => self.quit_requested = true,
             CloseRequest::Pane(pane_id) => {
                 self.close_pane(pane_id);
@@ -1805,6 +1837,7 @@ impl App {
         let message = match request {
             CloseRequest::Tab(_) => "A command is still running in this tab. Close it anyway?",
             CloseRequest::Pane(_) => "A command is still running in this pane. Close it anyway?",
+            CloseRequest::OtherTabs(_) => "Commands are still running in the other tabs. Close them anyway?",
             CloseRequest::Window => "Commands are still running in this window. Quit anyway?",
         };
         let mut confirm = false;

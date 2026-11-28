@@ -2900,6 +2900,38 @@ mod search_tests {
     }
 
     #[test]
+    fn close_other_tabs_keeps_only_the_chosen_tab() {
+        let mut app = App::new(Config::default(), unique_config_path("close-others"));
+        app.new_tab();
+        app.new_tab();
+        app.tabs[0].name = "a".to_string();
+        app.tabs[1].name = "b".to_string();
+        app.tabs[2].name = "c".to_string();
+        std::thread::sleep(Duration::from_millis(600));
+
+        app.request_close_other_tabs(1);
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].name, "b");
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.panes.len(), 1, "the closed tabs' panes are gone too");
+    }
+
+    #[test]
+    fn close_other_tabs_asks_when_another_tab_is_busy() {
+        let mut app = App::new(Config::default(), unique_config_path("close-others-busy"));
+        app.new_tab();
+        start_a_foreground_job(&mut app, 1);
+
+        app.request_close_other_tabs(0);
+
+        assert_eq!(app.pending_close, Some(app::CloseRequest::OtherTabs(0)));
+        assert_eq!(app.tabs.len(), 2);
+        app.confirm_pending_close();
+        assert_eq!(app.tabs.len(), 1);
+    }
+
+    #[test]
     fn closing_an_idle_tab_does_not_ask() {
         let mut app = App::new(Config::default(), unique_config_path("close-idle"));
         app.new_tab();
