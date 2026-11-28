@@ -603,7 +603,8 @@ fn key_combo_from_egui_key(key: egui::Key, modifiers: egui::Modifiers) -> Option
         return None;
     }
     let name = key.name();
-    if name.chars().count() != 1 {
+    let is_rebindable_named_key = matches!(name, "PageUp" | "PageDown" | "Home" | "End");
+    if name.chars().count() != 1 && !is_rebindable_named_key {
         return None;
     }
     Some(KeyCombo::new(modifiers.ctrl, modifiers.shift, name))
@@ -2625,6 +2626,21 @@ mod keybinding_dispatch_tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn egui_key_combo_accepts_page_up_down_home_end_so_tab_shortcuts_can_be_rebound() {
+        let ctrl = egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE };
+        assert_eq!(
+            key_combo_from_egui_key(egui::Key::PageDown, ctrl),
+            Some(KeyCombo::new(true, false, "pagedown"))
+        );
+        assert_eq!(
+            key_combo_from_egui_key(egui::Key::PageUp, ctrl),
+            Some(KeyCombo::new(true, false, "pageup"))
+        );
+        assert!(key_combo_from_egui_key(egui::Key::Home, ctrl).is_some());
+        assert!(key_combo_from_egui_key(egui::Key::End, ctrl).is_some());
     }
 
     #[test]
