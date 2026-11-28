@@ -14,6 +14,7 @@ pub(crate) enum MenuAction {
     Preferences,
     ToggleBroadcastGroupMember,
     RenameTab,
+    DuplicateTab,
     CloseTab,
 }
 
@@ -32,6 +33,7 @@ impl MenuAction {
             MenuAction::Preferences => "Preferences",
             MenuAction::ToggleBroadcastGroupMember => "Toggle Broadcast Group Membership",
             MenuAction::RenameTab => "Rename Tab",
+            MenuAction::DuplicateTab => "Duplicate Tab",
             MenuAction::CloseTab => "Close Tab",
         }
     }
@@ -63,7 +65,7 @@ pub(crate) fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
 }
 
 pub(crate) fn tab_context_menu_actions() -> Vec<MenuAction> {
-    vec![MenuAction::RenameTab, MenuAction::NewTab, MenuAction::CloseTab]
+    vec![MenuAction::RenameTab, MenuAction::DuplicateTab, MenuAction::NewTab, MenuAction::CloseTab]
 }
 
 pub(crate) fn context_menu_separator_index(actions: &[MenuAction]) -> Option<usize> {
@@ -235,10 +237,10 @@ mod context_menu_tests {
     use super::*;
 
     #[test]
-    fn tab_context_menu_actions_offer_rename_new_and_close() {
+    fn tab_context_menu_actions_offer_rename_duplicate_new_and_close() {
         assert_eq!(
             tab_context_menu_actions(),
-            vec![MenuAction::RenameTab, MenuAction::NewTab, MenuAction::CloseTab]
+            vec![MenuAction::RenameTab, MenuAction::DuplicateTab, MenuAction::NewTab, MenuAction::CloseTab]
         );
     }
 

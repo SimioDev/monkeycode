@@ -552,6 +552,8 @@ impl ApplicationHandler for App {
                         KeyAction::RenameTab => self.rename_active_tab(),
                         KeyAction::MoveTabLeft => self.move_active_tab(-1),
                         KeyAction::MoveTabRight => self.move_active_tab(1),
+                        KeyAction::ClearScrollback => self.clear_focused_scrollback(),
+                        KeyAction::SelectAll => self.select_all_in_focused(),
                     }
                     return;
                 }

@@ -221,6 +221,12 @@ impl App {
                 }
                 return;
             }
+            MenuAction::DuplicateTab => {
+                if let Some(index) = menu.target_tab {
+                    self.duplicate_tab(index);
+                }
+                return;
+            }
             MenuAction::CloseTab => {
                 if let Some(index) = menu.target_tab {
                     self.close_tab(index);
@@ -271,6 +277,7 @@ impl App {
             | MenuAction::Preferences
             | MenuAction::ToggleBroadcastGroupMember
             | MenuAction::RenameTab
+            | MenuAction::DuplicateTab
             | MenuAction::CloseTab => unreachable!(),
         }
     }
@@ -395,6 +402,32 @@ impl App {
         self.tabs.swap(self.active_tab, target as usize);
         self.active_tab = target as usize;
         self.layout_dirty = true;
+    }
+
+    pub(crate) fn duplicate_tab(&mut self, index: usize) {
+        let cwd = self
+            .tabs
+            .get(index)
+            .and_then(|tab| self.panes.get(&tab.focused))
+            .and_then(|pane| pane.vt.cwd())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        self.open_pane_for_worktree(cwd, "");
+    }
+
+    pub(crate) fn clear_focused_scrollback(&mut self) {
+        if let Some(pane) = self.tabs.get(self.active_tab).and_then(|tab| self.panes.get_mut(&tab.focused)) {
+            pane.vt.clear_scrollback();
+            self.scroll_dirty = true;
+        }
+    }
+
+    pub(crate) fn select_all_in_focused(&mut self) {
+        if let Some(pane) = self.tabs.get(self.active_tab).and_then(|tab| self.panes.get_mut(&tab.focused)) {
+            pane.vt.select_all();
+            self.selection_dirty = true;
+        }
     }
 
     pub(crate) fn rename_active_tab(&mut self) {

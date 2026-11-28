@@ -24,10 +24,12 @@ pub enum KeyAction {
     RenameTab,
     MoveTabLeft,
     MoveTabRight,
+    ClearScrollback,
+    SelectAll,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 16] = [
+    pub const ALL: [KeyAction; 18] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -44,6 +46,8 @@ impl KeyAction {
         KeyAction::RenameTab,
         KeyAction::MoveTabLeft,
         KeyAction::MoveTabRight,
+        KeyAction::ClearScrollback,
+        KeyAction::SelectAll,
     ];
 
     pub fn label(self) -> &'static str {
@@ -64,6 +68,8 @@ impl KeyAction {
             KeyAction::RenameTab => "Rename tab",
             KeyAction::MoveTabLeft => "Move tab left",
             KeyAction::MoveTabRight => "Move tab right",
+            KeyAction::ClearScrollback => "Clear scrollback",
+            KeyAction::SelectAll => "Select all",
         }
     }
 
@@ -85,6 +91,8 @@ impl KeyAction {
             KeyAction::RenameTab => "rename_tab",
             KeyAction::MoveTabLeft => "move_tab_left",
             KeyAction::MoveTabRight => "move_tab_right",
+            KeyAction::ClearScrollback => "clear_scrollback",
+            KeyAction::SelectAll => "select_all",
         }
     }
 
@@ -207,6 +215,8 @@ impl Default for Keybindings {
                 (KeyAction::RenameTab, KeyCombo::new(true, true, "r")),
                 (KeyAction::MoveTabLeft, KeyCombo::new(true, true, "pageup")),
                 (KeyAction::MoveTabRight, KeyCombo::new(true, true, "pagedown")),
+                (KeyAction::ClearScrollback, KeyCombo::new(true, true, "k")),
+                (KeyAction::SelectAll, KeyCombo::new(true, true, "a")),
             ],
         }
     }

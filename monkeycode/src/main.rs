@@ -2766,6 +2766,32 @@ mod search_tests {
     }
 
     #[test]
+    fn duplicate_tab_opens_one_more_tab_and_focuses_it() {
+        let mut app = App::new(Config::default(), unique_config_path("tab-dup"));
+        assert_eq!(app.tabs.len(), 1);
+
+        app.duplicate_tab(0);
+
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.panes.len(), 2);
+    }
+
+    #[test]
+    fn select_all_and_clear_scrollback_act_on_the_focused_pane() {
+        let mut app = App::new(Config::default(), unique_config_path("sel-clear"));
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"hola mundo");
+
+        app.select_all_in_focused();
+        assert!(app.panes.get(&pane_id).unwrap().vt.has_selection());
+        assert!(app.selection_dirty);
+
+        app.clear_focused_scrollback();
+        assert!(app.scroll_dirty);
+    }
+
+    #[test]
     fn pinching_in_shrinks_the_pane() {
         let mut app = App::new(Config::default(), unique_config_path("pinch-in"));
         let pane_id = app.tabs[0].focused;
