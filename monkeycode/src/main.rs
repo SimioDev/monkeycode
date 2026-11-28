@@ -154,13 +154,56 @@ pub(crate) fn sgr_mouse_report_bytes(
     format!("\x1b[<{code};{};{}{final_char}", col as u32 + 1, row as u32 + 1).into_bytes()
 }
 
-pub(crate) fn sgr_wheel_report_bytes(
+pub(crate) fn legacy_mouse_report_bytes(
+    button_code: u16,
+    kind: MouseReportKind,
+    col: u16,
+    row: u16,
+    modifiers: ModifiersState,
+) -> Option<Vec<u8>> {
+    const MAX_COORD: u16 = 222;
+    if col > MAX_COORD || row > MAX_COORD {
+        return None;
+    }
+    let mut code = if kind == MouseReportKind::Release { 3 } else { button_code };
+    if kind == MouseReportKind::Motion {
+        code |= 0x20;
+    }
+    if modifiers.shift_key() {
+        code |= 0x04;
+    }
+    if modifiers.alt_key() {
+        code |= 0x08;
+    }
+    if modifiers.control_key() {
+        code |= 0x10;
+    }
+    Some(vec![0x1b, b'[', b'M', (code + 32) as u8, (col + 33) as u8, (row + 33) as u8])
+}
+
+pub(crate) fn mouse_report_bytes(
+    sgr: bool,
+    button_code: u16,
+    kind: MouseReportKind,
+    col: u16,
+    row: u16,
+    modifiers: ModifiersState,
+) -> Option<Vec<u8>> {
+    if sgr {
+        Some(sgr_mouse_report_bytes(button_code, kind, col, row, modifiers))
+    } else {
+        legacy_mouse_report_bytes(button_code, kind, col, row, modifiers)
+    }
+}
+
+pub(crate) fn wheel_report_bytes(
+    sgr: bool,
     scrolled_up: bool,
     col: u16,
     row: u16,
     modifiers: ModifiersState,
-) -> Vec<u8> {
-    sgr_mouse_report_bytes(if scrolled_up { 64 } else { 65 }, MouseReportKind::Press, col, row, modifiers)
+) -> Option<Vec<u8>> {
+    mouse_report_bytes(sgr, if scrolled_up { 64 } else { 65 }, MouseReportKind::Press, col, row, modifiers)
 }
 
 const FONT_ZOOM_POINTS_PER_WHEEL_NOTCH: f64 = 1.0;
@@ -813,6 +856,51 @@ mod key_event_tests {
     }
 
     #[test]
+    fn legacy_left_press_is_esc_bracket_m_with_offset_bytes() {
+        let bytes = legacy_mouse_report_bytes(0, MouseReportKind::Press, 4, 9, ModifiersState::empty());
+        assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 32, 4 + 33, 9 + 33]));
+    }
+
+    #[test]
+    fn legacy_release_always_reports_button_three() {
+        let bytes = legacy_mouse_report_bytes(2, MouseReportKind::Release, 0, 0, ModifiersState::empty());
+        assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 3 + 32, 33, 33]));
+    }
+
+    #[test]
+    fn legacy_motion_and_modifiers_set_their_bits() {
+        let bytes = legacy_mouse_report_bytes(0, MouseReportKind::Motion, 0, 0, ModifiersState::CONTROL);
+        assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', (0x20 | 0x10) + 32, 33, 33]));
+    }
+
+    #[test]
+    fn legacy_reports_are_dropped_past_the_223_cell_limit_instead_of_overflowing() {
+        assert!(legacy_mouse_report_bytes(0, MouseReportKind::Press, 222, 0, ModifiersState::empty()).is_some());
+        assert_eq!(legacy_mouse_report_bytes(0, MouseReportKind::Press, 223, 0, ModifiersState::empty()), None);
+        assert_eq!(legacy_mouse_report_bytes(0, MouseReportKind::Press, 0, 223, ModifiersState::empty()), None);
+    }
+
+    #[test]
+    fn mouse_report_bytes_picks_the_encoding_from_the_sgr_flag() {
+        let sgr = mouse_report_bytes(true, 0, MouseReportKind::Press, 0, 0, ModifiersState::empty());
+        assert_eq!(sgr, Some(b"\x1b[<0;1;1M".to_vec()));
+        let legacy = mouse_report_bytes(false, 0, MouseReportKind::Press, 0, 0, ModifiersState::empty());
+        assert_eq!(legacy, Some(vec![0x1b, b'[', b'M', 32, 33, 33]));
+    }
+
+    #[test]
+    fn wheel_report_bytes_uses_buttons_64_and_65_in_both_encodings() {
+        assert_eq!(
+            wheel_report_bytes(false, true, 0, 0, ModifiersState::empty()),
+            Some(vec![0x1b, b'[', b'M', 64 + 32, 33, 33])
+        );
+        assert_eq!(
+            wheel_report_bytes(true, false, 0, 0, ModifiersState::empty()),
+            Some(b"\x1b[<65;1;1M".to_vec())
+        );
+    }
+
+    #[test]
     fn sgr_mouse_report_bytes_encodes_a_left_press_with_one_based_coordinates() {
         let bytes = sgr_mouse_report_bytes(0, MouseReportKind::Press, 4, 9, ModifiersState::empty());
         assert_eq!(bytes, b"\x1b[<0;5;10M".to_vec());
@@ -838,18 +926,6 @@ mod key_event_tests {
         let bytes =
             sgr_mouse_report_bytes(2, MouseReportKind::Press, 0, 0, ModifiersState::CONTROL);
         assert_eq!(bytes, b"\x1b[<18;1;1M".to_vec());
-    }
-
-    #[test]
-    fn sgr_wheel_report_bytes_uses_the_wheel_button_codes() {
-        assert_eq!(
-            sgr_wheel_report_bytes(true, 0, 0, ModifiersState::empty()),
-            b"\x1b[<64;1;1M".to_vec()
-        );
-        assert_eq!(
-            sgr_wheel_report_bytes(false, 0, 0, ModifiersState::empty()),
-            b"\x1b[<65;1;1M".to_vec()
-        );
     }
 
     #[test]

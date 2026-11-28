@@ -1330,7 +1330,7 @@ impl App {
             return false;
         };
         let eligible = if pressed {
-            pane.vt.mouse_reporting_active() && pane.vt.sgr_mouse_mode_active()
+            pane.vt.mouse_reporting_active()
         } else {
             pane.reporting_mouse_button == Some(button_code)
         };
@@ -1339,8 +1339,11 @@ impl App {
         }
         let (row, col, _) = pixel_to_cell(x - origin_x, y - origin_y, cell_size, pane.rows, pane.cols);
         let kind = if pressed { MouseReportKind::Press } else { MouseReportKind::Release };
-        let bytes = sgr_mouse_report_bytes(button_code, kind, col, row, modifiers);
-        pane.queue_write(&bytes);
+        if let Some(bytes) =
+            mouse_report_bytes(pane.vt.sgr_mouse_mode_active(), button_code, kind, col, row, modifiers)
+        {
+            pane.queue_write(&bytes);
+        }
         if pressed {
             pane.reporting_mouse_button = Some(button_code);
             pane.last_reported_mouse_cell = Some((row, col));

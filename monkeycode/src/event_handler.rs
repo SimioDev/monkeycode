@@ -174,14 +174,16 @@ impl ApplicationHandler for App {
                 }
                 if !modifiers.shift_key()
                     && pane.vt.mouse_reporting_active()
-                    && pane.vt.sgr_mouse_mode_active()
                     && let Some((origin_x, origin_y)) = content_origin
                 {
                     let (row, col, _) =
                         pixel_to_cell(x - origin_x, y - origin_y, cell_size, pane.rows, pane.cols);
-                    let bytes = sgr_wheel_report_bytes(lines > 0, col, row, modifiers);
-                    for _ in 0..lines.unsigned_abs() {
-                        pane.queue_write(&bytes);
+                    if let Some(bytes) =
+                        wheel_report_bytes(pane.vt.sgr_mouse_mode_active(), lines > 0, col, row, modifiers)
+                    {
+                        for _ in 0..lines.unsigned_abs() {
+                            pane.queue_write(&bytes);
+                        }
                     }
                     return;
                 }
@@ -219,7 +221,9 @@ impl ApplicationHandler for App {
                     && let Some((origin_x, origin_y)) =
                         self.pane_content_origin(pane_id, window_size.width as f32, window_size.height as f32)
                     && let Some(pane) = self.panes.get_mut(&pane_id)
-                    && (pane.mouse_button_down || pane.reporting_mouse_button.is_some())
+                    && (pane.mouse_button_down
+                        || pane.reporting_mouse_button.is_some()
+                        || pane.vt.mouse_any_motion_active())
                 {
                     let (row, col, edge) = pixel_to_cell(
                         position.x - origin_x,
@@ -228,19 +232,23 @@ impl ApplicationHandler for App {
                         pane.rows,
                         pane.cols,
                     );
-                    if let Some(button_code) =
-                        pane.reporting_mouse_button.filter(|_| pane.vt.mouse_drag_reporting_active())
-                    {
+                    let motion_button = pane
+                        .reporting_mouse_button
+                        .filter(|_| pane.vt.mouse_drag_reporting_active())
+                        .or_else(|| pane.vt.mouse_any_motion_active().then_some(3));
+                    if let Some(button_code) = motion_button {
                         if pane.last_reported_mouse_cell != Some((row, col)) {
                             pane.last_reported_mouse_cell = Some((row, col));
-                            let bytes = sgr_mouse_report_bytes(
+                            if let Some(bytes) = mouse_report_bytes(
+                                pane.vt.sgr_mouse_mode_active(),
                                 button_code,
                                 MouseReportKind::Motion,
                                 col,
                                 row,
                                 self.modifiers,
-                            );
-                            pane.queue_write(&bytes);
+                            ) {
+                                pane.queue_write(&bytes);
+                            }
                         }
                     } else if pane.mouse_button_down {
                         pane.vt.update_selection(row, col, edge);

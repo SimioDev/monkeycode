@@ -1386,6 +1386,10 @@ impl Vt {
         self.term.mode().intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
     }
 
+    pub fn mouse_any_motion_active(&self) -> bool {
+        self.term.mode().contains(TermMode::MOUSE_MOTION)
+    }
+
     pub fn sgr_mouse_mode_active(&self) -> bool {
         self.term.mode().contains(TermMode::SGR_MOUSE)
     }
@@ -2165,6 +2169,18 @@ mod mouse_reporting_tests {
         assert!(vt.mouse_drag_reporting_active());
         vt.feed(b"\x1b[?1002l");
         assert!(!vt.mouse_drag_reporting_active());
+    }
+
+    #[test]
+    fn decset_1003_enables_any_motion_reporting_and_1002_alone_does_not() {
+        let mut vt = fresh_vt();
+        vt.feed(b"\x1b[?1002h");
+        assert!(!vt.mouse_any_motion_active());
+        vt.feed(b"\x1b[?1003h");
+        assert!(vt.mouse_any_motion_active());
+        assert!(vt.mouse_drag_reporting_active());
+        vt.feed(b"\x1b[?1003l");
+        assert!(!vt.mouse_any_motion_active());
     }
 
     #[test]
