@@ -16,7 +16,8 @@ if [[ "${XDG_SESSION_TYPE:-}" != "wayland" ]]; then
     echo "MonkeyCode apunta a GNOME/Wayland; puede fallar en X11 u otros compositores." >&2
 fi
 
-if ! command -v cargo >/dev/null 2>&1; then
+PREBUILT="$REPO_ROOT/monkeycode"
+if [[ ! -x "$PREBUILT" ]] && ! command -v cargo >/dev/null 2>&1; then
     echo "Falta cargo/rustup. Instalalo primero: https://rustup.rs" >&2
     exit 1
 fi
@@ -26,12 +27,17 @@ if ! fc-list | grep -qi "nerd font"; then
     echo "MonkeyCode usa 'JetBrainsMono Nerd Font Mono' por defecto; instalala o cambiá font_family en la config." >&2
 fi
 
-echo "Compilando MonkeyCode en modo release (puede tardar varios minutos)..."
-cd "$REPO_ROOT"
-cargo build --release
+if [[ -x "$PREBUILT" ]]; then
+    BINARY="$PREBUILT"
+else
+    echo "Compilando MonkeyCode en modo release (puede tardar varios minutos)..."
+    cd "$REPO_ROOT"
+    cargo build --release
+    BINARY="$REPO_ROOT/target/release/monkeycode"
+fi
 
 mkdir -p "$BIN_DIR" "$DESKTOP_DIR"
-install -m 755 "$REPO_ROOT/target/release/monkeycode" "$BIN_DIR/monkeycode"
+install -m 755 "$BINARY" "$BIN_DIR/monkeycode"
 
 for size_dir in "$REPO_ROOT"/assets/icons/hicolor/*/apps; do
     size_name="$(basename "$(dirname "$size_dir")")"

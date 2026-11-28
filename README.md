@@ -45,13 +45,25 @@ During development, `cargo run -p monkeycode` is fine too — the workspace's ow
 
 Linux with a Wayland session (GNOME is the tested target), a Vulkan-capable GPU driver, Rust stable, and a Nerd Font (`JetBrainsMono Nerd Font Mono` is the default; change `font_family` in the config).
 
-## Install as a desktop app
+## Install
+
+From a release (no Rust needed): download `monkeycode-<version>-x86_64-linux.tar.gz` from the [Releases page](https://github.com/SimioDev/monkeycode/releases), check it against the `.sha256` file, then:
 
 ```sh
+tar xzf monkeycode-*-x86_64-linux.tar.gz
+cd monkeycode-*-x86_64-linux
 ./install.sh
 ```
 
-Builds in release mode, installs the binary to `~/.local/bin`, the icons and a desktop entry. Run it again after a `git pull` to update.
+From source:
+
+```sh
+git clone https://github.com/SimioDev/monkeycode.git
+cd monkeycode
+./install.sh
+```
+
+`install.sh` installs the binary to `~/.local/bin`, the icons and a desktop entry. Inside a release it installs the bundled binary; in a clone it builds in release mode first (several minutes). Run it again to update.
 
 ## Default keybindings
 
