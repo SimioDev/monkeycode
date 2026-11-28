@@ -29,10 +29,11 @@ pub enum KeyAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    AskClaude,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 21] = [
+    pub const ALL: [KeyAction; 22] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -54,6 +55,7 @@ impl KeyAction {
         KeyAction::ZoomIn,
         KeyAction::ZoomOut,
         KeyAction::ZoomReset,
+        KeyAction::AskClaude,
     ];
 
     pub fn label(self) -> &'static str {
@@ -79,6 +81,7 @@ impl KeyAction {
             KeyAction::ZoomIn => "Zoom in (focused pane)",
             KeyAction::ZoomOut => "Zoom out (focused pane)",
             KeyAction::ZoomReset => "Reset zoom (focused pane)",
+            KeyAction::AskClaude => "Ask Claude about the last command",
         }
     }
 
@@ -105,6 +108,7 @@ impl KeyAction {
             KeyAction::ZoomIn => "zoom_in",
             KeyAction::ZoomOut => "zoom_out",
             KeyAction::ZoomReset => "zoom_reset",
+            KeyAction::AskClaude => "ask_claude",
         }
     }
 
@@ -232,6 +236,7 @@ impl Default for Keybindings {
                 (KeyAction::ZoomIn, KeyCombo::new(true, false, "=")),
                 (KeyAction::ZoomOut, KeyCombo::new(true, false, "-")),
                 (KeyAction::ZoomReset, KeyCombo::new(true, false, "0")),
+                (KeyAction::AskClaude, KeyCombo::new(true, true, "y")),
             ],
         }
     }

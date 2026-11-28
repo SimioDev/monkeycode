@@ -2781,6 +2781,92 @@ mod search_tests {
         assert_eq!(app.config.font_size, start, "the global default must not move");
     }
 
+    fn fake_claude(tag: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("monkeycode_fake_claude_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("claude.sh");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn wait_for_claude(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while app.claude_run.is_some() && Instant::now() < deadline {
+            app.poll_claude();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.poll_claude();
+    }
+
+    #[test]
+    fn claude_context_prefers_the_selection_then_the_last_finished_block_then_the_screen() {
+        let mut app = App::new(Config::default(), unique_config_path("claude-ctx"));
+        let pane_id = app.tabs[0].focused;
+        let pane = app.panes.get_mut(&pane_id).unwrap();
+        pane.vt.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ls /nope\r\n\x1b]133;C\x07ls: cannot access\r\n\x1b]133;D;2\x07");
+
+        let (text, exit_code) = app::claude_context_for(app.panes.get(&pane_id).unwrap()).unwrap();
+        assert!(text.contains("ls /nope") && text.contains("cannot access"), "{text}");
+        assert_eq!(exit_code, Some(2));
+
+        app.panes.get_mut(&pane_id).unwrap().vt.select_all();
+        let (selected, selected_exit) = app::claude_context_for(app.panes.get(&pane_id).unwrap()).unwrap();
+        assert_eq!(selected_exit, None, "a manual selection has no known exit status");
+        assert!(!selected.is_empty());
+    }
+
+    #[test]
+    fn asking_claude_streams_the_reply_into_the_panel_and_sends_the_block() {
+        let mut app = App::new(Config::default(), unique_config_path("claude-ask"));
+        app.claude_binary = fake_claude("ask", "echo \"REPLY: got $# args\"\necho \"$2\" | grep -c 'ls /nope'");
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07ls /nope\r\n\x1b]133;C\x07ls: cannot access\r\n\x1b]133;D;2\x07",
+        );
+
+        app.ask_claude();
+        assert!(app.claude_open);
+        wait_for_claude(&mut app);
+
+        assert_eq!(app.claude_status, Some(app::ClaudeStatus::Done));
+        assert!(app.claude_text.contains("REPLY: got 2 args"), "{}", app.claude_text);
+        assert!(app.claude_text.contains('1'), "the prompt must contain the block text: {}", app.claude_text);
+    }
+
+    #[test]
+    fn asking_claude_without_the_binary_shows_a_readable_failure() {
+        let mut app = App::new(Config::default(), unique_config_path("claude-missing"));
+        app.claude_binary = "/nonexistent/claude-binary".to_string();
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"something to ask about");
+
+        app.ask_claude();
+        wait_for_claude(&mut app);
+
+        match &app.claude_status {
+            Some(app::ClaudeStatus::Failed(message)) => assert!(message.contains("could not start"), "{message}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn closing_the_claude_panel_cancels_a_running_request_and_clears_it() {
+        let mut app = App::new(Config::default(), unique_config_path("claude-close"));
+        app.claude_binary = fake_claude("close", "sleep 30");
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"x");
+
+        app.ask_claude();
+        assert!(app.claude_run.is_some());
+        app.close_claude_panel();
+
+        assert!(!app.claude_open);
+        assert!(app.claude_run.is_none());
+        assert_eq!(app.claude_status, None);
+    }
+
     #[test]
     fn link_at_finds_a_plain_url_under_the_cursor_and_ignores_other_text() {
         let mut app = App::new(Config::default(), unique_config_path("link-at"));

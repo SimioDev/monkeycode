@@ -2,6 +2,26 @@ use super::*;
 
 const AUTOSCROLL_LINES_PER_SEC: f64 = 20.0;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClaudeStatus {
+    Running,
+    Done,
+    Failed(String),
+}
+
+pub(crate) fn claude_context_for(pane: &Pane) -> Option<(String, Option<i32>)> {
+    if let Some(selection) = pane.vt.selected_text().filter(|text| !text.trim().is_empty()) {
+        return Some((selection, None));
+    }
+    if let Some(block) = pane.vt.blocks().iter().rev().find(|block| block.end_line.is_some())
+        && let Some(text) = pane.vt.block_text(block.start_line).filter(|text| !text.trim().is_empty())
+    {
+        return Some((text, block.exit_code));
+    }
+    let recent = pane.vt.recent_text(Some(60));
+    (!recent.trim().is_empty()).then_some((recent, None))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CloseRequest {
     Tab(usize),
@@ -95,6 +115,12 @@ pub(crate) struct App {
     pub(crate) touch_tracker: TouchTracker,
     pub(crate) touch_pressed: bool,
     pub(crate) touch_scrolling: bool,
+    pub(crate) claude_run: Option<monkeycode_panel::ClaudeRun>,
+    pub(crate) claude_text: String,
+    pub(crate) claude_status: Option<ClaudeStatus>,
+    pub(crate) claude_open: bool,
+    pub(crate) claude_dirty: bool,
+    pub(crate) claude_binary: String,
     pub(crate) pending_close: Option<CloseRequest>,
     pub(crate) pending_close_dirty: bool,
     pub(crate) quit_requested: bool,
@@ -182,6 +208,12 @@ impl App {
             touch_tracker: TouchTracker::default(),
             touch_pressed: false,
             touch_scrolling: false,
+            claude_run: None,
+            claude_text: String::new(),
+            claude_status: None,
+            claude_open: false,
+            claude_dirty: false,
+            claude_binary: std::env::var("MONKEYCODE_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string()),
             pending_close: None,
             pending_close_dirty: false,
             quit_requested: false,
@@ -1783,6 +1815,135 @@ impl App {
         }
     }
 
+    pub(crate) fn ask_claude(&mut self) {
+        let Some(pane) = self.tabs.get(self.active_tab).and_then(|tab| self.panes.get(&tab.focused)) else {
+            return;
+        };
+        self.context_menu = None;
+        self.context_menu_dirty = true;
+        self.claude_open = true;
+        self.claude_dirty = true;
+        self.claude_text.clear();
+        if let Some(run) = self.claude_run.take() {
+            run.cancel();
+        }
+        match claude_context_for(pane) {
+            Some((text, exit_code)) => {
+                let prompt = monkeycode_panel::build_prompt(&text, exit_code);
+                self.claude_run = Some(monkeycode_panel::ClaudeRun::start(&self.claude_binary, &prompt));
+                self.claude_status = Some(ClaudeStatus::Running);
+            }
+            None => {
+                self.claude_status = Some(ClaudeStatus::Failed(
+                    "There is nothing in this pane to ask about yet.".to_string(),
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn close_claude_panel(&mut self) {
+        if let Some(run) = self.claude_run.take() {
+            run.cancel();
+        }
+        self.claude_open = false;
+        self.claude_status = None;
+        self.claude_dirty = true;
+    }
+
+    pub(crate) fn poll_claude(&mut self) -> bool {
+        let Some(run) = self.claude_run.as_ref() else {
+            return false;
+        };
+        let events = run.poll();
+        if events.is_empty() {
+            return false;
+        }
+        for event in events {
+            match event {
+                monkeycode_panel::ClaudeEvent::Chunk(text) => self.claude_text.push_str(&text),
+                monkeycode_panel::ClaudeEvent::Finished { success } => {
+                    self.claude_status = Some(if success {
+                        ClaudeStatus::Done
+                    } else {
+                        ClaudeStatus::Failed("Claude exited with an error.".to_string())
+                    });
+                    self.claude_run = None;
+                }
+                monkeycode_panel::ClaudeEvent::Failed(message) => {
+                    self.claude_status = Some(ClaudeStatus::Failed(message));
+                    self.claude_run = None;
+                }
+            }
+            if self.claude_run.is_none() {
+                break;
+            }
+        }
+        self.claude_dirty = true;
+        true
+    }
+
+    pub(crate) fn update_claude_panel(&mut self) -> Option<egui::FullOutput> {
+        if !self.claude_open {
+            return None;
+        }
+        let window = self.window?;
+        let renderer = self.renderer.as_mut()?;
+        let raw_input = renderer.egui_take_input(window);
+        let ctx = renderer.egui_context();
+        let text = self.claude_text.clone();
+        let status = self.claude_status.clone();
+        let mut close = false;
+        let mut copy = false;
+        let full_output = ctx.run_pass(raw_input, |ctx| {
+            egui::Window::new("monkeycode-claude")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .fixed_size(egui::vec2(460.0, 360.0))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 16.0))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.heading("Claude");
+                        match &status {
+                            Some(ClaudeStatus::Running) => ui.label("thinking..."),
+                            Some(ClaudeStatus::Done) => ui.label("done"),
+                            _ => ui.label(""),
+                        };
+                    });
+                    egui::ScrollArea::vertical().max_height(280.0).stick_to_bottom(true).show(ui, |ui| {
+                        if let Some(ClaudeStatus::Failed(message)) = &status {
+                            ui.colored_label(egui::Color32::from_rgb(230, 110, 90), message);
+                        }
+                        ui.label(&text);
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy").clicked() {
+                            copy = true;
+                        }
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            ctx.input(|input| {
+                if input.key_pressed(egui::Key::Escape) {
+                    close = true;
+                }
+            });
+        });
+        renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
+        if copy {
+            copy_to_clipboard(&mut self.clipboard, &self.claude_text);
+        }
+        if close {
+            self.close_claude_panel();
+        } else {
+            self.claude_dirty = true;
+        }
+        Some(full_output)
+    }
+
     pub(crate) fn request_quit(&mut self) {
         if self.any_tab_has_foreground_job() {
             self.pending_close = Some(CloseRequest::Window);
@@ -2434,6 +2595,8 @@ impl App {
             self.update_tab_rename_panel()
         } else if self.pending_close.is_some() {
             self.update_close_confirm_panel()
+        } else if self.claude_open {
+            self.update_claude_panel()
         } else {
             None
         };

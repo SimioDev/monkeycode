@@ -1561,6 +1561,7 @@ dependencies = [
  "criterion",
  "egui",
  "monkeycode_config",
+ "monkeycode_panel",
  "monkeycode_pty",
  "monkeycode_renderer",
  "monkeycode_vt",
