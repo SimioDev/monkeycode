@@ -1,5 +1,6 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,15 @@ pub enum ClaudeEvent {
 pub struct ClaudeRun {
     events: Receiver<ClaudeEvent>,
     child: Arc<Mutex<Option<Child>>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub stdin: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
 }
 
 pub fn build_prompt(block_text: &str, exit_code: Option<i32>) -> String {
@@ -65,18 +75,23 @@ fn push_valid_utf8(pending: &mut Vec<u8>, tx: &Sender<ClaudeEvent>) {
     }
 }
 
-fn spawn_with_retry(binary: &str, prompt: &str) -> io::Result<Child> {
+fn spawn_with_retry(spec: &CommandSpec) -> io::Result<Child> {
     let mut attempt = 0;
     loop {
-        let result = Command::new(binary)
-            .arg("-p")
-            .arg(prompt)
-            .stdin(Stdio::null())
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.args)
+            .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn();
-        match result {
+            .process_group(0);
+        if let Some(cwd) = &spec.cwd {
+            command.current_dir(cwd);
+        }
+        for (key, value) in &spec.env {
+            command.env(key, value);
+        }
+        match command.spawn() {
             Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 20 => {
                 attempt += 1;
                 thread::sleep(std::time::Duration::from_millis(10));
@@ -88,17 +103,30 @@ fn spawn_with_retry(binary: &str, prompt: &str) -> io::Result<Child> {
 
 impl ClaudeRun {
     pub fn start(binary: &str, prompt: &str) -> ClaudeRun {
+        ClaudeRun::start_command(CommandSpec {
+            program: binary.to_string(),
+            args: vec!["-p".to_string(), prompt.to_string()],
+            ..CommandSpec::default()
+        })
+    }
+
+    pub fn start_command(spec: CommandSpec) -> ClaudeRun {
         let (tx, rx) = channel();
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
-        let spawned = spawn_with_retry(binary, prompt);
+        let spawned = spawn_with_retry(&spec);
         let mut child = match spawned {
             Ok(child) => child,
             Err(err) => {
-                let _ = tx.send(ClaudeEvent::Failed(format!("could not start `{binary}`: {err}")));
+                let _ = tx.send(ClaudeEvent::Failed(format!("could not start `{}`: {err}", spec.program)));
                 return ClaudeRun { events: rx, child: child_slot };
             }
         };
+        if let (Some(text), Some(mut pipe)) = (spec.stdin, child.stdin.take()) {
+            thread::spawn(move || {
+                let _ = pipe.write_all(text.as_bytes());
+            });
+        }
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         if let Ok(mut slot) = child_slot.lock() {
@@ -292,5 +320,49 @@ mod tests {
         assert!(prompt.contains("truncated"));
         assert!(prompt.contains("END"));
         assert!(prompt.chars().count() < MAX_BLOCK_CHARS + 1_000);
+    }
+
+    #[test]
+    fn a_command_receives_stdin_runs_in_its_cwd_and_sees_its_env() {
+        let dir = std::env::temp_dir().join(format!("monkeycode_panel_spec_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\necho \"kind=$MC_KIND\"\necho \"cwd=$(pwd)\"\ncat\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run = ClaudeRun::start_command(CommandSpec {
+            program: "./run.sh".to_string(),
+            stdin: Some("hello from the terminal".to_string()),
+            cwd: Some(dir.clone()),
+            env: vec![("MC_KIND".to_string(), "selection".to_string())],
+            ..CommandSpec::default()
+        });
+        let text = joined_text(&collect_until_done(&run));
+
+        assert!(text.contains("kind=selection"), "{text}");
+        assert!(text.contains(&format!("cwd={}", dir.to_string_lossy())), "{text}");
+        assert!(text.contains("hello from the terminal"), "{text}");
+    }
+
+    #[test]
+    fn a_command_that_ignores_a_large_stdin_does_not_deadlock() {
+        let binary = fake_binary("ignorestdin", "echo done");
+        let run = ClaudeRun::start_command(CommandSpec {
+            program: binary,
+            stdin: Some("x".repeat(2_000_000)),
+            ..CommandSpec::default()
+        });
+        let text = joined_text(&collect_until_done(&run));
+        assert!(text.contains("done"), "{text}");
+    }
+
+    #[test]
+    fn a_missing_command_is_reported_as_a_failure() {
+        let run = ClaudeRun::start_command(CommandSpec {
+            program: "/nonexistent/plugin-command".to_string(),
+            ..CommandSpec::default()
+        });
+        let events = collect_until_done(&run);
+        assert!(events.iter().any(|e| matches!(e, ClaudeEvent::Failed(m) if m.contains("could not start"))));
     }
 }
