@@ -34,7 +34,7 @@ use monkeycode_vt::{
 };
 
 use context_menu::{
-    ContextMenu, MenuAction, build_tab_context_menu, context_menu_hit_test, context_menu_separator_index,
+    ContextMenu, MenuAction, attach_link_to_menu, build_tab_context_menu, context_menu_hit_test, context_menu_separator_index,
     open_or_reposition_context_menu, resolve_context_menu_action,
 };
 use control_socket::{ControlRequest, ControlSocketServer};
@@ -2779,6 +2779,35 @@ mod search_tests {
 
         assert_eq!(app.panes.get(&pane_id).unwrap().font_size, start + 2.0);
         assert_eq!(app.config.font_size, start, "the global default must not move");
+    }
+
+    #[test]
+    fn link_at_finds_a_plain_url_under_the_cursor_and_ignores_other_text() {
+        let mut app = App::new(Config::default(), unique_config_path("link-at"));
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"see https://example.com/x here");
+        let (width, height) = (800.0, 600.0);
+        let (origin_x, origin_y) = app.pane_content_origin(pane_id, width, height).unwrap();
+        let cell = app.panes.get(&pane_id).unwrap().cell_size;
+
+        let on_url_x = origin_x + (cell.0 as f64) * 8.5;
+        let on_text_x = origin_x + (cell.0 as f64) * 1.5;
+        let y = origin_y + (cell.1 as f64) * 0.5;
+
+        assert_eq!(app.link_at_with_size(on_url_x, y, width, height).as_deref(), Some("https://example.com/x"));
+        assert_eq!(app.link_at_with_size(on_text_x, y, width, height), None);
+    }
+
+    #[test]
+    fn link_at_respects_the_clickable_urls_setting() {
+        let mut config = Config::default();
+        config.features.clickable_urls = false;
+        let mut app = App::new(config, unique_config_path("link-off"));
+        let pane_id = app.tabs[0].focused;
+        app.panes.get_mut(&pane_id).unwrap().vt.feed(b"https://example.com");
+        let (origin_x, origin_y) = app.pane_content_origin(pane_id, 800.0, 600.0).unwrap();
+
+        assert_eq!(app.link_at_with_size(origin_x + 2.0, origin_y + 2.0, 800.0, 600.0), None);
     }
 
     #[test]

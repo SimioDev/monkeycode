@@ -422,6 +422,20 @@ impl ApplicationHandler for App {
                         window_width,
                         window_height,
                     );
+                    if let Some(link) = self.link_at(x, y)
+                        && let Some(menu) = self.context_menu.as_mut()
+                    {
+                        attach_link_to_menu(
+                            menu,
+                            link,
+                            x,
+                            y,
+                            self.chrome_cell_size.0,
+                            self.chrome_cell_size.1,
+                            window_width,
+                            window_height,
+                        );
+                    }
                     self.context_menu_dirty = true;
                 }
                 _ => {}

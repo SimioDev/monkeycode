@@ -16,6 +16,8 @@ pub(crate) enum MenuAction {
     RenameTab,
     DuplicateTab,
     CloseTab,
+    OpenLink,
+    CopyLink,
 }
 
 impl MenuAction {
@@ -35,6 +37,8 @@ impl MenuAction {
             MenuAction::RenameTab => "Rename Tab",
             MenuAction::DuplicateTab => "Duplicate Tab",
             MenuAction::CloseTab => "Close Tab",
+            MenuAction::OpenLink => "Open Link",
+            MenuAction::CopyLink => "Copy Link",
         }
     }
 
@@ -91,6 +95,7 @@ pub(crate) struct ContextMenu {
     pub(crate) actions: Vec<MenuAction>,
     pub(crate) hovered: Option<usize>,
     pub(crate) target_tab: Option<usize>,
+    pub(crate) link: Option<String>,
 }
 
 pub(crate) fn position_menu_within_bounds(
@@ -137,6 +142,7 @@ pub(crate) fn build_context_menu(
         actions,
         hovered: None,
         target_tab: None,
+        link: None,
     }
 }
 
@@ -163,6 +169,7 @@ pub(crate) fn build_tab_context_menu(
         actions,
         hovered: None,
         target_tab: Some(tab_index),
+        link: None,
     }
 }
 
@@ -195,6 +202,35 @@ pub(crate) fn context_menu_hit_test(
     }
     let index = ((my - menu_y) / item_height) as usize;
     if index >= item_count { None } else { Some(index) }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_link_to_menu(
+    menu: &mut ContextMenu,
+    link: String,
+    click_x: f64,
+    click_y: f64,
+    cell_width: f32,
+    cell_height: f32,
+    window_width: f32,
+    window_height: f32,
+) {
+    menu.actions.insert(0, MenuAction::CopyLink);
+    menu.actions.insert(0, MenuAction::OpenLink);
+    menu.link = Some(link);
+    menu.item_width = context_menu_width(cell_width, &menu.actions);
+    menu.item_height = cell_height * MENU_ITEM_HEIGHT_SCALE;
+    let total_height = menu.item_height * menu.actions.len() as f32;
+    let (x, y) = position_menu_within_bounds(
+        click_x as f32,
+        click_y as f32,
+        menu.item_width,
+        total_height,
+        window_width,
+        window_height,
+    );
+    menu.x = x;
+    menu.y = y;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -235,6 +271,25 @@ pub(crate) fn resolve_context_menu_action(menu: &ContextMenu, mouse_x: f64, mous
 #[cfg(test)]
 mod context_menu_tests {
     use super::*;
+
+    #[test]
+    fn attaching_a_link_puts_open_and_copy_first_and_remembers_the_url() {
+        let mut menu = build_context_menu(10.0, 10.0, false, 8.0, 16.0, 800.0, 600.0);
+        let before = menu.actions.len();
+
+        attach_link_to_menu(&mut menu, "https://example.com".to_string(), 10.0, 10.0, 8.0, 16.0, 800.0, 600.0);
+
+        assert_eq!(menu.actions[0], MenuAction::OpenLink);
+        assert_eq!(menu.actions[1], MenuAction::CopyLink);
+        assert_eq!(menu.actions.len(), before + 2);
+        assert_eq!(menu.link.as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn a_menu_without_a_link_has_none() {
+        let menu = build_context_menu(10.0, 10.0, false, 8.0, 16.0, 800.0, 600.0);
+        assert_eq!(menu.link, None);
+    }
 
     #[test]
     fn tab_context_menu_actions_offer_rename_duplicate_new_and_close() {

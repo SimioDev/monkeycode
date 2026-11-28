@@ -228,6 +228,18 @@ impl App {
                 }
                 return;
             }
+            MenuAction::OpenLink => {
+                if let Some(link) = menu.link.as_deref() {
+                    open_url_in_browser(link);
+                }
+                return;
+            }
+            MenuAction::CopyLink => {
+                if let Some(link) = menu.link.as_deref() {
+                    copy_to_clipboard(&mut self.clipboard, link);
+                }
+                return;
+            }
             MenuAction::RenameTab => {
                 if let Some(index) = menu.target_tab {
                     self.open_tab_rename(index);
@@ -291,6 +303,8 @@ impl App {
             | MenuAction::ToggleBroadcastGroupMember
             | MenuAction::RenameTab
             | MenuAction::DuplicateTab
+            | MenuAction::OpenLink
+            | MenuAction::CopyLink
             | MenuAction::CloseTab => unreachable!(),
         }
     }
@@ -359,6 +373,22 @@ impl App {
             return false;
         };
         self.zoom_pane_font_with_wheel(pane_id, MouseScrollDelta::LineDelta(0.0, steps as f32))
+    }
+
+    pub(crate) fn link_at_with_size(&self, x: f64, y: f64, width: f32, height: f32) -> Option<String> {
+        if !self.config.features.clickable_urls {
+            return None;
+        }
+        let pane_id = self.tabs.get(self.active_tab).map(|tab| tab.focused)?;
+        let (origin_x, origin_y) = self.pane_content_origin(pane_id, width, height)?;
+        let pane = self.panes.get(&pane_id)?;
+        let (row, col, _) = pixel_to_cell(x - origin_x, y - origin_y, pane.cell_size, pane.rows, pane.cols);
+        pane.vt.url_at(row, col).filter(|url| is_openable_url(url))
+    }
+
+    pub(crate) fn link_at(&self, x: f64, y: f64) -> Option<String> {
+        let size = self.window.as_ref()?.inner_size();
+        self.link_at_with_size(x, y, size.width as f32, size.height as f32)
     }
 
     pub(crate) fn paste_primary_into_focused(&mut self) {
