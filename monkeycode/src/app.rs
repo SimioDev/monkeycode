@@ -2,6 +2,14 @@ use super::*;
 
 const AUTOSCROLL_LINES_PER_SEC: f64 = 20.0;
 
+pub(crate) fn broadcast_title_suffix(mode: BroadcastMode) -> &'static str {
+    match mode {
+        BroadcastMode::Off => "",
+        BroadcastMode::All => " [broadcast: all panes]",
+        BroadcastMode::Group => " [broadcast: group]",
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum BroadcastMode {
     #[default]
@@ -2142,12 +2150,14 @@ impl App {
         });
     }
 
-    pub(crate) fn desired_window_title(&self) -> &str {
-        self.tabs
+    pub(crate) fn desired_window_title(&self) -> String {
+        let base = self
+            .tabs
             .get(self.active_tab)
             .and_then(|tab| self.panes.get(&tab.focused))
             .and_then(|pane| pane.vt.title())
-            .unwrap_or(DEFAULT_WINDOW_TITLE)
+            .unwrap_or(DEFAULT_WINDOW_TITLE);
+        format!("{base}{}", broadcast_title_suffix(self.broadcast_mode))
     }
 
     pub(crate) fn sync_window_title(&mut self) {
@@ -2155,7 +2165,6 @@ impl App {
         if desired == self.window_title {
             return;
         }
-        let desired = desired.to_string();
         if let Some(window) = self.window.as_ref() {
             window.set_title(&desired);
         }

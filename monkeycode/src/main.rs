@@ -1524,6 +1524,18 @@ mod app_wiring_tests {
     }
 
     #[test]
+    fn window_title_flags_an_active_broadcast_mode() {
+        let mut app = test_app();
+        assert_eq!(app.desired_window_title(), DEFAULT_WINDOW_TITLE);
+
+        app.broadcast_mode = BroadcastMode::All;
+        assert_eq!(app.desired_window_title(), format!("{DEFAULT_WINDOW_TITLE} [broadcast: all panes]"));
+
+        app.broadcast_mode = BroadcastMode::Group;
+        assert_eq!(app.desired_window_title(), format!("{DEFAULT_WINDOW_TITLE} [broadcast: group]"));
+    }
+
+    #[test]
     fn desired_window_title_defaults_to_the_app_name() {
         let app = test_app();
         assert_eq!(app.desired_window_title(), DEFAULT_WINDOW_TITLE);
