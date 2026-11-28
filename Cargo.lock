@@ -1636,6 +1636,7 @@ dependencies = [
  "egui",
  "monkeycode_config",
  "monkeycode_panel",
+ "monkeycode_plugin",
  "monkeycode_pty",
  "monkeycode_renderer",
  "monkeycode_vt",

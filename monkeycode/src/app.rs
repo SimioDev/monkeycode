@@ -120,6 +120,13 @@ pub(crate) struct App {
     pub(crate) claude_status: Option<ClaudeStatus>,
     pub(crate) claude_open: bool,
     pub(crate) claude_dirty: bool,
+    pub(crate) claude_title: String,
+    pub(crate) plugin_store: monkeycode_plugin::Store,
+    pub(crate) plugin_pending: Option<monkeycode_plugin::Manifest>,
+    pub(crate) plugin_message: Option<String>,
+    pub(crate) plugin_target: Option<(monkeycode_plugin::Output, PaneId)>,
+    pub(crate) plugin_import_path: String,
+    pub(crate) plugin_export_path: String,
     pub(crate) claude_binary: String,
     pub(crate) pending_close: Option<CloseRequest>,
     pub(crate) pending_close_dirty: bool,
@@ -134,6 +141,7 @@ impl App {
         let cell_size = Renderer::measure_cell_size(&config.font_family, config.font_size);
         let chrome_font_size = config.font_size;
         let control_socket_enabled = config.features.control_socket;
+        let plugin_store = monkeycode_plugin::Store::new(plugins_dir_for(&config_path));
 
         // Default starting grid before we have a real window size; the
         // first Resized event (always delivered before first draw on
@@ -213,6 +221,13 @@ impl App {
             claude_status: None,
             claude_open: false,
             claude_dirty: false,
+            claude_title: "Claude".to_string(),
+            plugin_store,
+            plugin_pending: None,
+            plugin_message: None,
+            plugin_target: None,
+            plugin_import_path: String::new(),
+            plugin_export_path: String::new(),
             claude_binary: std::env::var("MONKEYCODE_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string()),
             pending_close: None,
             pending_close_dirty: false,
@@ -274,6 +289,12 @@ impl App {
             MenuAction::CopyLink => {
                 if let Some(link) = menu.link.as_deref() {
                     copy_to_clipboard(&mut self.clipboard, link);
+                }
+                return;
+            }
+            MenuAction::PluginAction(index) => {
+                if let Some(entry) = menu.plugin_entries.get(index).cloned() {
+                    self.run_plugin_action(&entry.plugin_id, &entry.action_id);
                 }
                 return;
             }
@@ -350,6 +371,7 @@ impl App {
             | MenuAction::CloseOtherTabs
             | MenuAction::OpenLink
             | MenuAction::CopyLink
+            | MenuAction::PluginAction(_)
             | MenuAction::CloseTab => unreachable!(),
         }
     }
@@ -715,6 +737,17 @@ impl App {
         let mut features = self.config.features;
         let mut should_close = false;
         let mut section = self.preferences_section;
+        let plugins_list = self.plugin_store.list();
+        let plugin_pending = self.plugin_pending.clone();
+        let plugin_message = self.plugin_message.clone();
+        let mut plugin_import_path = self.plugin_import_path.clone();
+        let mut plugin_export_path = self.plugin_export_path.clone();
+        let mut plugin_toggle: Option<(String, bool)> = None;
+        let mut plugin_remove: Option<String> = None;
+        let mut plugin_export: Option<String> = None;
+        let mut plugin_import_requested = false;
+        let mut plugin_confirm = false;
+        let mut plugin_cancel = false;
         let mut layout_name_input = self.layout_name_input.clone();
         let layouts_dir = layouts_dir_for(&self.config_path);
         let saved_layout_names = saved_layouts::list_layout_names(&layouts_dir);
@@ -1065,10 +1098,99 @@ impl App {
                             PreferencesSection::Plugins => {
                                 ui.heading("Plugins");
                                 ui.label(
-                                    "MonkeyCode has no plugin system today - no extension API, \
-                                     no sandboxing, no loading mechanism. Coming later, not yet \
-                                     designed.",
+                                    "A plugin adds actions to the right-click menu. Each action runs a command \
+                                     on your machine with your own permissions, so only enable plugins you trust.",
                                 );
+                                ui.add_space(6.0);
+                                if let Some(pending) = &plugin_pending {
+                                    ui.group(|ui| {
+                                        ui.strong(format!("Review before enabling: {} {}", pending.name, pending.version));
+                                        if !pending.author.is_empty() {
+                                            ui.label(format!("By {}", pending.author));
+                                        }
+                                        if !pending.description.is_empty() {
+                                            ui.label(&pending.description);
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label("It asks to:");
+                                        if pending.permissions.is_empty() {
+                                            ui.label("  - nothing beyond running its own commands");
+                                        }
+                                        for permission in &pending.permissions {
+                                            ui.label(format!("  - {}", permission.describe()));
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label("Commands it can run:");
+                                        for action in &pending.actions {
+                                            ui.label(format!("  - {}: {}", action.label, action.command.join(" ")));
+                                        }
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            if ui.button("Trust and enable").clicked() {
+                                                plugin_confirm = true;
+                                            }
+                                            if ui.button("Cancel and remove").clicked() {
+                                                plugin_cancel = true;
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(6.0);
+                                }
+                                if let Some(message) = &plugin_message {
+                                    ui.label(message);
+                                    ui.add_space(4.0);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Import:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut plugin_import_path)
+                                            .hint_text("path to a .mcplugin file or plugin folder (or drop one on the window)")
+                                            .desired_width(340.0),
+                                    );
+                                    if ui.button("Import").clicked() {
+                                        plugin_import_requested = true;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Export to:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut plugin_export_path)
+                                            .hint_text("file path, empty means your home folder")
+                                            .desired_width(340.0),
+                                    );
+                                });
+                                ui.separator();
+                                if plugins_list.is_empty() {
+                                    ui.label("No plugins installed.");
+                                }
+                                for plugin in &plugins_list {
+                                    ui.group(|ui| {
+                                        ui.horizontal(|ui| {
+                                            let mut enabled = plugin.enabled;
+                                            if ui.checkbox(&mut enabled, "").changed() {
+                                                plugin_toggle = Some((plugin.manifest.id.clone(), enabled));
+                                            }
+                                            ui.strong(format!("{} {}", plugin.manifest.name, plugin.manifest.version));
+                                            if !plugin.confirmed {
+                                                ui.colored_label(egui::Color32::from_rgb(230, 170, 70), "needs review");
+                                            }
+                                        });
+                                        if !plugin.manifest.description.is_empty() {
+                                            ui.label(&plugin.manifest.description);
+                                        }
+                                        for action in &plugin.manifest.actions {
+                                            ui.label(format!("  {}", action.label));
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if ui.button("Export").clicked() {
+                                                plugin_export = Some(plugin.manifest.id.clone());
+                                            }
+                                            if ui.button("Remove").clicked() {
+                                                plugin_remove = Some(plugin.manifest.id.clone());
+                                            }
+                                        });
+                                    });
+                                }
                             }
                             PreferencesSection::About => {
                                 ui.horizontal(|ui| {
@@ -1118,8 +1240,30 @@ impl App {
         self.agent_branch_input = agent_branch_input;
         self.agent_task_input = agent_task_input;
 
+        self.plugin_import_path = plugin_import_path;
+        self.plugin_export_path = plugin_export_path.clone();
         renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
 
+        if plugin_confirm {
+            self.confirm_pending_plugin();
+        }
+        if plugin_cancel {
+            self.cancel_pending_plugin();
+        }
+        if let Some((id, enabled)) = plugin_toggle {
+            self.set_plugin_enabled(&id, enabled);
+        }
+        if let Some(id) = plugin_remove {
+            self.remove_plugin(&id);
+        }
+        if let Some(id) = plugin_export {
+            self.export_plugin(&id, &plugin_export_path);
+        }
+        if plugin_import_requested {
+            let path = PathBuf::from(self.plugin_import_path.trim());
+            self.plugin_import_path.clear();
+            self.import_plugin(&path);
+        }
         if save_layout_requested {
             let name = self.layout_name_input.trim().to_string();
             if !name.is_empty() {
@@ -1829,6 +1973,8 @@ impl App {
         self.claude_open = true;
         self.claude_dirty = true;
         self.claude_text.clear();
+        self.claude_title = "Claude".to_string();
+        self.plugin_target = None;
         if let Some(run) = self.claude_run.take() {
             run.cancel();
         }
@@ -1867,15 +2013,27 @@ impl App {
             match event {
                 monkeycode_panel::ClaudeEvent::Chunk(text) => self.claude_text.push_str(&text),
                 monkeycode_panel::ClaudeEvent::Finished { success } => {
+                    let from_plugin = self.plugin_target.is_some();
                     self.claude_status = Some(if success {
                         ClaudeStatus::Done
+                    } else if from_plugin {
+                        ClaudeStatus::Failed("The command exited with an error.".to_string())
                     } else {
                         ClaudeStatus::Failed("Claude exited with an error.".to_string())
                     });
+                    if success {
+                        self.deliver_plugin_output();
+                    } else if from_plugin {
+                        self.plugin_target = None;
+                        self.claude_open = true;
+                    }
                     self.claude_run = None;
                 }
                 monkeycode_panel::ClaudeEvent::Failed(message) => {
                     self.claude_status = Some(ClaudeStatus::Failed(message));
+                    if self.plugin_target.take().is_some() {
+                        self.claude_open = true;
+                    }
                     self.claude_run = None;
                 }
             }
@@ -1897,6 +2055,7 @@ impl App {
         let ctx = renderer.egui_context();
         let text = self.claude_text.clone();
         let status = self.claude_status.clone();
+        let title = self.claude_title.clone();
         let mut close = false;
         let mut copy = false;
         let full_output = ctx.run_pass(raw_input, |ctx| {
@@ -1908,7 +2067,7 @@ impl App {
                 .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 16.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.heading("Claude");
+                        ui.heading(title.as_str());
                         match &status {
                             Some(ClaudeStatus::Running) => ui.label("thinking..."),
                             Some(ClaudeStatus::Done) => ui.label("done"),
@@ -2778,7 +2937,7 @@ impl App {
         let menu_labels: Vec<&str> = self
             .context_menu
             .as_ref()
-            .map(|menu| menu.actions.iter().map(|action| action.label()).collect())
+            .map(|menu| menu.actions.iter().map(|action| menu.label_of(*action)).collect())
             .unwrap_or_default();
         let context_menu_view = self.context_menu.as_ref().map(|menu| monkeycode_renderer::ContextMenuView {
             x: menu.x,

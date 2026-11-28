@@ -5,6 +5,7 @@ mod control_socket;
 mod event_handler;
 mod kitty_keyboard;
 mod layout;
+mod plugins;
 mod saved_layouts;
 mod session;
 mod tab_bar;
@@ -34,7 +35,7 @@ use monkeycode_vt::{
 };
 
 use context_menu::{
-    ContextMenu, MenuAction, attach_link_to_menu, build_tab_context_menu, context_menu_hit_test, context_menu_separator_index,
+    ContextMenu, MenuAction, PluginEntry, attach_link_to_menu, attach_plugin_actions, build_tab_context_menu, context_menu_hit_test, context_menu_separator_index,
     open_or_reposition_context_menu, resolve_context_menu_action,
 };
 use control_socket::{ControlRequest, ControlSocketServer};
@@ -708,6 +709,13 @@ fn main() {
 fn dirs_config_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(PathBuf::from(home).join(".config/monkeycode/monkeycode.toml"))
+}
+
+fn plugins_dir_for(config_path: &std::path::Path) -> PathBuf {
+    config_path
+        .parent()
+        .map(|parent| parent.join("plugins"))
+        .unwrap_or_else(|| PathBuf::from("plugins"))
 }
 
 fn layouts_dir_for(config_path: &std::path::Path) -> PathBuf {

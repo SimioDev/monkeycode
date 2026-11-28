@@ -147,6 +147,7 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => self.request_quit(),
+            WindowEvent::DroppedFile(path) => self.import_plugin(&path),
             WindowEvent::Resized(size) => self.handle_resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -447,6 +448,19 @@ impl ApplicationHandler for App {
                         attach_link_to_menu(
                             menu,
                             link,
+                            x,
+                            y,
+                            self.chrome_cell_size.0,
+                            self.chrome_cell_size.1,
+                            window_width,
+                            window_height,
+                        );
+                    }
+                    let plugin_entries = self.plugin_menu_entries();
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        attach_plugin_actions(
+                            menu,
+                            plugin_entries,
                             x,
                             y,
                             self.chrome_cell_size.0,

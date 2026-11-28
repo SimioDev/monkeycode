@@ -65,6 +65,10 @@ cd monkeycode
 
 `install.sh` installs the binary to `~/.local/bin`, the icons and a desktop entry. Inside a release it installs the bundled binary; in a clone it builds in release mode first (several minutes). Run it again to update.
 
+## Plugins
+
+Plugins add actions to the right-click menu and are managed from Preferences, Plugins: import, enable, disable, remove and export, so they can be shared as a single `.mcplugin` file. Importing never runs anything until you review and trust it. See [docs/plugins.md](docs/plugins.md) and `examples/plugins/`.
+
 ## Default keybindings
 
 | Action | Keys |

@@ -20,6 +20,7 @@ pub(crate) enum MenuAction {
     CloseOtherTabs,
     OpenLink,
     CopyLink,
+    PluginAction(usize),
 }
 
 impl MenuAction {
@@ -43,6 +44,7 @@ impl MenuAction {
             MenuAction::CloseOtherTabs => "Close Other Tabs",
             MenuAction::OpenLink => "Open Link",
             MenuAction::CopyLink => "Copy Link",
+            MenuAction::PluginAction(_) => "Plugin",
         }
     }
 
@@ -107,6 +109,23 @@ pub(crate) struct ContextMenu {
     pub(crate) hovered: Option<usize>,
     pub(crate) target_tab: Option<usize>,
     pub(crate) link: Option<String>,
+    pub(crate) plugin_entries: Vec<PluginEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginEntry {
+    pub(crate) label: String,
+    pub(crate) plugin_id: String,
+    pub(crate) action_id: String,
+}
+
+impl ContextMenu {
+    pub(crate) fn label_of(&self, action: MenuAction) -> &str {
+        match action {
+            MenuAction::PluginAction(index) => self.plugin_entries.get(index).map_or("Plugin", |entry| entry.label.as_str()),
+            other => other.label(),
+        }
+    }
 }
 
 pub(crate) fn position_menu_within_bounds(
@@ -154,6 +173,7 @@ pub(crate) fn build_context_menu(
         hovered: None,
         target_tab: None,
         link: None,
+        plugin_entries: Vec::new(),
     }
 }
 
@@ -181,6 +201,7 @@ pub(crate) fn build_tab_context_menu(
         hovered: None,
         target_tab: Some(tab_index),
         link: None,
+        plugin_entries: Vec::new(),
     }
 }
 
@@ -245,6 +266,50 @@ pub(crate) fn attach_link_to_menu(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn attach_plugin_actions(
+    menu: &mut ContextMenu,
+    entries: Vec<PluginEntry>,
+    click_x: f64,
+    click_y: f64,
+    cell_width: f32,
+    cell_height: f32,
+    window_width: f32,
+    window_height: f32,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let insert_at = menu
+        .actions
+        .iter()
+        .position(|action| *action == MenuAction::Preferences)
+        .unwrap_or(menu.actions.len());
+    for index in 0..entries.len() {
+        menu.actions.insert(insert_at + index, MenuAction::PluginAction(index));
+    }
+    menu.plugin_entries = entries;
+    let widest = menu
+        .actions
+        .iter()
+        .map(|action| menu.label_of(*action).chars().count())
+        .max()
+        .unwrap_or(0);
+    menu.item_width = widest as f32 * cell_width + cell_width;
+    menu.item_height = cell_height * MENU_ITEM_HEIGHT_SCALE;
+    let total_height = menu.item_height * menu.actions.len() as f32;
+    let (x, y) = position_menu_within_bounds(
+        click_x as f32,
+        click_y as f32,
+        menu.item_width,
+        total_height,
+        window_width,
+        window_height,
+    );
+    menu.x = x;
+    menu.y = y;
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_or_reposition_context_menu(
     slot: &mut Option<ContextMenu>,
     x: f64,
@@ -294,6 +359,49 @@ mod context_menu_tests {
         assert_eq!(menu.actions[1], MenuAction::CopyLink);
         assert_eq!(menu.actions.len(), before + 2);
         assert_eq!(menu.link.as_deref(), Some("https://example.com"));
+    }
+
+    fn entry(label: &str) -> PluginEntry {
+        PluginEntry {
+            label: label.to_string(),
+            plugin_id: "demo".to_string(),
+            action_id: "go".to_string(),
+        }
+    }
+
+    #[test]
+    fn plugin_actions_slot_in_before_preferences_and_resolve_to_their_labels() {
+        let mut menu = build_context_menu(10.0, 10.0, false, 8.0, 16.0, 800.0, 600.0);
+        let before = menu.actions.len();
+        attach_plugin_actions(&mut menu, vec![entry("Explain"), entry("Translate")], 10.0, 10.0, 8.0, 16.0, 800.0, 600.0);
+
+        assert_eq!(menu.actions.len(), before + 2);
+        let last = menu.actions.len() - 1;
+        assert_eq!(menu.actions[last], MenuAction::Preferences);
+        assert_eq!(menu.actions[last - 2], MenuAction::PluginAction(0));
+        assert_eq!(menu.actions[last - 1], MenuAction::PluginAction(1));
+        assert_eq!(menu.label_of(MenuAction::PluginAction(1)), "Translate");
+        assert_eq!(menu.label_of(MenuAction::Paste), "Paste");
+    }
+
+    #[test]
+    fn a_long_plugin_label_widens_the_menu() {
+        let mut menu = build_context_menu(10.0, 10.0, false, 8.0, 16.0, 2000.0, 600.0);
+        let before = menu.item_width;
+        attach_plugin_actions(
+            &mut menu,
+            vec![entry("A very long plugin action label that exceeds every builtin one")],
+            10.0, 10.0, 8.0, 16.0, 2000.0, 600.0,
+        );
+        assert!(menu.item_width > before);
+    }
+
+    #[test]
+    fn attaching_no_plugin_actions_changes_nothing() {
+        let mut menu = build_context_menu(10.0, 10.0, false, 8.0, 16.0, 800.0, 600.0);
+        let before = menu.actions.clone();
+        attach_plugin_actions(&mut menu, Vec::new(), 10.0, 10.0, 8.0, 16.0, 800.0, 600.0);
+        assert_eq!(menu.actions, before);
     }
 
     #[test]

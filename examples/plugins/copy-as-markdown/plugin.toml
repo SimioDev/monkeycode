@@ -1,0 +1,13 @@
+id = "copy-as-markdown"
+name = "Copy as Markdown"
+version = "1.0.0"
+author = "MonkeyCode"
+description = "Wraps the selected text in a fenced code block and copies it to the clipboard."
+permissions = ["read_selection", "write_clipboard"]
+
+[[actions]]
+id = "copy"
+label = "Copy as Markdown"
+command = ["./run.sh"]
+input = "selection"
+output = "clipboard"
