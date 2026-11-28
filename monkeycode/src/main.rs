@@ -2665,6 +2665,30 @@ mod search_tests {
     }
 
     #[test]
+    fn pinching_out_grows_only_the_pane_under_the_fingers_one_point_per_step() {
+        let mut app = App::new(Config::default(), unique_config_path("pinch"));
+        let pane_id = app.tabs[0].focused;
+        let start = app.panes.get(&pane_id).unwrap().font_size;
+
+        assert!(!app.apply_pinch(10.0, (100.0, 100.0)), "below one step does nothing yet");
+        assert!(app.apply_pinch(2.0 * touch::PINCH_PX_PER_ZOOM_STEP, (100.0, 100.0)));
+
+        assert_eq!(app.panes.get(&pane_id).unwrap().font_size, start + 2.0);
+        assert_eq!(app.config.font_size, start, "the global default must not move");
+    }
+
+    #[test]
+    fn pinching_in_shrinks_the_pane() {
+        let mut app = App::new(Config::default(), unique_config_path("pinch-in"));
+        let pane_id = app.tabs[0].focused;
+        let start = app.panes.get(&pane_id).unwrap().font_size;
+
+        app.apply_pinch(-touch::PINCH_PX_PER_ZOOM_STEP, (100.0, 100.0));
+
+        assert_eq!(app.panes.get(&pane_id).unwrap().font_size, start - 1.0);
+    }
+
+    #[test]
     fn switch_to_tab_number_is_one_based_and_ignores_out_of_range() {
         let mut app = App::new(Config::default(), unique_config_path("tab-number"));
         app.new_tab();

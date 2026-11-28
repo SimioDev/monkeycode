@@ -15,7 +15,10 @@ struct Finger {
 pub(crate) struct TouchTracker {
     fingers: HashMap<u64, Finger>,
     long_press_fired: bool,
+    last_pinch_distance: Option<f64>,
 }
+
+pub(crate) const PINCH_PX_PER_ZOOM_STEP: f64 = 24.0;
 
 impl TouchTracker {
     pub(crate) fn finger_count(&self) -> usize {
@@ -38,7 +41,30 @@ impl TouchTracker {
         dy
     }
 
+    pub(crate) fn pinch_distance_delta(&mut self) -> f64 {
+        if self.fingers.len() != 2 {
+            self.last_pinch_distance = None;
+            return 0.0;
+        }
+        let mut points = self.fingers.values().map(|f| f.last);
+        let (a, b) = (points.next().unwrap_or_default(), points.next().unwrap_or_default());
+        let distance = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+        let delta = self.last_pinch_distance.map_or(0.0, |previous| distance - previous);
+        self.last_pinch_distance = Some(distance);
+        delta
+    }
+
+    pub(crate) fn midpoint(&self) -> Option<(f64, f64)> {
+        if self.fingers.is_empty() {
+            return None;
+        }
+        let count = self.fingers.len() as f64;
+        let (sx, sy) = self.fingers.values().fold((0.0, 0.0), |acc, f| (acc.0 + f.last.0, acc.1 + f.last.1));
+        Some((sx / count, sy / count))
+    }
+
     pub(crate) fn end(&mut self, id: u64) {
+        self.last_pinch_distance = None;
         self.fingers.remove(&id);
         if self.fingers.is_empty() {
             self.long_press_fired = false;
@@ -105,6 +131,38 @@ mod tests {
         assert_eq!(tracker.moved(1, (0.0, 90.0)), -10.0);
         assert_eq!(tracker.moved(1, (0.0, 95.0)), 5.0);
         assert_eq!(tracker.moved(99, (0.0, 0.0)), 0.0);
+    }
+
+    #[test]
+    fn spreading_two_fingers_reports_a_positive_pinch_delta_and_pinching_a_negative_one() {
+        let mut tracker = TouchTracker::default();
+        let t0 = Instant::now();
+        tracker.begin(1, (100.0, 100.0), t0);
+        tracker.begin(2, (200.0, 100.0), t0);
+        assert_eq!(tracker.pinch_distance_delta(), 0.0);
+
+        tracker.moved(2, (240.0, 100.0));
+        assert_eq!(tracker.pinch_distance_delta(), 40.0);
+
+        tracker.moved(2, (210.0, 100.0));
+        assert_eq!(tracker.pinch_distance_delta(), -30.0);
+    }
+
+    #[test]
+    fn pinch_delta_is_zero_unless_exactly_two_fingers_are_down() {
+        let mut tracker = TouchTracker::default();
+        tracker.begin(1, (0.0, 0.0), Instant::now());
+        assert_eq!(tracker.pinch_distance_delta(), 0.0);
+    }
+
+    #[test]
+    fn midpoint_is_the_average_of_the_fingers() {
+        let mut tracker = TouchTracker::default();
+        let t0 = Instant::now();
+        assert_eq!(tracker.midpoint(), None);
+        tracker.begin(1, (0.0, 0.0), t0);
+        tracker.begin(2, (100.0, 50.0), t0);
+        assert_eq!(tracker.midpoint(), Some((50.0, 25.0)));
     }
 
     #[test]

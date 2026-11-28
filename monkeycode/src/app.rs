@@ -79,6 +79,7 @@ pub(crate) struct App {
     pub(crate) touch_tracker: TouchTracker,
     pub(crate) touch_pressed: bool,
     pub(crate) touch_scrolling: bool,
+    pub(crate) touch_pinch_accumulator: f64,
     pub(crate) touch_device_id: Option<winit::event::DeviceId>,
 }
 
@@ -162,6 +163,7 @@ impl App {
             touch_tracker: TouchTracker::default(),
             touch_pressed: false,
             touch_scrolling: false,
+            touch_pinch_accumulator: 0.0,
             touch_device_id: None,
         }
     }
@@ -316,6 +318,19 @@ impl App {
         };
         let size = window.inner_size();
         self.open_tab_context_menu_at_with_size(x, y, size.width as f32, size.height as f32);
+    }
+
+    pub(crate) fn apply_pinch(&mut self, pinch_px: f64, midpoint: (f64, f64)) -> bool {
+        self.touch_pinch_accumulator += pinch_px;
+        let steps = (self.touch_pinch_accumulator / touch::PINCH_PX_PER_ZOOM_STEP).trunc();
+        if steps == 0.0 {
+            return false;
+        }
+        self.touch_pinch_accumulator -= steps * touch::PINCH_PX_PER_ZOOM_STEP;
+        let Some(pane_id) = self.pane_id_under_or_focused(midpoint.0, midpoint.1) else {
+            return false;
+        };
+        self.zoom_pane_font_with_wheel(pane_id, MouseScrollDelta::LineDelta(0.0, steps as f32))
     }
 
     pub(crate) fn paste_primary_into_focused(&mut self) {

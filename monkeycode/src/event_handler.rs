@@ -440,7 +440,12 @@ impl ApplicationHandler for App {
                     TouchPhase::Moved => {
                         let dy = self.touch_tracker.moved(touch.id, (touch.location.x, touch.location.y));
                         if self.touch_scrolling {
-                            if dy != 0.0 {
+                            let pinch = self.touch_tracker.pinch_distance_delta();
+                            if pinch.abs() >= 1.0 && pinch.abs() > dy.abs() * 1.5 {
+                                if let Some(midpoint) = self.touch_tracker.midpoint() {
+                                    self.apply_pinch(pinch, midpoint);
+                                }
+                            } else if dy != 0.0 {
                                 self.window_event(
                                     event_loop,
                                     _id,
@@ -463,6 +468,7 @@ impl ApplicationHandler for App {
                         self.touch_tracker.end(touch.id);
                         if self.touch_tracker.finger_count() == 0 {
                             self.touch_scrolling = false;
+                            self.touch_pinch_accumulator = 0.0;
                         }
                         if self.touch_pressed {
                             self.touch_pressed = false;
