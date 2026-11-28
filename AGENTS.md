@@ -10,7 +10,7 @@ Workspace Cargo, un crate por responsabilidad:
 - `monkeycode_pty` — spawn y manejo de PTY real (`forkpty`, `execvpe`).
 - `monkeycode_renderer` — wgpu + glyphon + cosmic-text. Dibuja N paneles (multi-pane) + barra de tabs + overlays (menú contextual, preferencias) con el mismo mecanismo de quads+texto.
 - `monkeycode_config` — TOML + serde, `Theme`/`Config`, carga tolerante a fallos (nunca panic por un archivo de config roto).
-- `monkeycode_panel` — stub, integración futura con Claude Code (M2, no empezado).
+- `monkeycode_panel` — capa Claude: `ClaudeRun` lanza `claude -p` con streaming y cancelación, y `build_prompt` arma el contexto.
 - `monkeycode` (binario) — winit + `App`: `Vec<Tab>`, cada `Tab` con un árbol de splits (`layout.rs`) y cada hoja un `Pane` (`session.rs`) con su propio Pty+Vt.
 
 ## Reglas duras (no negociables, verificadas y repetidas toda la sesión de origen)

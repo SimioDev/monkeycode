@@ -2,9 +2,15 @@
 
 GPU-accelerated terminal emulator for Linux/GNOME/Wayland, built in Rust on top of `alacritty_terminal`, `wgpu` and `glyphon`.
 
-## Status
+## Features
 
-Under active development. Working today: real shell sessions, mouse selection + clipboard, a right-click context menu, a live preferences overlay, a Ghostty-derived default theme, split panes and tabs, bold/italic/underline/strikeout/dim text attributes, DECSCUSR cursor shapes.
+- Tabs and a tree of split panes, with per-pane zoom, pane zoom toggle and input broadcast groups.
+- Mouse selection, PRIMARY and CLIPBOARD paste, large-paste safe, clickable links with a right-click menu.
+- Mouse reporting (X10, 1000/1002/1003, SGR), bracketed paste, focus events, synchronized updates, OSC 52, OSC 8, OSC 133 and the kitty keyboard protocol.
+- Touch input: tap, drag, long-press as right click, two-finger scroll, pinch to zoom.
+- Rename, duplicate, reorder and close tabs from the mouse or the keyboard; confirmation before closing something that is still running.
+- Live preferences overlay, scrollback search, TOML config that degrades instead of crashing (a broken file is kept as `.broken` and you are told).
+- Ask Claude: send the selection, the last finished command block or the visible screen to the `claude` CLI and read the answer in a panel, without leaving the terminal. Nothing is sent until you ask.
 
 ## Why MonkeyCode
 
@@ -31,20 +37,49 @@ cargo build --release -p monkeycode
 
 During development, `cargo run -p monkeycode` is fine too — the workspace's own crates stay unoptimized for fast incremental builds, while GPU/shaping dependencies always build at full optimization (see `Cargo.toml`).
 
+## Requirements
+
+Linux with a Wayland session (GNOME is the tested target), a Vulkan-capable GPU driver, Rust stable, and a Nerd Font (`JetBrainsMono Nerd Font Mono` is the default; change `font_family` in the config).
+
 ## Install as a desktop app
 
 ```sh
-mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor
-cp assets/monkeycode.desktop ~/.local/share/applications/
-cp -r assets/icons/hicolor/* ~/.local/share/icons/hicolor/
-update-desktop-database ~/.local/share/applications
+./install.sh
 ```
 
-Edit the `Exec=` line in `assets/monkeycode.desktop` first if your checkout isn't at the path it currently points to.
+Builds in release mode, installs the binary to `~/.local/bin`, the icons and a desktop entry. Run it again after a `git pull` to update.
 
 ## Default keybindings
 
-Terminator's defaults: `Ctrl+Shift+E` split vertical, `Ctrl+Shift+O` split horizontal, `Ctrl+Shift+W` close pane, `Alt+Arrows` move focus, `Ctrl+Shift+X` zoom pane, `Ctrl+Shift+G` broadcast, `Ctrl+Shift+T` new tab, `Ctrl+Shift+P` preferences, `Ctrl+Shift+C`/`V` copy/paste.
+| Action | Keys |
+|---|---|
+| Split vertical / horizontal | `Ctrl+Shift+E` / `Ctrl+Shift+O` |
+| Close pane | `Ctrl+Shift+W` |
+| Move focus | `Alt+Arrows` |
+| Zoom pane (maximize) | `Ctrl+Shift+X` |
+| Font zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| New tab | `Ctrl+Shift+T` |
+| Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp` |
+| Go to tab N | `Alt+1` ... `Alt+9` |
+| Move tab | `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` |
+| Rename tab | `Ctrl+Shift+R` |
+| Broadcast / toggle group member | `Ctrl+Shift+G` / `Ctrl+Shift+B` |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Select all / clear scrollback | `Ctrl+Shift+A` / `Ctrl+Shift+K` |
+| Search | `Ctrl+Shift+F` |
+| Ask Claude | `Ctrl+Shift+Y` |
+| Preferences | `Ctrl+Shift+P` |
+
+All of them are rebindable in Preferences.
+
+## Development
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+The renderer test suite talks to a real GPU and takes several minutes. `monkeycode_vt/src/vendored/` is upstream code and is never edited.
 
 ## Workspace layout
 
@@ -52,4 +87,11 @@ See `AGENTS.md` for the crate breakdown and project conventions, `docs/2026-11-2
 
 ## License
 
-Vendors `alacritty_terminal` 0.25.1 under `monkeycode_vt/src/vendored/` (Apache-2.0) — see `monkeycode_vt/vendor/LICENSE` and `NOTICE`.
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+`monkeycode_vt/src/vendored/` contains `alacritty_terminal` 0.25.1, distributed under Apache-2.0 — see `monkeycode_vt/vendor/LICENSE` and `NOTICE`.

@@ -2,7 +2,7 @@
 Type=Application
 Name=MonkeyCode
 Comment=GPU-accelerated terminal emulator
-Exec=/home/gopenux/Desktop/Projects/personal/monkeycode/target/release/monkeycode
+Exec=monkeycode
 Icon=monkeycode
 Terminal=false
 Categories=System;TerminalEmulator;
