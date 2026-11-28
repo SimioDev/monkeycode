@@ -1,3 +1,5 @@
 /target
 /.claude/worktrees/
 /.monkeycode/agent-worktrees/
+/.claude/
+/.superpowers/
