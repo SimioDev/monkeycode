@@ -1583,6 +1583,9 @@ dependencies = [
 [[package]]
 name = "monkeycode_panel"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "monkeycode_pty"
