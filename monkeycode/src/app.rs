@@ -2,6 +2,12 @@ use super::*;
 
 const AUTOSCROLL_LINES_PER_SEC: f64 = 20.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseRequest {
+    Tab(usize),
+    Pane(PaneId),
+}
+
 pub(crate) fn broadcast_title_suffix(mode: BroadcastMode) -> &'static str {
     match mode {
         BroadcastMode::Off => "",
@@ -87,6 +93,8 @@ pub(crate) struct App {
     pub(crate) touch_tracker: TouchTracker,
     pub(crate) touch_pressed: bool,
     pub(crate) touch_scrolling: bool,
+    pub(crate) pending_close: Option<CloseRequest>,
+    pub(crate) pending_close_dirty: bool,
     pub(crate) touch_pinch_accumulator: f64,
     pub(crate) touch_device_id: Option<winit::event::DeviceId>,
 }
@@ -171,6 +179,8 @@ impl App {
             touch_tracker: TouchTracker::default(),
             touch_pressed: false,
             touch_scrolling: false,
+            pending_close: None,
+            pending_close_dirty: false,
             touch_pinch_accumulator: 0.0,
             touch_device_id: None,
         }
@@ -194,7 +204,7 @@ impl App {
                 return;
             }
             MenuAction::ClosePane => {
-                self.close_focused_pane(event_loop);
+                self.request_close_focused_pane(event_loop);
                 return;
             }
             MenuAction::NewTab => {
@@ -229,7 +239,7 @@ impl App {
             }
             MenuAction::CloseTab => {
                 if let Some(index) = menu.target_tab {
-                    self.close_tab(index);
+                    self.request_close_tab(index);
                 }
                 return;
             }
@@ -370,7 +380,7 @@ impl App {
         let bar =
             build_tab_bar(&self.tabs, &self.panes, width, self.chrome_cell_size.0, self.chrome_cell_size.1);
         if let Some(index) = tab_bar_tab_hit_test(&bar, x, y) {
-            self.close_tab(index);
+            self.request_close_tab(index);
         }
     }
 
@@ -1563,7 +1573,7 @@ impl App {
             return;
         }
         if let Some(index) = tab_bar_close_button_hit_test(&bar, self.chrome_cell_size.0, x, y) {
-            self.close_tab(index);
+            self.request_close_tab(index);
             return;
         }
         if let Some(index) = tab_bar_tab_hit_test(&bar, x, y) {
@@ -1688,6 +1698,105 @@ impl App {
         tab.focused = new_id;
         self.layout_dirty = true;
         self.relayout_active_tab_to_window();
+    }
+
+    pub(crate) fn tab_has_foreground_job(&self, index: usize) -> bool {
+        self.tabs
+            .get(index)
+            .is_some_and(|tab| tab.panes.iter().any(|id| self.panes.get(id).is_some_and(|p| p.pty.has_foreground_job())))
+    }
+
+    pub(crate) fn request_close_tab(&mut self, index: usize) {
+        if self.tab_has_foreground_job(index) {
+            self.pending_close = Some(CloseRequest::Tab(index));
+            self.pending_close_dirty = true;
+        } else {
+            self.close_tab(index);
+        }
+    }
+
+    pub(crate) fn request_close_focused_pane(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(focused) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return;
+        };
+        if self.panes.get(&focused).is_some_and(|pane| pane.pty.has_foreground_job()) {
+            self.pending_close = Some(CloseRequest::Pane(focused));
+            self.pending_close_dirty = true;
+        } else {
+            self.close_focused_pane(event_loop);
+        }
+    }
+
+    pub(crate) fn confirm_pending_close(&mut self) {
+        let Some(request) = self.pending_close.take() else {
+            return;
+        };
+        self.pending_close_dirty = true;
+        match request {
+            CloseRequest::Tab(index) => self.close_tab(index),
+            CloseRequest::Pane(pane_id) => {
+                self.close_pane(pane_id);
+                if !self.tabs.is_empty() {
+                    self.layout_dirty = true;
+                    self.relayout_active_tab_to_window();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn cancel_pending_close(&mut self) {
+        self.pending_close = None;
+        self.pending_close_dirty = true;
+    }
+
+    pub(crate) fn update_close_confirm_panel(&mut self) -> Option<egui::FullOutput> {
+        let request = self.pending_close?;
+        let window = self.window?;
+        let renderer = self.renderer.as_mut()?;
+        let raw_input = renderer.egui_take_input(window);
+        let ctx = renderer.egui_context();
+        let message = match request {
+            CloseRequest::Tab(_) => "A command is still running in this tab. Close it anyway?",
+            CloseRequest::Pane(_) => "A command is still running in this pane. Close it anyway?",
+        };
+        let mut confirm = false;
+        let mut cancel = false;
+        let full_output = ctx.run_pass(raw_input, |ctx| {
+            egui::Window::new("monkeycode-close-confirm")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(message);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Close").clicked() {
+                            confirm = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            ctx.input(|input| {
+                if input.key_pressed(egui::Key::Escape) {
+                    cancel = true;
+                }
+                if input.key_pressed(egui::Key::Enter) {
+                    confirm = true;
+                }
+            });
+        });
+        renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
+        if confirm {
+            self.confirm_pending_close();
+        } else if cancel {
+            self.cancel_pending_close();
+        } else {
+            self.pending_close_dirty = true;
+        }
+        Some(full_output)
     }
 
     pub(crate) fn close_focused_pane(&mut self, event_loop: &ActiveEventLoop) {
@@ -2242,6 +2351,8 @@ impl App {
             self.update_search_panel()
         } else if self.tab_rename_open {
             self.update_tab_rename_panel()
+        } else if self.pending_close.is_some() {
+            self.update_close_confirm_panel()
         } else {
             None
         };

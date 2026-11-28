@@ -11,7 +11,7 @@ use std::process::ExitStatus;
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::pty::{ForkptyResult, Winsize, forkpty};
 use nix::sys::signal::{SigHandler, Signal, kill, signal};
-use nix::unistd::{Pid, chdir, execvpe};
+use nix::unistd::{Pid, chdir, execvpe, tcgetpgrp};
 
 pub struct Pty {
     master: File,
@@ -86,6 +86,14 @@ impl Pty {
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(0),
             Err(err) => Err(err),
         }
+    }
+
+    /// True when something other than the shell itself owns the terminal's
+    /// foreground process group (a running command, ssh session, editor...).
+    /// Any failure to find out reports false so callers never block a close
+    /// on a question the OS could not answer.
+    pub fn has_foreground_job(&self) -> bool {
+        tcgetpgrp(&self.master).is_ok_and(|group| group != self.child_pid)
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {

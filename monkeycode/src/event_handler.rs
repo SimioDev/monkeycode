@@ -94,6 +94,22 @@ impl ApplicationHandler for App {
                 _ => return,
             }
         }
+        if self.pending_close.is_some() {
+            if let Some(window) = self.window
+                && let Some(renderer) = self.renderer.as_mut()
+            {
+                renderer.egui_on_window_event(window, &event);
+            }
+            self.pending_close_dirty = true;
+            match event {
+                WindowEvent::CloseRequested
+                | WindowEvent::Resized(_)
+                | WindowEvent::RedrawRequested
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ModifiersChanged(_) => {}
+                _ => return,
+            }
+        }
         if self.tab_rename_open {
             if let Some(window) = self.window
                 && let Some(renderer) = self.renderer.as_mut()
@@ -534,7 +550,7 @@ impl ApplicationHandler for App {
                                 pane.queue_write(&payload);
                             }
                         }
-                        KeyAction::ClosePane => self.close_focused_pane(event_loop),
+                        KeyAction::ClosePane => self.request_close_focused_pane(event_loop),
                         KeyAction::OpenPreferences => self.open_preferences(),
                         KeyAction::SplitVertical => self.split_focused(layout::Orientation::Vertical),
                         KeyAction::SplitHorizontal => {
@@ -666,6 +682,7 @@ impl ApplicationHandler for App {
         let preferences_dirty = std::mem::take(&mut self.preferences_dirty);
         let search_dirty = std::mem::take(&mut self.search_dirty);
         let tab_rename_dirty = std::mem::take(&mut self.tab_rename_dirty);
+        let pending_close_dirty = std::mem::take(&mut self.pending_close_dirty);
         let layout_dirty = std::mem::take(&mut self.layout_dirty);
         let now = Instant::now();
         let bell_flash_pending = self
@@ -680,6 +697,7 @@ impl ApplicationHandler for App {
             || preferences_dirty
             || search_dirty
             || tab_rename_dirty
+            || pending_close_dirty
             || layout_dirty
             || bell_flash_pending)
             && let Some(window) = self.window.as_ref()

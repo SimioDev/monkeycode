@@ -2801,6 +2801,63 @@ mod search_tests {
         assert!(!app.reset_focused_pane_zoom(), "resetting an unzoomed pane changes nothing");
     }
 
+    fn start_a_foreground_job(app: &mut App, tab_index: usize) {
+        let pane_id = app.tabs[tab_index].focused;
+        app.panes.get_mut(&pane_id).unwrap().queue_write(b"sleep 30\n");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut buf = [0u8; 4096];
+        while Instant::now() < deadline {
+            let pane = app.panes.get_mut(&pane_id).unwrap();
+            let _ = pane.pty.read(&mut buf);
+            if pane.pty.has_foreground_job() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the foreground job never started");
+    }
+
+    #[test]
+    fn closing_a_tab_with_a_running_command_asks_first_and_cancel_keeps_it() {
+        let mut app = App::new(Config::default(), unique_config_path("close-confirm-cancel"));
+        app.new_tab();
+        start_a_foreground_job(&mut app, 1);
+
+        app.request_close_tab(1);
+
+        assert_eq!(app.pending_close, Some(app::CloseRequest::Tab(1)));
+        assert_eq!(app.tabs.len(), 2, "nothing closes until confirmed");
+
+        app.cancel_pending_close();
+        assert_eq!(app.pending_close, None);
+        assert_eq!(app.tabs.len(), 2);
+    }
+
+    #[test]
+    fn confirming_the_close_of_a_busy_tab_closes_it() {
+        let mut app = App::new(Config::default(), unique_config_path("close-confirm-yes"));
+        app.new_tab();
+        start_a_foreground_job(&mut app, 1);
+
+        app.request_close_tab(1);
+        app.confirm_pending_close();
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.pending_close, None);
+    }
+
+    #[test]
+    fn closing_an_idle_tab_does_not_ask() {
+        let mut app = App::new(Config::default(), unique_config_path("close-idle"));
+        app.new_tab();
+        std::thread::sleep(Duration::from_millis(600));
+
+        app.request_close_tab(1);
+
+        assert_eq!(app.pending_close, None);
+        assert_eq!(app.tabs.len(), 1);
+    }
+
     #[test]
     fn duplicate_tab_opens_one_more_tab_and_focuses_it() {
         let mut app = App::new(Config::default(), unique_config_path("tab-dup"));
