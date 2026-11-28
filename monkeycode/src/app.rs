@@ -251,6 +251,10 @@ impl App {
                 self.open_agent_worktrees();
                 return;
             }
+            MenuAction::AskClaude => {
+                self.ask_claude();
+                return;
+            }
             MenuAction::Preferences => {
                 self.open_preferences();
                 return;
@@ -338,6 +342,7 @@ impl App {
             | MenuAction::ClosePane
             | MenuAction::NewTab
             | MenuAction::NewAgentWorktree
+            | MenuAction::AskClaude
             | MenuAction::Preferences
             | MenuAction::ToggleBroadcastGroupMember
             | MenuAction::RenameTab

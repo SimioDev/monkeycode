@@ -11,6 +11,7 @@ pub(crate) enum MenuAction {
     ClosePane,
     NewTab,
     NewAgentWorktree,
+    AskClaude,
     Preferences,
     ToggleBroadcastGroupMember,
     RenameTab,
@@ -33,6 +34,7 @@ impl MenuAction {
             MenuAction::ClosePane => "Close Pane",
             MenuAction::NewTab => "New Tab",
             MenuAction::NewAgentWorktree => "New Agent Worktree…",
+            MenuAction::AskClaude => "Ask Claude",
             MenuAction::Preferences => "Preferences",
             MenuAction::ToggleBroadcastGroupMember => "Toggle Broadcast Group Membership",
             MenuAction::RenameTab => "Rename Tab",
@@ -66,6 +68,7 @@ pub(crate) fn context_menu_actions(has_selection: bool) -> Vec<MenuAction> {
     actions.push(MenuAction::ClosePane);
     actions.push(MenuAction::NewTab);
     actions.push(MenuAction::NewAgentWorktree);
+    actions.push(MenuAction::AskClaude);
     actions.push(MenuAction::Preferences);
     actions
 }
@@ -416,6 +419,7 @@ mod context_menu_tests {
                 MenuAction::ClosePane,
                 MenuAction::NewTab,
                 MenuAction::NewAgentWorktree,
+                MenuAction::AskClaude,
                 MenuAction::Preferences,
             ]
         );
@@ -433,6 +437,7 @@ mod context_menu_tests {
                 MenuAction::ClosePane,
                 MenuAction::NewTab,
                 MenuAction::NewAgentWorktree,
+                MenuAction::AskClaude,
                 MenuAction::Preferences,
             ]
         );
