@@ -554,6 +554,15 @@ impl ApplicationHandler for App {
                         KeyAction::MoveTabRight => self.move_active_tab(1),
                         KeyAction::ClearScrollback => self.clear_focused_scrollback(),
                         KeyAction::SelectAll => self.select_all_in_focused(),
+                        KeyAction::ZoomIn => {
+                            self.zoom_focused_pane_by(1.0);
+                        }
+                        KeyAction::ZoomOut => {
+                            self.zoom_focused_pane_by(-1.0);
+                        }
+                        KeyAction::ZoomReset => {
+                            self.reset_focused_pane_zoom();
+                        }
                     }
                     return;
                 }

@@ -26,10 +26,13 @@ pub enum KeyAction {
     MoveTabRight,
     ClearScrollback,
     SelectAll,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 18] = [
+    pub const ALL: [KeyAction; 21] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -48,6 +51,9 @@ impl KeyAction {
         KeyAction::MoveTabRight,
         KeyAction::ClearScrollback,
         KeyAction::SelectAll,
+        KeyAction::ZoomIn,
+        KeyAction::ZoomOut,
+        KeyAction::ZoomReset,
     ];
 
     pub fn label(self) -> &'static str {
@@ -70,6 +76,9 @@ impl KeyAction {
             KeyAction::MoveTabRight => "Move tab right",
             KeyAction::ClearScrollback => "Clear scrollback",
             KeyAction::SelectAll => "Select all",
+            KeyAction::ZoomIn => "Zoom in (focused pane)",
+            KeyAction::ZoomOut => "Zoom out (focused pane)",
+            KeyAction::ZoomReset => "Reset zoom (focused pane)",
         }
     }
 
@@ -93,6 +102,9 @@ impl KeyAction {
             KeyAction::MoveTabRight => "move_tab_right",
             KeyAction::ClearScrollback => "clear_scrollback",
             KeyAction::SelectAll => "select_all",
+            KeyAction::ZoomIn => "zoom_in",
+            KeyAction::ZoomOut => "zoom_out",
+            KeyAction::ZoomReset => "zoom_reset",
         }
     }
 
@@ -217,6 +229,9 @@ impl Default for Keybindings {
                 (KeyAction::MoveTabRight, KeyCombo::new(true, true, "pagedown")),
                 (KeyAction::ClearScrollback, KeyCombo::new(true, true, "k")),
                 (KeyAction::SelectAll, KeyCombo::new(true, true, "a")),
+                (KeyAction::ZoomIn, KeyCombo::new(true, false, "=")),
+                (KeyAction::ZoomOut, KeyCombo::new(true, false, "-")),
+                (KeyAction::ZoomReset, KeyCombo::new(true, false, "0")),
             ],
         }
     }

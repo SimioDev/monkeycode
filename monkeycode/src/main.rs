@@ -2782,6 +2782,26 @@ mod search_tests {
     }
 
     #[test]
+    fn keyboard_zoom_changes_only_the_focused_pane_and_reset_restores_the_default() {
+        let mut app = App::new(Config::default(), unique_config_path("kbd-zoom"));
+        let first = app.tabs[0].focused;
+        app.split_focused(layout::Orientation::Vertical);
+        let second = app.tabs[0].focused;
+        let default = app.config.font_size;
+
+        assert!(app.zoom_focused_pane_by(2.0));
+        assert_eq!(app.panes.get(&second).unwrap().font_size, default + 2.0);
+        assert_eq!(app.panes.get(&first).unwrap().font_size, default);
+
+        assert!(app.zoom_focused_pane_by(-1.0));
+        assert_eq!(app.panes.get(&second).unwrap().font_size, default + 1.0);
+
+        assert!(app.reset_focused_pane_zoom());
+        assert_eq!(app.panes.get(&second).unwrap().font_size, default);
+        assert!(!app.reset_focused_pane_zoom(), "resetting an unzoomed pane changes nothing");
+    }
+
+    #[test]
     fn duplicate_tab_opens_one_more_tab_and_focuses_it() {
         let mut app = App::new(Config::default(), unique_config_path("tab-dup"));
         assert_eq!(app.tabs.len(), 1);

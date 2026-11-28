@@ -1207,8 +1207,6 @@ impl App {
     }
 
     pub(crate) fn zoom_pane_font_with_wheel(&mut self, pane_id: PaneId, delta: MouseScrollDelta) -> bool {
-        let scale_factor = self.scale_factor;
-        let font_family = self.config.font_family.clone();
         let Some(pane) = self.panes.get_mut(&pane_id) else {
             return false;
         };
@@ -1217,6 +1215,32 @@ impl App {
             return false;
         }
         let new_size = monkeycode_config::clamp_font_size(pane.font_size + points as f32);
+        self.set_pane_font_size(pane_id, new_size)
+    }
+
+    pub(crate) fn zoom_focused_pane_by(&mut self, points: f32) -> bool {
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return false;
+        };
+        let Some(current) = self.panes.get(&pane_id).map(|pane| pane.font_size) else {
+            return false;
+        };
+        self.set_pane_font_size(pane_id, monkeycode_config::clamp_font_size(current + points))
+    }
+
+    pub(crate) fn reset_focused_pane_zoom(&mut self) -> bool {
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return false;
+        };
+        self.set_pane_font_size(pane_id, self.config.font_size)
+    }
+
+    fn set_pane_font_size(&mut self, pane_id: PaneId, new_size: f32) -> bool {
+        let scale_factor = self.scale_factor;
+        let font_family = self.config.font_family.clone();
+        let Some(pane) = self.panes.get_mut(&pane_id) else {
+            return false;
+        };
         if new_size == pane.font_size {
             return false;
         }
@@ -1233,6 +1257,7 @@ impl App {
                 Self::relayout_pane_rect(pane, rect);
             }
         }
+        self.layout_dirty = true;
         true
     }
 
