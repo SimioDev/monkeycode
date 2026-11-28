@@ -111,19 +111,22 @@ impl ApplicationHandler for App {
             }
         }
         if self.claude_open {
+            let mut consumed = false;
             if let Some(window) = self.window
                 && let Some(renderer) = self.renderer.as_mut()
             {
-                renderer.egui_on_window_event(window, &event);
+                consumed = renderer.egui_on_window_event(window, &event);
             }
             self.claude_dirty = true;
-            match event {
-                WindowEvent::CloseRequested
-                | WindowEvent::Resized(_)
-                | WindowEvent::RedrawRequested
-                | WindowEvent::ScaleFactorChanged { .. }
-                | WindowEvent::ModifiersChanged(_) => {}
-                _ => return,
+            if let WindowEvent::KeyboardInput { event: key_event, .. } = &event
+                && key_event.state == ElementState::Pressed
+                && matches!(key_event.logical_key, Key::Named(NamedKey::Escape))
+            {
+                self.close_claude_panel();
+                return;
+            }
+            if consumed {
+                return;
             }
         }
         if self.tab_rename_open {
