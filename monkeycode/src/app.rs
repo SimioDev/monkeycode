@@ -6,6 +6,7 @@ const AUTOSCROLL_LINES_PER_SEC: f64 = 20.0;
 pub(crate) enum CloseRequest {
     Tab(usize),
     Pane(PaneId),
+    Window,
 }
 
 pub(crate) fn broadcast_title_suffix(mode: BroadcastMode) -> &'static str {
@@ -95,6 +96,7 @@ pub(crate) struct App {
     pub(crate) touch_scrolling: bool,
     pub(crate) pending_close: Option<CloseRequest>,
     pub(crate) pending_close_dirty: bool,
+    pub(crate) quit_requested: bool,
     pub(crate) touch_pinch_accumulator: f64,
     pub(crate) touch_device_id: Option<winit::event::DeviceId>,
 }
@@ -181,6 +183,7 @@ impl App {
             touch_scrolling: false,
             pending_close: None,
             pending_close_dirty: false,
+            quit_requested: false,
             touch_pinch_accumulator: 0.0,
             touch_device_id: None,
         }
@@ -1715,6 +1718,19 @@ impl App {
         }
     }
 
+    pub(crate) fn any_tab_has_foreground_job(&self) -> bool {
+        (0..self.tabs.len()).any(|index| self.tab_has_foreground_job(index))
+    }
+
+    pub(crate) fn request_quit(&mut self) {
+        if self.any_tab_has_foreground_job() {
+            self.pending_close = Some(CloseRequest::Window);
+            self.pending_close_dirty = true;
+        } else {
+            self.quit_requested = true;
+        }
+    }
+
     pub(crate) fn request_close_focused_pane(&mut self, event_loop: &ActiveEventLoop) {
         let Some(focused) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
             return;
@@ -1734,6 +1750,7 @@ impl App {
         self.pending_close_dirty = true;
         match request {
             CloseRequest::Tab(index) => self.close_tab(index),
+            CloseRequest::Window => self.quit_requested = true,
             CloseRequest::Pane(pane_id) => {
                 self.close_pane(pane_id);
                 if !self.tabs.is_empty() {
@@ -1758,6 +1775,7 @@ impl App {
         let message = match request {
             CloseRequest::Tab(_) => "A command is still running in this tab. Close it anyway?",
             CloseRequest::Pane(_) => "A command is still running in this pane. Close it anyway?",
+            CloseRequest::Window => "Commands are still running in this window. Quit anyway?",
         };
         let mut confirm = false;
         let mut cancel = false;

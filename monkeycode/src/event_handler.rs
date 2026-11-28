@@ -127,7 +127,7 @@ impl ApplicationHandler for App {
             }
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.request_quit(),
             WindowEvent::Resized(size) => self.handle_resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -644,6 +644,10 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.drain_control_requests();
+        if self.quit_requested {
+            event_loop.exit();
+            return;
+        }
         // Pump the PTY even when no window event arrived this tick, so
         // shell output shows up continuously rather than only on input.
         let pty_dirty = self.pump_pty();

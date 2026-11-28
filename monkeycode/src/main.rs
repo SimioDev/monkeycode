@@ -2847,6 +2847,30 @@ mod search_tests {
     }
 
     #[test]
+    fn quitting_with_a_running_command_asks_and_confirming_requests_the_exit() {
+        let mut app = App::new(Config::default(), unique_config_path("quit-confirm"));
+        start_a_foreground_job(&mut app, 0);
+
+        app.request_quit();
+        assert_eq!(app.pending_close, Some(app::CloseRequest::Window));
+        assert!(!app.quit_requested);
+
+        app.confirm_pending_close();
+        assert!(app.quit_requested);
+    }
+
+    #[test]
+    fn quitting_an_idle_window_exits_without_asking() {
+        let mut app = App::new(Config::default(), unique_config_path("quit-idle"));
+        std::thread::sleep(Duration::from_millis(600));
+
+        app.request_quit();
+
+        assert_eq!(app.pending_close, None);
+        assert!(app.quit_requested);
+    }
+
+    #[test]
     fn closing_an_idle_tab_does_not_ask() {
         let mut app = App::new(Config::default(), unique_config_path("close-idle"));
         app.new_tab();
