@@ -6,6 +6,7 @@ members = [
     "monkeycode_renderer",
     "monkeycode_config",
     "monkeycode_panel",
+    "monkeycode_plugin",
     "monkeycode",
 ]
 
