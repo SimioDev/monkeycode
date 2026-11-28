@@ -1,4 +1,8 @@
-# MonkeyCode
+<p align="center">
+  <img src="assets/logo.png" alt="MonkeyCode logo" width="180">
+</p>
+
+<h1 align="center">MonkeyCode</h1>
 
 GPU-accelerated terminal emulator for Linux/GNOME/Wayland, built in Rust on top of `alacritty_terminal`, `wgpu` and `glyphon`.
 
