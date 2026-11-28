@@ -417,4 +417,20 @@ mod tests {
         fs::write(store.root().join("broken/plugin.toml"), "garbage").unwrap();
         assert!(store.list().is_empty());
     }
+
+    #[test]
+    fn every_bundled_example_plugin_is_valid_and_installable() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/plugins");
+        let tmp = tempdir().unwrap();
+        let store = Store::new(tmp.path().join("plugins"));
+        let mut count = 0;
+        for entry in fs::read_dir(&examples).unwrap().flatten() {
+            if entry.path().is_dir() {
+                store.install_from_dir(&entry.path()).unwrap_or_else(|err| panic!("{:?}: {err}", entry.path()));
+                count += 1;
+            }
+        }
+        assert!(count >= 2);
+        assert_eq!(store.list().len(), count);
+    }
 }
