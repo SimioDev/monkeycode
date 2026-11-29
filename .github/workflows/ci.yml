@@ -24,4 +24,4 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --workspace --exclude monkeycode_renderer
+        run: cargo test --workspace --exclude monkeyshell_renderer

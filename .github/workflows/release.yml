@@ -19,14 +19,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release -p monkeycode
+        run: cargo build --release -p monkeyshell
       - name: Package
         run: |
-          NAME="monkeycode-${GITHUB_REF_NAME}-x86_64-linux"
+          NAME="monkeyshell-${GITHUB_REF_NAME}-x86_64-linux"
           mkdir -p "dist/$NAME/assets"
-          cp target/release/monkeycode "dist/$NAME/monkeycode"
+          cp target/release/monkeyshell "dist/$NAME/monkeyshell"
           cp -r assets/icons "dist/$NAME/assets/icons"
-          cp assets/monkeycode.desktop install.sh LICENSE-MIT LICENSE-APACHE README.md "dist/$NAME/"
+          cp assets/monkeyshell.desktop install.sh LICENSE-MIT LICENSE-APACHE README.md "dist/$NAME/"
           tar -C dist -czf "$NAME.tar.gz" "$NAME"
           sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
       - name: Publish
@@ -34,5 +34,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            monkeycode-*.tar.gz
-            monkeycode-*.tar.gz.sha256
+            monkeyshell-*.tar.gz
+            monkeyshell-*.tar.gz.sha256

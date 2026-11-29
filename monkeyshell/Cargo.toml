@@ -1,0 +1,28 @@
+[package]
+name = "monkeyshell"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+monkeyshell_vt = { path = "../monkeyshell_vt" }
+monkeyshell_pty = { path = "../monkeyshell_pty" }
+monkeyshell_config = { path = "../monkeyshell_config" }
+monkeyshell_renderer = { path = "../monkeyshell_renderer" }
+monkeyshell_panel = { path = "../monkeyshell_panel" }
+monkeyshell_plugin = { path = "../monkeyshell_plugin" }
+winit = "0.30.13"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+egui = { version = "0.37.0", features = ["default_fonts"] }
+nix = { version = "0.31", default-features = false, features = ["socket", "user"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+toml = "0.8"
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "pty_vt_latency"
+harness = false

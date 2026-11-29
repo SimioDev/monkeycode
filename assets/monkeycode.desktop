@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=MonkeyCode
-Comment=GPU-accelerated terminal emulator
-Exec=monkeycode
-Icon=monkeycode
-Terminal=false
-Categories=System;TerminalEmulator;
-StartupWMClass=monkeycode

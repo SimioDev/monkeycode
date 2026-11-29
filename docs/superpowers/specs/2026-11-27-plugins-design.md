@@ -1,8 +1,8 @@
-# MonkeyCode plugins, v1
+# MonkeyShell plugins, v1
 
 ## Intent
 
-Anyone should be able to add a feature to MonkeyCode, package it, share it, and have someone else import it from inside the terminal, review what it can do, turn it on or off, and export it again. Everything is managed from Preferences, Plugins. Importing and exporting is the point: the plugin ecosystem is how a community grows around the project.
+Anyone should be able to add a feature to MonkeyShell, package it, share it, and have someone else import it from inside the terminal, review what it can do, turn it on or off, and export it again. Everything is managed from Preferences, Plugins. Importing and exporting is the point: the plugin ecosystem is how a community grows around the project.
 
 ## Goals
 
@@ -51,11 +51,11 @@ shortcut = "ctrl+shift+e"
 - `id`: lowercase letters, digits and `-`, 1 to 40 chars. Unique per installed plugin.
 - `permissions`: any of `read_selection`, `read_last_block`, `read_screen`, `write_clipboard`, `paste_to_pane`. An action may only use an input or output its plugin declared.
 - `input`: `none`, `selection`, `last_block`, `screen`. `output`: `panel`, `clipboard`, `paste`, `none`.
-- `command`: argv, first element resolved relative to the plugin folder, no shell. Working directory is the plugin folder. The input text arrives on stdin and in the env var `MONKEYCODE_INPUT_KIND`.
+- `command`: argv, first element resolved relative to the plugin folder, no shell. Working directory is the plugin folder. The input text arrives on stdin and in the env var `MONKEYSHELL_INPUT_KIND`.
 
 ## Storage
 
-`~/.config/monkeycode/plugins/<id>/` holds the plugin. `~/.config/monkeycode/plugins/state.toml` holds which ones are enabled and which permissions were confirmed (with the manifest hash, so a changed plugin must be reconfirmed).
+`~/.config/monkeyshell/plugins/<id>/` holds the plugin. `~/.config/monkeyshell/plugins/state.toml` holds which ones are enabled and which permissions were confirmed (with the manifest hash, so a changed plugin must be reconfirmed).
 
 ## Archive format
 
@@ -63,9 +63,9 @@ shortcut = "ctrl+shift+e"
 
 ## Shape of the code
 
-- New crate `monkeycode_plugin`: manifest parsing and validation, install from folder or archive, export, remove, enabled and confirmed state. No UI, no process spawning, fully unit tested.
-- `monkeycode_panel` gains a generic command runner (argv, stdin, cwd, env) next to the Claude runner, with the same streaming and cancellation.
-- `monkeycode` wires it: loads plugins at startup, adds enabled actions to the context menu and shortcuts, a confirmation window on import, the Plugins page in Preferences, drag and drop of `.mcplugin` files, and routes an action's output to the panel, clipboard or pane.
+- New crate `monkeyshell_plugin`: manifest parsing and validation, install from folder or archive, export, remove, enabled and confirmed state. No UI, no process spawning, fully unit tested.
+- `monkeyshell_panel` gains a generic command runner (argv, stdin, cwd, env) next to the Claude runner, with the same streaming and cancellation.
+- `monkeyshell` wires it: loads plugins at startup, adds enabled actions to the context menu and shortcuts, a confirmation window on import, the Plugins page in Preferences, drag and drop of `.mcplugin` files, and routes an action's output to the panel, clipboard or pane.
 
 ## Left to the builder
 

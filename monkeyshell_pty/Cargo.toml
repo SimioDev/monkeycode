@@ -1,0 +1,10 @@
+[package]
+name = "monkeyshell_pty"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Real shell process spawning over a Unix pseudoterminal for MonkeyShell"
+
+[dependencies]
+nix = { version = "0.31", features = ["process", "term", "signal", "fs"] }
+libc = "0.2"

@@ -1,7 +1,7 @@
 id = "explain-with-claude"
 name = "Explain selection"
 version = "1.0.0"
-author = "MonkeyCode"
+author = "MonkeyShell"
 description = "Asks the claude CLI to explain the selected text and shows the answer in a panel."
 permissions = ["read_selection"]
 

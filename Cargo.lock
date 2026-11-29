@@ -1627,19 +1627,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "monkeycode"
+name = "monkeyshell"
 version = "0.1.0"
 dependencies = [
  "arboard",
  "base64",
  "criterion",
  "egui",
- "monkeycode_config",
- "monkeycode_panel",
- "monkeycode_plugin",
- "monkeycode_pty",
- "monkeycode_renderer",
- "monkeycode_vt",
+ "monkeyshell_config",
+ "monkeyshell_panel",
+ "monkeyshell_plugin",
+ "monkeyshell_pty",
+ "monkeyshell_renderer",
+ "monkeyshell_vt",
  "nix",
  "serde",
  "serde_json",
@@ -1648,23 +1648,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "monkeycode_config"
+name = "monkeyshell_config"
 version = "0.1.0"
 dependencies = [
- "monkeycode_vt",
+ "monkeyshell_vt",
  "serde",
  "toml",
 ]
 
 [[package]]
-name = "monkeycode_panel"
+name = "monkeyshell_panel"
 version = "0.1.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
-name = "monkeycode_plugin"
+name = "monkeyshell_plugin"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1675,7 +1675,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "monkeycode_pty"
+name = "monkeyshell_pty"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -1683,7 +1683,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "monkeycode_renderer"
+name = "monkeyshell_renderer"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -1691,8 +1691,8 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "glyphon",
- "monkeycode_config",
- "monkeycode_vt",
+ "monkeyshell_config",
+ "monkeyshell_vt",
  "pollster",
  "ttf-parser",
  "wgpu",
@@ -1700,7 +1700,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "monkeycode_vt"
+name = "monkeyshell_vt"
 version = "0.1.0"
 dependencies = [
  "base64",

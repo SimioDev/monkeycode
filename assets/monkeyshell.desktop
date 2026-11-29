@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MonkeyShell
+Comment=GPU-accelerated terminal emulator
+Exec=monkeyshell
+Icon=monkeyshell
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupWMClass=monkeyshell

@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-    "monkeycode_vt",
-    "monkeycode_pty",
-    "monkeycode_renderer",
-    "monkeycode_config",
-    "monkeycode_panel",
-    "monkeycode_plugin",
-    "monkeycode",
+    "monkeyshell_vt",
+    "monkeyshell_pty",
+    "monkeyshell_renderer",
+    "monkeyshell_config",
+    "monkeyshell_panel",
+    "monkeyshell_plugin",
+    "monkeyshell",
 ]
 
 # Dev builds of this workspace's own crates stay unoptimized (fast
