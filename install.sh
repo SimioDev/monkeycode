@@ -17,7 +17,7 @@ if [[ "${XDG_SESSION_TYPE:-}" != "wayland" ]]; then
 fi
 
 PREBUILT="$REPO_ROOT/monkeyshell"
-if [[ ! -x "$PREBUILT" ]] && ! command -v cargo >/dev/null 2>&1; then
+if [[ ! -f "$PREBUILT" ]] && ! command -v cargo >/dev/null 2>&1; then
     echo "Falta cargo/rustup. Instalalo primero: https://rustup.rs" >&2
     exit 1
 fi
@@ -27,7 +27,7 @@ if ! fc-list | grep -qi "nerd font"; then
     echo "MonkeyShell usa 'JetBrainsMono Nerd Font Mono' por defecto; instalala o cambiá font_family en la config." >&2
 fi
 
-if [[ -x "$PREBUILT" ]]; then
+if [[ -f "$PREBUILT" && -x "$PREBUILT" ]]; then
     BINARY="$PREBUILT"
 else
     echo "Compilando MonkeyShell en modo release (puede tardar varios minutos)..."
