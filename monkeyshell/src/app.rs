@@ -2797,7 +2797,7 @@ impl App {
         let selection_background = self.config.colors.selection_background;
         let clickable_urls_enabled = self.config.features.clickable_urls;
         let mut panel_cells: Vec<PanelRenderData> = Vec::with_capacity(pane_ids.len());
-        let mut title_data: Vec<(PixelRect, String, bool)> = Vec::new();
+        let mut title_data: Vec<(PixelRect, String, bool, Option<AgentStatus>)> = Vec::new();
         for pane_id in &pane_ids {
             let Some(rect) = rects.get(pane_id).copied() else {
                 continue;
@@ -2877,6 +2877,7 @@ impl App {
                     PixelRect { x: rect.x, y: rect.y, width: rect.width, height: title_height.min(rect.height) },
                     pane_titles::pane_title_text(pane),
                     focused,
+                    agent_status,
                 ));
             }
             panel_cells.push((
@@ -2890,7 +2891,7 @@ impl App {
                 bell_flash,
                 external_input_flash,
                 focused,
-                agent_status,
+                if title_height > 0.0 { None } else { agent_status },
                 pane.font_size,
             ));
             pane.vt.reset_damage();
@@ -2971,13 +2972,14 @@ impl App {
 
         let title_views: Vec<monkeyshell_renderer::PaneTitleView<'_>> = title_data
             .iter()
-            .map(|(rect, text, focused)| monkeyshell_renderer::PaneTitleView {
+            .map(|(rect, text, focused, status)| monkeyshell_renderer::PaneTitleView {
                 x: rect.x,
                 y: rect.y,
                 width: rect.width,
                 height: rect.height,
                 text: text.as_str(),
                 focused: *focused,
+                status: *status,
             })
             .collect();
         let needs_retry = renderer.render(&panels, Some(tab_bar_view), &title_views, context_menu_view, egui_output);

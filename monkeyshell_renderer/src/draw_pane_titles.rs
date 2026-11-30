@@ -86,11 +86,29 @@ impl<'window> Renderer<'window> {
 
             let text_top = title.y + (title.height - cell_height).max(0.0) / 2.0;
             let pen_baseline = text_top + baseline;
-            let available = (title.width - text_padding - close_width).max(0.0);
+            let mut label_x = title.x + text_padding;
+            if let Some(status) = title.status {
+                let dot = (title.height * 0.4).max(4.0);
+                let (offset, size) = Self::pixel_rect_to_ndc(
+                    label_x,
+                    title.y + (title.height - dot) / 2.0,
+                    dot,
+                    dot,
+                    surface_width,
+                    surface_height,
+                );
+                bg.push(QuadInstance {
+                    ndc_offset: offset,
+                    ndc_size: size,
+                    color: Self::rgb_to_color(agent_status_color(status), 1.0, premultiplied_alpha),
+                });
+                label_x += dot + cell_width * 0.5;
+            }
+            let available = (title.width - (label_x - title.x) - close_width).max(0.0);
             let fitted = fit_title(title.text, (available / cell_width).floor() as usize);
             let close_x = title.x + title.width - close_width + (close_width - cell_width) / 2.0;
 
-            let runs = [(fitted.as_str(), title.x + text_padding), ("×", close_x)];
+            let runs = [(fitted.as_str(), label_x), ("×", close_x)];
             for (text, start_x) in runs {
                 let mut pen_x = start_x;
                 for c in text.chars() {
@@ -156,7 +174,7 @@ mod tests {
     }
 
     fn title(text: &str, focused: bool, width: f32) -> PaneTitleView<'_> {
-        PaneTitleView { x: 0.0, y: 40.0, width, height: 26.0, text, focused }
+        PaneTitleView { x: 0.0, y: 40.0, width, height: 26.0, text, focused, status: None }
     }
 
     #[test]
@@ -197,6 +215,26 @@ mod tests {
         assert!(!label_glyphs.is_empty());
         let rightmost = label_glyphs.iter().map(|glyph| glyph.left + glyph.width).fold(0.0f32, f32::max);
         assert!(rightmost <= close_left + 1.0, "{rightmost} vs {close_left}");
+    }
+
+    #[test]
+    fn an_agent_status_adds_a_colored_dot_and_pushes_the_label_right() {
+        let plain = title("zsh", true, 300.0);
+        let with_status = PaneTitleView { status: Some(monkeyshell_vt::AgentStatus::Working), ..title("zsh", true, 300.0) };
+        let (plain_bg, plain_glyphs) = render(&[plain]);
+        let (status_bg, status_glyphs) = render(&[with_status]);
+        assert_eq!(status_bg.len(), plain_bg.len() + 1);
+        assert!(status_glyphs[0].left > plain_glyphs[0].left);
+        assert_eq!(status_glyphs.len(), plain_glyphs.len());
+    }
+
+    #[test]
+    fn different_agent_statuses_use_different_dot_colors() {
+        let working = PaneTitleView { status: Some(monkeyshell_vt::AgentStatus::Working), ..title("a", false, 300.0) };
+        let blocked = PaneTitleView { status: Some(monkeyshell_vt::AgentStatus::Blocked), ..title("a", false, 300.0) };
+        let (a, _) = render(&[working]);
+        let (b, _) = render(&[blocked]);
+        assert_ne!(a[3].color, b[3].color);
     }
 
     #[test]

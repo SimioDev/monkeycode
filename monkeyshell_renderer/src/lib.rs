@@ -88,6 +88,7 @@ pub struct PaneTitleView<'a> {
     pub height: f32,
     pub text: &'a str,
     pub focused: bool,
+    pub status: Option<monkeyshell_vt::AgentStatus>,
 }
 
 pub struct TabBarView<'a> {
