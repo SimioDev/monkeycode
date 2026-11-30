@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "monkeyshell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "base64",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "monkeyshell_config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "monkeyshell_vt",
  "serde",
@@ -1658,14 +1658,14 @@ dependencies = [
 
 [[package]]
 name = "monkeyshell_panel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "monkeyshell_plugin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "sha2",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "monkeyshell_pty"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "nix",
@@ -1684,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "monkeyshell_renderer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "egui",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "monkeyshell_vt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "bitflags 2.13.2",
