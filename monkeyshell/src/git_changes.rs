@@ -331,6 +331,8 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration, max_bytes: usize) -> Re
     let mut child = Command::new("git")
         .arg("--no-pager")
         .arg("--literal-pathspecs")
+        .arg("-c")
+        .arg("core.fsmonitor=false")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -417,7 +419,7 @@ fn is_safe_relative(path: &str) -> bool {
 }
 
 fn git_diff_section(root: &Path, cached: bool, pathspecs: &[&str]) -> Result<(String, bool), ChangesError> {
-    let mut args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff", "-M"];
+    let mut args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
     if cached {
         args.push("--cached");
     }
@@ -909,6 +911,33 @@ mod tests {
 
     fn find<'a>(snapshot: &'a StatusSnapshot, path: &str) -> &'a FileChange {
         snapshot.files.iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path} missing from {:?}", snapshot.files))
+    }
+
+    #[test]
+    fn reading_a_repo_never_runs_the_fsmonitor_or_textconv_commands_its_config_names() {
+        if !git_available() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = init_repo("hostile");
+        let marker = dir.join("MARKER_RAN");
+        let hook = dir.join("hook.sh");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&dir, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        git(&dir, &["config", "diff.evil.textconv", hook.to_str().unwrap()]);
+        std::fs::write(dir.join(".gitattributes"), "*.txt diff=evil\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        let _ = std::fs::remove_file(&marker);
+
+        let snapshot = load_status(Some(&dir)).unwrap();
+        let change = find(&snapshot, "a.txt").clone();
+        let _ = load_diff(&snapshot.root, &change).unwrap();
+
+        assert!(!marker.exists(), "the repository config was allowed to run a command");
     }
 
     #[test]
