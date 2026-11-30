@@ -30,10 +30,11 @@ pub enum KeyAction {
     ZoomOut,
     ZoomReset,
     AskClaude,
+    OpenPalette,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 22] = [
+    pub const ALL: [KeyAction; 23] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -56,6 +57,7 @@ impl KeyAction {
         KeyAction::ZoomOut,
         KeyAction::ZoomReset,
         KeyAction::AskClaude,
+        KeyAction::OpenPalette,
     ];
 
     pub fn label(self) -> &'static str {
@@ -82,6 +84,7 @@ impl KeyAction {
             KeyAction::ZoomOut => "Zoom out (focused pane)",
             KeyAction::ZoomReset => "Reset zoom (focused pane)",
             KeyAction::AskClaude => "Ask Claude about the last command",
+            KeyAction::OpenPalette => "Command palette",
         }
     }
 
@@ -109,6 +112,7 @@ impl KeyAction {
             KeyAction::ZoomOut => "zoom_out",
             KeyAction::ZoomReset => "zoom_reset",
             KeyAction::AskClaude => "ask_claude",
+            KeyAction::OpenPalette => "open_palette",
         }
     }
 
@@ -237,6 +241,7 @@ impl Default for Keybindings {
                 (KeyAction::ZoomOut, KeyCombo::new(true, false, "-")),
                 (KeyAction::ZoomReset, KeyCombo::new(true, false, "0")),
                 (KeyAction::AskClaude, KeyCombo::new(true, true, "y")),
+                (KeyAction::OpenPalette, KeyCombo::new(true, true, "space")),
             ],
         }
     }
@@ -819,6 +824,18 @@ mod keybindings_tests {
         assert!(combo.shift);
         assert_eq!(combo.key, "f");
         assert_eq!(defaults.action_for(combo), Some(KeyAction::OpenSearch));
+    }
+
+    #[test]
+    fn open_palette_defaults_to_ctrl_shift_space_and_does_not_collide_with_any_other_default() {
+        let defaults = Keybindings::default();
+        let combo = defaults.get(KeyAction::OpenPalette);
+        assert!(combo.ctrl);
+        assert!(combo.shift);
+        assert_eq!(combo.key, "space");
+        assert_eq!(defaults.action_for(combo), Some(KeyAction::OpenPalette));
+        assert_eq!(KeyCombo::parse("ctrl+shift+space").as_ref(), Some(combo));
+        assert_eq!(KeyAction::from_config_key("open_palette"), Some(KeyAction::OpenPalette));
     }
 
     #[test]

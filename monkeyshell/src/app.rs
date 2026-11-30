@@ -102,6 +102,13 @@ pub(crate) struct App {
     pub(crate) search_dirty: bool,
     pub(crate) search_query: String,
     pub(crate) search_request_focus: bool,
+    pub(crate) palette_open: bool,
+    pub(crate) palette_dirty: bool,
+    pub(crate) palette_query: String,
+    pub(crate) palette_selected: usize,
+    pub(crate) palette_request_focus: bool,
+    pub(crate) palette_entries: Vec<PaletteEntry>,
+    pub(crate) palette_pending_action: Option<KeyAction>,
     pub(crate) keybinding_capture: Option<KeyAction>,
     pub(crate) keybinding_last_swap: Option<(KeyAction, KeyAction)>,
     pub(crate) layout_name_input: String,
@@ -202,6 +209,13 @@ impl App {
             search_dirty: false,
             search_query: String::new(),
             search_request_focus: false,
+            palette_open: false,
+            palette_dirty: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            palette_request_focus: false,
+            palette_entries: Vec::new(),
+            palette_pending_action: None,
             keybinding_capture: None,
             keybinding_last_swap: None,
             layout_name_input: String::new(),
@@ -1975,6 +1989,202 @@ impl App {
         }
     }
 
+    pub(crate) fn perform_key_action(&mut self, event_loop: &ActiveEventLoop, action: KeyAction) {
+        match action {
+            KeyAction::ClosePane => self.request_close_focused_pane(event_loop),
+            other => self.perform_key_action_without_loop(other),
+        }
+    }
+
+    pub(crate) fn perform_key_action_without_loop(&mut self, action: KeyAction) {
+        let Some(pane_id) = self.tabs.get(self.active_tab).map(|tab| tab.focused) else {
+            return;
+        };
+        if !self.panes.contains_key(&pane_id) {
+            return;
+        }
+        match action {
+            KeyAction::CopySelection => {
+                if let Some(pane) = self.panes.get(&pane_id)
+                    && let Some(text) = pane.vt.selected_text().filter(|t| !t.is_empty())
+                {
+                    copy_to_clipboard(&mut self.clipboard, &text);
+                }
+            }
+            KeyAction::PasteClipboard => {
+                if let Some(text) = read_clipboard(&mut self.clipboard)
+                    && let Some(pane) = self.panes.get_mut(&pane_id)
+                {
+                    if pane.vt.has_selection() {
+                        pane.vt.clear_selection();
+                        self.selection_dirty = true;
+                    }
+                    if pane.vt.is_scrolled_back() {
+                        pane.vt.scroll(Scroll::Bottom);
+                        self.scroll_dirty = true;
+                    }
+                    let payload = paste_payload(pane.vt.bracketed_paste_active(), &text);
+                    pane.queue_write(&payload);
+                }
+            }
+            KeyAction::ClosePane => {}
+            KeyAction::OpenPreferences => self.open_preferences(),
+            KeyAction::SplitVertical => self.split_focused(layout::Orientation::Vertical),
+            KeyAction::SplitHorizontal => self.split_focused(layout::Orientation::Horizontal),
+            KeyAction::ToggleZoom => self.toggle_zoom_focused(),
+            KeyAction::NewTab => self.new_tab(),
+            KeyAction::ToggleBroadcast => self.cycle_broadcast_mode(),
+            KeyAction::ToggleBroadcastGroupMember => self.toggle_broadcast_group_member(pane_id),
+            KeyAction::OpenSearch => self.open_search(),
+            KeyAction::NextTab => self.switch_tab_relative(1),
+            KeyAction::PrevTab => self.switch_tab_relative(-1),
+            KeyAction::RenameTab => self.rename_active_tab(),
+            KeyAction::MoveTabLeft => self.move_active_tab(-1),
+            KeyAction::MoveTabRight => self.move_active_tab(1),
+            KeyAction::ClearScrollback => self.clear_focused_scrollback(),
+            KeyAction::SelectAll => self.select_all_in_focused(),
+            KeyAction::ZoomIn => {
+                self.zoom_focused_pane_by(1.0);
+            }
+            KeyAction::ZoomOut => {
+                self.zoom_focused_pane_by(-1.0);
+            }
+            KeyAction::ZoomReset => {
+                self.reset_focused_pane_zoom();
+            }
+            KeyAction::AskClaude => self.ask_claude(),
+            KeyAction::OpenPalette => self.open_palette(),
+        }
+    }
+
+    pub(crate) fn update_palette_panel(&mut self) -> Option<egui::FullOutput> {
+        if !self.palette_open {
+            return None;
+        }
+        let window = self.window?;
+        let renderer = self.renderer.as_mut()?;
+
+        let raw_input = renderer.egui_take_input(window);
+        let ctx = renderer.egui_context();
+
+        let mut query = self.palette_query.clone();
+        let request_focus = self.palette_request_focus;
+        let entries = &self.palette_entries;
+        let mut matches = palette::filter_entries(entries, &query);
+        let mut selected = self.palette_selected.min(matches.len().saturating_sub(1));
+        let mut should_close = false;
+        let mut chosen: Option<usize> = None;
+        let mut moved = false;
+
+        let full_output = ctx.run_pass(raw_input, |ctx| {
+            ctx.input(|input| {
+                if input.key_pressed(egui::Key::Escape) {
+                    should_close = true;
+                }
+                if input.key_pressed(egui::Key::ArrowDown) && !matches.is_empty() {
+                    selected = (selected + 1).min(matches.len() - 1);
+                    moved = true;
+                }
+                if input.key_pressed(egui::Key::ArrowUp) {
+                    selected = selected.saturating_sub(1);
+                    moved = true;
+                }
+                if input.key_pressed(egui::Key::Enter) {
+                    chosen = matches.get(selected).copied();
+                }
+            });
+            egui::Window::new("monkeyshell-palette")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .fixed_size(egui::vec2(520.0, 0.0))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
+                .show(ctx, |ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut query)
+                            .hint_text("Type a command")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if request_focus {
+                        response.request_focus();
+                    }
+                    if query != self.palette_query {
+                        matches = palette::filter_entries(entries, &query);
+                        selected = 0;
+                    }
+                    ui.add_space(4.0);
+                    let row_height = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+                    egui::ScrollArea::vertical()
+                        .max_height(row_height * palette::VISIBLE_ROWS as f32)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if matches.is_empty() {
+                                ui.label("No matching commands");
+                            }
+                            for (row, &entry_index) in matches.iter().enumerate() {
+                                let entry = &entries[entry_index];
+                                let (rect, row_response) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), row_height),
+                                    egui::Sense::click(),
+                                );
+                                let is_selected = row == selected;
+                                if is_selected {
+                                    ui.painter().rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+                                } else if row_response.hovered() {
+                                    ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+                                }
+                                let text_color = if is_selected {
+                                    ui.visuals().selection.stroke.color
+                                } else {
+                                    ui.visuals().text_color()
+                                };
+                                let font = egui::TextStyle::Body.resolve(ui.style());
+                                ui.painter().text(
+                                    rect.left_center() + egui::vec2(8.0, 0.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    &entry.label,
+                                    font.clone(),
+                                    text_color,
+                                );
+                                if let Some(shortcut) = &entry.shortcut {
+                                    ui.painter().text(
+                                        rect.right_center() - egui::vec2(8.0, 0.0),
+                                        egui::Align2::RIGHT_CENTER,
+                                        shortcut,
+                                        font,
+                                        ui.visuals().weak_text_color(),
+                                    );
+                                }
+                                if is_selected && moved {
+                                    row_response.scroll_to_me(None);
+                                }
+                                if row_response.clicked() {
+                                    chosen = Some(entry_index);
+                                }
+                            }
+                        });
+                });
+        });
+
+        renderer.egui_handle_platform_output(window, full_output.platform_output.clone());
+
+        self.palette_request_focus = false;
+        if query != self.palette_query {
+            self.set_palette_query(&query);
+        } else {
+            self.palette_selected = selected;
+            self.clamp_palette_selection();
+        }
+        if let Some(index) = chosen {
+            self.execute_palette_entry(index);
+        } else if should_close {
+            self.close_palette();
+        } else {
+            self.palette_dirty = true;
+        }
+        Some(full_output)
+    }
+
     pub(crate) fn ask_claude(&mut self) {
         let Some(pane) = self.tabs.get(self.active_tab).and_then(|tab| self.panes.get(&tab.focused)) else {
             return;
@@ -2766,6 +2976,8 @@ impl App {
             self.update_preferences_panel()
         } else if self.search_open {
             self.update_search_panel()
+        } else if self.palette_open {
+            self.update_palette_panel()
         } else if self.tab_rename_open {
             self.update_tab_rename_panel()
         } else if self.pending_close.is_some() {

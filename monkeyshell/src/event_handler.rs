@@ -94,6 +94,22 @@ impl ApplicationHandler for App {
                 _ => return,
             }
         }
+        if self.palette_open {
+            if let Some(window) = self.window
+                && let Some(renderer) = self.renderer.as_mut()
+            {
+                renderer.egui_on_window_event(window, &event);
+            }
+            self.palette_dirty = true;
+            match event {
+                WindowEvent::CloseRequested
+                | WindowEvent::Resized(_)
+                | WindowEvent::RedrawRequested
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ModifiersChanged(_) => {}
+                _ => return,
+            }
+        }
         if self.pending_close.is_some() {
             if let Some(window) = self.window
                 && let Some(renderer) = self.renderer.as_mut()
@@ -149,7 +165,12 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => self.request_quit(),
             WindowEvent::DroppedFile(path) => self.import_plugin(&path),
             WindowEvent::Resized(size) => self.handle_resize(size.width, size.height),
-            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::RedrawRequested => {
+                self.redraw();
+                if let Some(action) = self.palette_pending_action.take() {
+                    self.perform_key_action(event_loop, action);
+                }
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
                 let (x, y) = self.mouse_pos;
@@ -598,57 +619,7 @@ impl ApplicationHandler for App {
                 if let Some(combo) = key_combo_from_event(self.modifiers, &event.logical_key)
                     && let Some(action) = self.config.keybindings.action_for(&combo)
                 {
-                    match action {
-                        KeyAction::CopySelection => {
-                            if let Some(text) = pane.vt.selected_text().filter(|t| !t.is_empty()) {
-                                copy_to_clipboard(&mut self.clipboard, &text);
-                            }
-                        }
-                        KeyAction::PasteClipboard => {
-                            if let Some(text) = read_clipboard(&mut self.clipboard) {
-                                if pane.vt.has_selection() {
-                                    pane.vt.clear_selection();
-                                    self.selection_dirty = true;
-                                }
-                                if pane.vt.is_scrolled_back() {
-                                    pane.vt.scroll(Scroll::Bottom);
-                                    self.scroll_dirty = true;
-                                }
-                                let payload = paste_payload(pane.vt.bracketed_paste_active(), &text);
-                                pane.queue_write(&payload);
-                            }
-                        }
-                        KeyAction::ClosePane => self.request_close_focused_pane(event_loop),
-                        KeyAction::OpenPreferences => self.open_preferences(),
-                        KeyAction::SplitVertical => self.split_focused(layout::Orientation::Vertical),
-                        KeyAction::SplitHorizontal => {
-                            self.split_focused(layout::Orientation::Horizontal)
-                        }
-                        KeyAction::ToggleZoom => self.toggle_zoom_focused(),
-                        KeyAction::NewTab => self.new_tab(),
-                        KeyAction::ToggleBroadcast => self.cycle_broadcast_mode(),
-                        KeyAction::ToggleBroadcastGroupMember => {
-                            self.toggle_broadcast_group_member(pane_id)
-                        }
-                        KeyAction::OpenSearch => self.open_search(),
-                        KeyAction::NextTab => self.switch_tab_relative(1),
-                        KeyAction::PrevTab => self.switch_tab_relative(-1),
-                        KeyAction::RenameTab => self.rename_active_tab(),
-                        KeyAction::MoveTabLeft => self.move_active_tab(-1),
-                        KeyAction::MoveTabRight => self.move_active_tab(1),
-                        KeyAction::ClearScrollback => self.clear_focused_scrollback(),
-                        KeyAction::SelectAll => self.select_all_in_focused(),
-                        KeyAction::ZoomIn => {
-                            self.zoom_focused_pane_by(1.0);
-                        }
-                        KeyAction::ZoomOut => {
-                            self.zoom_focused_pane_by(-1.0);
-                        }
-                        KeyAction::ZoomReset => {
-                            self.reset_focused_pane_zoom();
-                        }
-                        KeyAction::AskClaude => self.ask_claude(),
-                    }
+                    self.perform_key_action(event_loop, action);
                     return;
                 }
                 if self.modifiers.alt_key()

@@ -7,6 +7,7 @@ mod kitty_keyboard;
 mod layout;
 mod pane_arrange;
 mod pane_titles;
+mod palette;
 mod plugins;
 mod saved_layouts;
 mod session;
@@ -43,6 +44,7 @@ use context_menu::{
 use control_socket::{ControlRequest, ControlSocketServer};
 use kitty_keyboard::{KittyEventType, kitty_key_event_to_bytes};
 use layout::{PaneId, PixelRect, compute_rects, inset_rect};
+use palette::PaletteEntry;
 use session::{Pane, Tab};
 use tab_bar::{
     build_tab_bar, close_button_width, tab_bar_close_button_hit_test, tab_bar_height,
@@ -606,7 +608,7 @@ fn key_combo_from_egui_key(key: egui::Key, modifiers: egui::Modifiers) -> Option
         return None;
     }
     let name = key.name();
-    let is_rebindable_named_key = matches!(name, "PageUp" | "PageDown" | "Home" | "End");
+    let is_rebindable_named_key = matches!(name, "PageUp" | "PageDown" | "Home" | "End" | "Space");
     if name.chars().count() != 1 && !is_rebindable_named_key {
         return None;
     }
@@ -2651,6 +2653,21 @@ mod keybinding_dispatch_tests {
         );
         assert!(key_combo_from_egui_key(egui::Key::Home, ctrl).is_some());
         assert!(key_combo_from_egui_key(egui::Key::End, ctrl).is_some());
+    }
+
+    #[test]
+    fn egui_key_combo_accepts_space_so_the_palette_shortcut_is_rebindable() {
+        assert_eq!(
+            key_combo_from_egui_key(egui::Key::Space, egui::Modifiers { ctrl: true, shift: true, ..egui::Modifiers::NONE }),
+            Some(KeyCombo::new(true, true, "space"))
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_space_resolves_to_open_palette_by_default() {
+        let defaults = Config::default();
+        let combo = key_combo_from_event(CTRL_SHIFT, &Key::Named(NamedKey::Space)).unwrap();
+        assert_eq!(defaults.keybindings.action_for(&combo), Some(KeyAction::OpenPalette));
     }
 
     #[test]

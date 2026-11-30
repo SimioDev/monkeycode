@@ -90,6 +90,7 @@ Plugins add actions to the right-click menu and are managed from Preferences, Pl
 | Select all / clear scrollback | `Ctrl+Shift+A` / `Ctrl+Shift+K` |
 | Search | `Ctrl+Shift+F` |
 | Ask Claude | `Ctrl+Shift+Y` |
+| Command palette | `Ctrl+Shift+Space` |
 | Preferences | `Ctrl+Shift+P` |
 
 All of them are rebindable in Preferences.
