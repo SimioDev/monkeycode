@@ -266,7 +266,7 @@ mod tests {
         let (bg, glyphs) = render(&[with_status]);
         let close_left = 400.0 - pane_title_close_width(10.0);
         let dot_x = (bg[3].ndc_offset[0] + 1.0) / 2.0 * 800.0;
-        let last = glyphs.iter().filter(|glyph| glyph.left < close_left).next_back().unwrap();
+        let last = glyphs.iter().rfind(|glyph| glyph.left < close_left).unwrap();
         let group_middle = (dot_x + last.left + last.width) / 2.0;
         assert!((group_middle - close_left / 2.0).abs() < 8.0, "{group_middle} vs {}", close_left / 2.0);
     }
