@@ -6,6 +6,7 @@ mod event_handler;
 mod kitty_keyboard;
 mod layout;
 mod pane_arrange;
+mod pane_titles;
 mod plugins;
 mod saved_layouts;
 mod session;

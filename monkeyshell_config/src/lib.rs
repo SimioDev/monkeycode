@@ -295,6 +295,8 @@ pub struct Features {
     pub clickable_urls: bool,
     #[serde(default = "default_true")]
     pub control_socket: bool,
+    #[serde(default = "default_true")]
+    pub pane_titlebar: bool,
 }
 
 fn default_true() -> bool {
@@ -310,6 +312,7 @@ impl Default for Features {
             agent_notifications: true,
             clickable_urls: true,
             control_socket: true,
+            pane_titlebar: true,
         }
     }
 }
@@ -681,6 +684,7 @@ mod features_tests {
         assert!(features.agent_notifications);
         assert!(features.clickable_urls);
         assert!(features.control_socket);
+        assert!(features.pane_titlebar);
     }
 
     #[test]
@@ -730,6 +734,7 @@ mod features_tests {
         assert!(cfg.features.agent_notifications);
         assert!(cfg.features.clickable_urls);
         assert!(cfg.features.control_socket);
+        assert!(cfg.features.pane_titlebar);
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -746,12 +751,14 @@ mod features_tests {
         let mut config = Config::default();
         config.features.control_socket = false;
         config.features.agent_notifications = false;
+        config.features.pane_titlebar = false;
         config.save(&path).expect("save should succeed");
 
         let loaded = Config::load_or_default(&path);
         assert_eq!(loaded, config);
         assert!(!loaded.features.control_socket);
         assert!(!loaded.features.agent_notifications);
+        assert!(!loaded.features.pane_titlebar);
         assert!(loaded.features.bell_flash);
 
         std::fs::remove_dir_all(&dir).ok();

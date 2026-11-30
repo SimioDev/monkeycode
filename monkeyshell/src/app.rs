@@ -69,6 +69,7 @@ pub(crate) struct App {
     pub(crate) active_tab: usize,
     pub(crate) dragging_tab: Option<usize>,
     pub(crate) divider_drag: Option<pane_arrange::DividerDrag>,
+    pub(crate) title_drag: Option<PaneId>,
     pub(crate) divider_hover: Option<layout::Orientation>,
     pub(crate) last_tab_bar_click: Option<(Instant, f64, f64, u8)>,
     pub(crate) tab_rename_open: bool,
@@ -168,6 +169,7 @@ impl App {
             active_tab: 0,
             dragging_tab: None,
             divider_drag: None,
+            title_drag: None,
             divider_hover: None,
             last_tab_bar_click: None,
             tab_rename_open: false,
@@ -879,6 +881,7 @@ impl App {
                                     "Desktop notifications on agent status change",
                                 );
                                 ui.checkbox(&mut features.clickable_urls, "Clickable URLs (Ctrl+click)");
+                                ui.checkbox(&mut features.pane_titlebar, "Title bar on every pane");
                                 ui.add_space(8.0);
                                 ui.separator();
                                 ui.checkbox(&mut features.control_socket, "Control socket");
@@ -1487,10 +1490,11 @@ impl App {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             let rects = self.pane_rects_for_active_tab(size.width as f32, size.height as f32);
+            let title_height = self.pane_title_height();
             if let Some(&rect) = rects.get(&pane_id)
                 && let Some(pane) = self.panes.get_mut(&pane_id)
             {
-                Self::relayout_pane_rect(pane, rect);
+                Self::relayout_pane_rect(pane, rect, title_height);
             }
         }
         self.layout_dirty = true;
@@ -1590,7 +1594,8 @@ impl App {
     pub(crate) fn pane_content_rect(&self, pane_id: PaneId, width: f32, height: f32) -> Option<PixelRect> {
         let rects = self.pane_rects_for_active_tab(width, height);
         let rect = rects.get(&pane_id)?;
-        Some(inset_rect(*rect, monkeyshell_renderer::CONTENT_PADDING_PX))
+        let terminal = pane_titles::terminal_rect_below_title(*rect, self.pane_title_height());
+        Some(inset_rect(terminal, monkeyshell_renderer::CONTENT_PADDING_PX))
     }
 
     pub(crate) fn pane_content_origin(
@@ -1867,8 +1872,9 @@ impl App {
         self.handle_tab_bar_click_with_width(x, y, size.width as f32);
     }
 
-    fn relayout_pane_rect(pane: &mut Pane, rect: PixelRect) {
-        let content_rect = inset_rect(rect, monkeyshell_renderer::CONTENT_PADDING_PX);
+    fn relayout_pane_rect(pane: &mut Pane, rect: PixelRect, title_height: f32) {
+        let terminal = pane_titles::terminal_rect_below_title(rect, title_height);
+        let content_rect = inset_rect(terminal, monkeyshell_renderer::CONTENT_PADDING_PX);
         let (rows, cols) =
             size_to_grid(content_rect.width as u32, content_rect.height as u32, pane.cell_size);
         if (rows, cols) != (pane.rows, pane.cols) {
@@ -1881,9 +1887,10 @@ impl App {
 
     pub(crate) fn relayout_active_tab(&mut self, width: f32, height: f32) {
         let rects = self.pane_rects_for_active_tab(width, height);
+        let title_height = self.pane_title_height();
         for (pane_id, rect) in rects {
             if let Some(pane) = self.panes.get_mut(&pane_id) {
-                Self::relayout_pane_rect(pane, rect);
+                Self::relayout_pane_rect(pane, rect, title_height);
             }
         }
     }
@@ -2769,6 +2776,7 @@ impl App {
             None
         };
 
+        let title_height = self.pane_title_height();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -2789,6 +2797,7 @@ impl App {
         let selection_background = self.config.colors.selection_background;
         let clickable_urls_enabled = self.config.features.clickable_urls;
         let mut panel_cells: Vec<PanelRenderData> = Vec::with_capacity(pane_ids.len());
+        let mut title_data: Vec<(PixelRect, String, bool)> = Vec::new();
         for pane_id in &pane_ids {
             let Some(rect) = rects.get(pane_id).copied() else {
                 continue;
@@ -2863,9 +2872,16 @@ impl App {
             );
             let agent_status =
                 agent_status_for_panel(self.config.features.agent_status_indicator, pane.vt.agent_status());
+            if title_height > 0.0 {
+                title_data.push((
+                    PixelRect { x: rect.x, y: rect.y, width: rect.width, height: title_height.min(rect.height) },
+                    pane_titles::pane_title_text(pane),
+                    focused,
+                ));
+            }
             panel_cells.push((
                 pane_id.raw(),
-                rect,
+                pane_titles::terminal_rect_below_title(rect, title_height),
                 cells,
                 pane.rows,
                 pane.cols,
@@ -2953,7 +2969,18 @@ impl App {
             separator_before: context_menu_separator_index(&menu.actions),
         });
 
-        let needs_retry = renderer.render(&panels, Some(tab_bar_view), context_menu_view, egui_output);
+        let title_views: Vec<monkeyshell_renderer::PaneTitleView<'_>> = title_data
+            .iter()
+            .map(|(rect, text, focused)| monkeyshell_renderer::PaneTitleView {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                text: text.as_str(),
+                focused: *focused,
+            })
+            .collect();
+        let needs_retry = renderer.render(&panels, Some(tab_bar_view), &title_views, context_menu_view, egui_output);
         if needs_retry {
             window.request_redraw();
         }

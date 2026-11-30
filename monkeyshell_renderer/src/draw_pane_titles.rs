@@ -1,0 +1,207 @@
+use super::*;
+
+pub fn pane_title_bar_height(cell_height: f32) -> f32 {
+    (cell_height * 1.3).ceil()
+}
+
+pub fn pane_title_close_width(cell_width: f32) -> f32 {
+    cell_width * 3.0
+}
+
+pub(crate) fn fit_title(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    match max_chars {
+        0 => String::new(),
+        1 => "…".to_string(),
+        _ => {
+            let mut kept: String = text.chars().take(max_chars - 1).collect();
+            kept.push('…');
+            kept
+        }
+    }
+}
+
+impl<'window> Renderer<'window> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_pane_titles_render(
+        glyph_cache: &mut GlyphCache,
+        font_system: &mut glyphon::FontSystem,
+        swash_cache: &mut glyphon::SwashCache,
+        metrics: glyphon::Metrics,
+        attrs: &glyphon::Attrs,
+        cell_width: f32,
+        cell_height: f32,
+        baseline: f32,
+        premultiplied_alpha: bool,
+        surface_width: f32,
+        surface_height: f32,
+        default_bg: monkeyshell_vt::Rgb,
+        default_fg: monkeyshell_vt::Rgb,
+        accent: monkeyshell_vt::Rgb,
+        divider: monkeyshell_vt::Rgb,
+        titles: &[PaneTitleView<'_>],
+    ) -> (Vec<QuadInstance>, Vec<glyphon::CustomGlyph>) {
+        let mut bg = Vec::new();
+        let mut glyphs = Vec::new();
+        let close_width = pane_title_close_width(cell_width);
+        let text_padding = cell_width * 0.75;
+
+        for title in titles {
+            if title.width <= 0.0 || title.height <= 0.0 {
+                continue;
+            }
+            let idle_background = Self::shade_rgb(default_bg, -8);
+            let background = if title.focused {
+                Self::blend_rgb(idle_background, accent, 0.35)
+            } else {
+                idle_background
+            };
+            let foreground = if title.focused {
+                default_fg
+            } else {
+                Self::blend_rgb(default_fg, background, 0.45)
+            };
+
+            let (offset, size) =
+                Self::pixel_rect_to_ndc(title.x, title.y, title.width, title.height, surface_width, surface_height);
+            bg.push(QuadInstance {
+                ndc_offset: offset,
+                ndc_size: size,
+                color: Self::rgb_to_color(background, 1.0, premultiplied_alpha),
+            });
+            for (x, y, w, h) in [
+                (title.x + title.width - DIVIDER_THICKNESS_PX, title.y, DIVIDER_THICKNESS_PX, title.height),
+                (title.x, title.y + title.height - DIVIDER_THICKNESS_PX, title.width, DIVIDER_THICKNESS_PX),
+            ] {
+                let (offset, size) = Self::pixel_rect_to_ndc(x, y, w, h, surface_width, surface_height);
+                bg.push(QuadInstance {
+                    ndc_offset: offset,
+                    ndc_size: size,
+                    color: Self::rgb_to_color(divider, 1.0, premultiplied_alpha),
+                });
+            }
+
+            let text_top = title.y + (title.height - cell_height).max(0.0) / 2.0;
+            let pen_baseline = text_top + baseline;
+            let available = (title.width - text_padding - close_width).max(0.0);
+            let fitted = fit_title(title.text, (available / cell_width).floor() as usize);
+            let close_x = title.x + title.width - close_width + (close_width - cell_width) / 2.0;
+
+            let runs = [(fitted.as_str(), title.x + text_padding), ("×", close_x)];
+            for (text, start_x) in runs {
+                let mut pen_x = start_x;
+                for c in text.chars() {
+                    if let Some(id) = Self::glyph_id_for_char(
+                        glyph_cache,
+                        c,
+                        font_system,
+                        swash_cache,
+                        metrics,
+                        attrs,
+                        f32::MAX,
+                        f32::MAX,
+                    ) && let Some(entry) = glyph_cache.entries.get(id as usize).and_then(|e| e.as_ref())
+                    {
+                        glyphs.push(glyphon::CustomGlyph {
+                            id,
+                            left: pen_x + entry.left as f32,
+                            top: pen_baseline - entry.top as f32,
+                            width: entry.width as f32,
+                            height: entry.height as f32,
+                            color: Some(glyphon::Color::rgb(foreground.r, foreground.g, foreground.b)),
+                            snap_to_physical_pixel: true,
+                            metadata: 0,
+                        });
+                    }
+                    pen_x += cell_width;
+                }
+            }
+        }
+
+        (bg, glyphs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(titles: &[PaneTitleView<'_>]) -> (Vec<QuadInstance>, Vec<glyphon::CustomGlyph>) {
+        let mut font_system = glyphon::FontSystem::new();
+        let metrics = glyphon::Metrics::new(16.0, 20.0);
+        let attrs = glyphon::Attrs::new().family(Renderer::resolve_family("monospace"));
+        let mut swash_cache = glyphon::SwashCache::new();
+        let mut glyph_cache = GlyphCache::default();
+        Renderer::build_pane_titles_render(
+            &mut glyph_cache,
+            &mut font_system,
+            &mut swash_cache,
+            metrics,
+            &attrs,
+            10.0,
+            20.0,
+            16.0,
+            false,
+            800.0,
+            600.0,
+            monkeyshell_vt::Rgb { r: 0, g: 0, b: 0 },
+            monkeyshell_vt::Rgb { r: 255, g: 255, b: 255 },
+            monkeyshell_vt::Rgb { r: 128, g: 128, b: 128 },
+            monkeyshell_vt::Rgb { r: 60, g: 60, b: 60 },
+            titles,
+        )
+    }
+
+    fn title(text: &str, focused: bool, width: f32) -> PaneTitleView<'_> {
+        PaneTitleView { x: 0.0, y: 40.0, width, height: 26.0, text, focused }
+    }
+
+    #[test]
+    fn fit_title_keeps_short_text_and_ellipsizes_long_text_to_the_limit() {
+        assert_eq!(fit_title("zsh", 10), "zsh");
+        assert_eq!(fit_title("abcdefghij", 6), "abcde…");
+        assert_eq!(fit_title("abcdefghij", 1), "…");
+        assert_eq!(fit_title("abc", 0), "");
+        assert_eq!(fit_title("áéíóúñ", 4), "áéí…");
+    }
+
+    #[test]
+    fn a_title_bar_draws_a_background_two_separators_a_label_and_a_close_glyph() {
+        let (bg, glyphs) = render(&[title("zsh", true, 300.0)]);
+        assert_eq!(bg.len(), 3);
+        assert_eq!(glyphs.len(), 4, "three label glyphs plus the close glyph");
+    }
+
+    #[test]
+    fn every_title_bar_is_drawn_independently() {
+        let (bg, _) = render(&[title("one", true, 300.0), title("two", false, 300.0)]);
+        assert_eq!(bg.len(), 6);
+    }
+
+    #[test]
+    fn the_focused_title_bar_is_visibly_different_from_an_idle_one() {
+        let (focused, _) = render(&[title("a", true, 300.0)]);
+        let (idle, _) = render(&[title("a", false, 300.0)]);
+        assert_ne!(focused[0].color, idle[0].color);
+    }
+
+    #[test]
+    fn a_long_title_is_truncated_so_it_never_reaches_the_close_button() {
+        let long = "x".repeat(200);
+        let (_, glyphs) = render(&[title(&long, false, 200.0)]);
+        let close_left = 200.0 - pane_title_close_width(10.0);
+        let label_glyphs: Vec<_> = glyphs.iter().filter(|glyph| glyph.left < close_left).collect();
+        assert!(!label_glyphs.is_empty());
+        let rightmost = label_glyphs.iter().map(|glyph| glyph.left + glyph.width).fold(0.0f32, f32::max);
+        assert!(rightmost <= close_left + 1.0, "{rightmost} vs {close_left}");
+    }
+
+    #[test]
+    fn an_empty_or_zero_size_title_bar_draws_nothing() {
+        let (bg, glyphs) = render(&[title("x", true, 0.0)]);
+        assert!(bg.is_empty() && glyphs.is_empty());
+    }
+}

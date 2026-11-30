@@ -3,6 +3,7 @@ use std::fmt;
 
 mod glyph_cache;
 mod draw_context_menu;
+mod draw_pane_titles;
 mod draw_panels;
 mod draw_tab_bar;
 mod pipeline;
@@ -76,6 +77,17 @@ pub struct PanelView<'a> {
     pub focused: bool,
     pub agent_status: Option<monkeyshell_vt::AgentStatus>,
     pub font_size: f32,
+}
+
+pub use draw_pane_titles::{pane_title_bar_height, pane_title_close_width};
+
+pub struct PaneTitleView<'a> {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub text: &'a str,
+    pub focused: bool,
 }
 
 pub struct TabBarView<'a> {
@@ -820,6 +832,7 @@ impl<'window> Renderer<'window> {
         &mut self,
         panels: &[PanelView<'_>],
         tab_bar: Option<TabBarView<'_>>,
+        pane_titles: &[PaneTitleView<'_>],
         context_menu: Option<ContextMenuView<'_>>,
         egui_output: Option<egui::FullOutput>,
     ) -> bool {
@@ -1030,6 +1043,29 @@ impl<'window> Renderer<'window> {
             );
             bg_instances.extend(tab_bar_bg);
             custom_glyphs.extend(tab_bar_glyphs);
+        }
+
+        if !pane_titles.is_empty() {
+            let (titles_bg, titles_glyphs) = Self::build_pane_titles_render(
+                &mut self.glyph_cache,
+                &mut self.font_system,
+                &mut self.swash_cache,
+                self.chrome_metrics,
+                &attrs,
+                self.chrome_cell_width,
+                self.chrome_cell_height,
+                self.chrome_baseline,
+                self.premultiplied_alpha,
+                self.surface_config.width as f32,
+                self.surface_config.height as f32,
+                self.default_bg,
+                self.default_fg,
+                self.focus_border_color,
+                self.divider_color,
+                pane_titles,
+            );
+            bg_instances.extend(titles_bg);
+            custom_glyphs.extend(titles_glyphs);
         }
 
         if let Some(menu) = context_menu.as_ref() {

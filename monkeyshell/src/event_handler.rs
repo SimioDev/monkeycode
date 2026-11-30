@@ -300,6 +300,16 @@ impl ApplicationHandler for App {
                 let over_chrome =
                     self.context_menu.is_some() || y < tab_bar_height(self.chrome_cell_size.1) as f64;
                 if button == MouseButton::Left {
+                    if state == ElementState::Released && self.finish_title_drag(x, y) {
+                        return;
+                    }
+                    if state == ElementState::Pressed
+                        && !over_chrome
+                        && let Some(hit) = self.pane_title_hit(x, y)
+                    {
+                        self.press_pane_title(event_loop, hit);
+                        return;
+                    }
                     if state == ElementState::Released && self.end_divider_drag() {
                         return;
                     }
