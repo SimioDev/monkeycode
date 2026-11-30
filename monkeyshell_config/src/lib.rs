@@ -327,6 +327,26 @@ impl Default for Features {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ClaudeSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default = "default_true")]
+    pub show_usage: bool,
+}
+
+impl Default for ClaudeSettings {
+    fn default() -> Self {
+        ClaudeSettings { model: None, show_usage: true }
+    }
+}
+
+impl ClaudeSettings {
+    pub fn effective_model(&self) -> Option<&str> {
+        self.model.as_deref().map(str::trim).filter(|m| !m.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub font_family: String,
@@ -335,6 +355,7 @@ pub struct Config {
     pub active_profile: Option<String>,
     pub keybindings: Keybindings,
     pub features: Features,
+    pub claude: ClaudeSettings,
 }
 
 impl Default for Config {
@@ -346,6 +367,7 @@ impl Default for Config {
             active_profile: None,
             keybindings: Keybindings::default(),
             features: Features::default(),
+            claude: ClaudeSettings::default(),
         }
     }
 }
@@ -367,6 +389,8 @@ struct RawConfig {
     keybindings: BTreeMap<String, String>,
     #[serde(default)]
     features: Features,
+    #[serde(default)]
+    claude: ClaudeSettings,
 }
 
 fn default_font_family() -> String {
@@ -496,6 +520,7 @@ impl TryFrom<RawConfig> for Config {
             active_profile: raw.active_profile,
             keybindings,
             features: raw.features,
+            claude: raw.claude,
         })
     }
 }
@@ -561,6 +586,7 @@ impl Config {
                 .map(|(action, combo)| (action.config_key().to_string(), combo.format()))
                 .collect(),
             features: self.features,
+            claude: self.claude.clone(),
         }
     }
 
@@ -771,6 +797,77 @@ mod features_tests {
         assert!(!loaded.features.pane_titlebar);
         assert!(loaded.features.bell_flash);
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod claude_settings_tests {
+    use super::*;
+
+    fn temp_toml(tag: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("monkeyshell_config_claude_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("monkeyshell.toml");
+        std::fs::write(&path, body).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn claude_defaults_to_no_model_and_visible_usage() {
+        let settings = ClaudeSettings::default();
+        assert_eq!(settings.model, None);
+        assert!(settings.show_usage);
+        assert_eq!(Config::default().claude, settings);
+        assert_eq!(settings.effective_model(), None);
+    }
+
+    #[test]
+    fn a_missing_claude_table_loads_the_defaults() {
+        let (dir, path) = temp_toml("missing", "font_family = \"x\"\n");
+        assert_eq!(Config::load_or_default(&path).claude, ClaudeSettings::default());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_partial_claude_table_keeps_the_other_default() {
+        let (dir, path) = temp_toml("partial", "[claude]\nmodel = \"haiku\"\n");
+        let claude = Config::load_or_default(&path).claude;
+        assert_eq!(claude.model.as_deref(), Some("haiku"));
+        assert!(claude.show_usage);
+        let (dir2, path2) = temp_toml("partial2", "[claude]\nshow_usage = false\n");
+        let claude = Config::load_or_default(&path2).claude;
+        assert_eq!(claude.model, None);
+        assert!(!claude.show_usage);
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir2).ok();
+    }
+
+    #[test]
+    fn a_blank_model_means_the_cli_default() {
+        let settings = ClaudeSettings { model: Some("   ".to_string()), show_usage: true };
+        assert_eq!(settings.effective_model(), None);
+        let named = ClaudeSettings { model: Some(" opus ".to_string()), show_usage: true };
+        assert_eq!(named.effective_model(), Some("opus"));
+    }
+
+    #[test]
+    fn broken_claude_values_fall_back_without_panicking() {
+        let (dir, path) = temp_toml("broken", "[claude]\nmodel = 5\nshow_usage = \"maybe\"\n");
+        let (config, status) = Config::load_with_status(&path);
+        assert_eq!(config, Config::default());
+        assert!(status.is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn claude_settings_round_trip_through_save_and_load() {
+        let (dir, path) = temp_toml("roundtrip", "");
+        let mut config = Config::default();
+        config.claude.model = Some("claude-haiku-4-5".to_string());
+        config.claude.show_usage = false;
+        config.save(&path).unwrap();
+        assert_eq!(Config::load_or_default(&path), config);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
