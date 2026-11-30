@@ -11,7 +11,7 @@ wgpu = "30.0.2"
 glyphon = "0.12.0"
 ttf-parser = "0.25"
 winit = "0.30.13"
-pollster = "0.4"
+pollster = "1.0"
 egui = { version = "0.37.0", features = ["default_fonts"] }
 egui-wgpu = "0.37.0"
 egui-winit = "0.37.0"
