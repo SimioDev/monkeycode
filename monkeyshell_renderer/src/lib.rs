@@ -837,6 +837,16 @@ impl<'window> Renderer<'window> {
         context_menu: Option<ContextMenuView<'_>>,
         egui_output: Option<egui::FullOutput>,
     ) -> bool {
+        let egui_output = egui_output.map(|mut full_output| {
+            for (id, deltas) in &full_output.textures_delta.set {
+                for delta in deltas {
+                    self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
+                }
+            }
+            let free = std::mem::take(&mut full_output.textures_delta.free);
+            full_output.textures_delta.clear();
+            (full_output, free)
+        });
         let current_surface_size = (self.surface_config.width, self.surface_config.height);
         let surface_resized = self.surface_size != current_surface_size;
         self.surface_size = current_surface_size;
@@ -1156,12 +1166,7 @@ impl<'window> Renderer<'window> {
                 label: Some("monkeyshell_renderer frame encoder"),
             });
 
-        let egui_paint = if let Some(full_output) = egui_output {
-            for (id, deltas) in &full_output.textures_delta.set {
-                for delta in deltas {
-                    self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
+        let egui_paint = if let Some((full_output, free)) = egui_output {
             let paint_jobs = self.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
             let screen_descriptor = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.surface_config.width, self.surface_config.height],
@@ -1174,7 +1179,7 @@ impl<'window> Renderer<'window> {
                 &paint_jobs,
                 &screen_descriptor,
             );
-            Some((paint_jobs, screen_descriptor, full_output.textures_delta.free.clone()))
+            Some((paint_jobs, screen_descriptor, free))
         } else {
             None
         };

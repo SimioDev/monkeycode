@@ -87,7 +87,7 @@ impl<'window> Renderer<'window> {
             let text_top = title.y + (title.height - cell_height).max(0.0) / 2.0;
             let pen_baseline = text_top + baseline;
             let mut label_x = title.x + text_padding;
-            if let Some(status) = title.status {
+            if let Some(status) = title.status.filter(|status| *status != monkeyshell_vt::AgentStatus::Idle) {
                 let dot = (title.height * 0.4).max(4.0);
                 let (offset, size) = Self::pixel_rect_to_ndc(
                     label_x,
@@ -226,6 +226,15 @@ mod tests {
         assert_eq!(status_bg.len(), plain_bg.len() + 1);
         assert!(status_glyphs[0].left > plain_glyphs[0].left);
         assert_eq!(status_glyphs.len(), plain_glyphs.len());
+    }
+
+    #[test]
+    fn an_idle_agent_shows_no_dot_so_plain_shells_have_no_stray_square() {
+        let idle = PaneTitleView { status: Some(monkeyshell_vt::AgentStatus::Idle), ..title("zsh", true, 300.0) };
+        let (idle_bg, idle_glyphs) = render(&[idle]);
+        let (plain_bg, plain_glyphs) = render(&[title("zsh", true, 300.0)]);
+        assert_eq!(idle_bg.len(), plain_bg.len());
+        assert_eq!(idle_glyphs[0].left, plain_glyphs[0].left);
     }
 
     #[test]
