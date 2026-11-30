@@ -74,6 +74,8 @@ pub(crate) struct App {
     pub(crate) last_tab_bar_click: Option<(Instant, f64, f64, u8)>,
     pub(crate) tab_rename_open: bool,
     pub(crate) tab_rename_index: Option<usize>,
+    pub(crate) tab_rename_pane: Option<PaneId>,
+    pub(crate) last_title_click: Option<(PaneId, std::time::Instant)>,
     pub(crate) tab_rename_text: String,
     pub(crate) tab_rename_request_focus: bool,
     pub(crate) tab_rename_dirty: bool,
@@ -181,6 +183,8 @@ impl App {
             last_tab_bar_click: None,
             tab_rename_open: false,
             tab_rename_index: None,
+            tab_rename_pane: None,
+            last_title_click: None,
             tab_rename_text: String::new(),
             tab_rename_request_focus: false,
             tab_rename_dirty: false,
@@ -582,6 +586,7 @@ impl App {
         self.context_menu_dirty = true;
         self.tab_rename_open = true;
         self.tab_rename_index = Some(index);
+        self.tab_rename_pane = None;
         self.tab_rename_text = tab.name.clone();
         self.tab_rename_request_focus = true;
         self.tab_rename_dirty = true;
@@ -590,11 +595,19 @@ impl App {
     pub(crate) fn close_tab_rename(&mut self) {
         self.tab_rename_open = false;
         self.tab_rename_index = None;
+        self.tab_rename_pane = None;
         self.tab_rename_dirty = true;
     }
 
     pub(crate) fn commit_tab_rename(&mut self) {
         let trimmed = self.tab_rename_text.trim();
+        if let Some(pane_id) = self.tab_rename_pane {
+            if let Some(pane) = self.panes.get_mut(&pane_id) {
+                pane.custom_title = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            }
+            self.close_tab_rename();
+            return;
+        }
         if let Some(index) = self.tab_rename_index
             && !trimmed.is_empty()
             && let Some(tab) = self.tabs.get_mut(index)
@@ -616,6 +629,7 @@ impl App {
         let ctx = renderer.egui_context();
 
         let mut text = self.tab_rename_text.clone();
+        let renaming_pane = self.tab_rename_pane.is_some();
         let request_focus = self.tab_rename_request_focus;
         let mut should_commit = false;
         let mut should_cancel = false;
@@ -628,7 +642,7 @@ impl App {
                 .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 16.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Rename tab:");
+                        ui.label(if renaming_pane { "Rename pane (empty = automatic):" } else { "Rename tab:" });
                         let response = ui.text_edit_singleline(&mut text);
                         if request_focus {
                             response.request_focus();

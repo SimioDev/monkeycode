@@ -10,9 +10,8 @@ pub(crate) fn terminal_rect_below_title(rect: PixelRect, title_height: f32) -> P
     }
 }
 
-pub(crate) fn pane_title_text(pane: &Pane) -> String {
-    let base = pane
-        .vt
+pub(crate) fn pane_automatic_title(pane: &Pane) -> String {
+    pane.vt
         .title()
         .map(str::trim)
         .filter(|title| !title.is_empty())
@@ -24,12 +23,25 @@ pub(crate) fn pane_title_text(pane: &Pane) -> String {
                     .map(|name| name.to_string_lossy().into_owned())
             })
         })
-        .unwrap_or_else(|| "shell".to_string());
+        .unwrap_or_else(|| "shell".to_string())
+}
+
+pub(crate) fn pane_title_text(pane: &Pane) -> String {
+    let base = pane.custom_title.clone().unwrap_or_else(|| pane_automatic_title(pane));
     if pane.broadcast_group_member {
         format!("● {base}")
     } else {
         base
     }
+}
+
+pub(crate) const TITLE_DOUBLE_CLICK_MS: u128 = 400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleAction {
+    Close,
+    Rename,
+    Drag,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,19 +117,54 @@ impl App {
         true
     }
 
+    pub(crate) fn register_title_click(&mut self, hit: TitleHit, now: std::time::Instant) -> TitleAction {
+        if hit.on_close {
+            self.last_title_click = None;
+            return TitleAction::Close;
+        }
+        let double = self.last_title_click.is_some_and(|(pane, at)| {
+            pane == hit.pane && now.saturating_duration_since(at).as_millis() <= TITLE_DOUBLE_CLICK_MS
+        });
+        if double {
+            self.last_title_click = None;
+            TitleAction::Rename
+        } else {
+            self.last_title_click = Some((hit.pane, now));
+            TitleAction::Drag
+        }
+    }
+
     pub(crate) fn press_pane_title(&mut self, event_loop: &ActiveEventLoop, hit: TitleHit) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.focused = hit.pane;
             self.layout_dirty = true;
         }
-        if hit.on_close {
-            self.request_close_focused_pane(event_loop);
+        match self.register_title_click(hit, std::time::Instant::now()) {
+            TitleAction::Close => self.request_close_focused_pane(event_loop),
+            TitleAction::Rename => self.open_pane_rename(hit.pane),
+            TitleAction::Drag => {
+                self.title_drag = Some(hit.pane);
+                if let Some(window) = self.window.as_ref() {
+                    window.set_cursor(winit::window::CursorIcon::Grabbing);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn open_pane_rename(&mut self, pane_id: PaneId) {
+        let Some(pane) = self.panes.get(&pane_id) else {
             return;
-        }
-        self.title_drag = Some(hit.pane);
-        if let Some(window) = self.window.as_ref() {
-            window.set_cursor(winit::window::CursorIcon::Grabbing);
-        }
+        };
+        let seed = pane.custom_title.clone().unwrap_or_else(|| pane_automatic_title(pane));
+        self.context_menu = None;
+        self.context_menu_dirty = true;
+        self.title_drag = None;
+        self.tab_rename_open = true;
+        self.tab_rename_index = None;
+        self.tab_rename_pane = Some(pane_id);
+        self.tab_rename_text = seed;
+        self.tab_rename_request_focus = true;
+        self.tab_rename_dirty = true;
     }
 }
 
@@ -257,5 +304,104 @@ mod tests {
         app.close_pane(second);
         app.relayout_active_tab(W, H);
         assert_eq!(app.panes[&first].rows, single_rows, "back to one pane must give the strip back");
+    }
+
+    #[test]
+    fn a_custom_title_wins_over_the_automatic_one_and_keeps_the_broadcast_marker() {
+        let config = Config::default();
+        let mut pane = Pane::spawn(24, 80, &config).unwrap();
+        pane.vt.feed(b"\x1b]0;auto\x07");
+        pane.custom_title = Some("deploy".to_string());
+        assert_eq!(pane_title_text(&pane), "deploy");
+        pane.broadcast_group_member = true;
+        assert_eq!(pane_title_text(&pane), "● deploy");
+        pane.custom_title = None;
+        assert_eq!(pane_title_text(&pane), "● auto");
+    }
+
+    #[test]
+    fn two_quick_clicks_on_the_same_title_are_a_rename_and_a_slow_second_click_is_not() {
+        let mut app = app_with_two_panes("dbl");
+        let pane = app.tabs[0].root.panes()[0];
+        let hit = TitleHit { pane, on_close: false };
+        let t0 = std::time::Instant::now();
+
+        assert_eq!(app.register_title_click(hit, t0), TitleAction::Drag);
+        assert_eq!(app.register_title_click(hit, t0 + std::time::Duration::from_millis(150)), TitleAction::Rename);
+        assert_eq!(app.register_title_click(hit, t0 + std::time::Duration::from_millis(200)), TitleAction::Drag);
+        assert_eq!(app.register_title_click(hit, t0 + std::time::Duration::from_millis(1500)), TitleAction::Drag);
+    }
+
+    #[test]
+    fn clicking_two_different_titles_quickly_is_not_a_rename_and_the_close_button_always_closes() {
+        let mut app = app_with_two_panes("dbl-other");
+        let order = app.tabs[0].root.panes();
+        let t0 = std::time::Instant::now();
+        let first = TitleHit { pane: order[0], on_close: false };
+        let second = TitleHit { pane: order[1], on_close: false };
+        assert_eq!(app.register_title_click(first, t0), TitleAction::Drag);
+        assert_eq!(app.register_title_click(second, t0 + std::time::Duration::from_millis(100)), TitleAction::Drag);
+        let close = TitleHit { pane: order[0], on_close: true };
+        assert_eq!(app.register_title_click(close, t0 + std::time::Duration::from_millis(120)), TitleAction::Close);
+    }
+
+    #[test]
+    fn renaming_a_pane_seeds_the_field_and_commit_sets_the_title() {
+        let mut app = app_with_two_panes("rename");
+        let pane = app.tabs[0].root.panes()[0];
+        app.panes.get_mut(&pane).unwrap().vt.feed(b"\x1b]0;shell-title\x07");
+
+        app.open_pane_rename(pane);
+        assert!(app.tab_rename_open);
+        assert_eq!(app.tab_rename_pane, Some(pane));
+        assert_eq!(app.tab_rename_text, "shell-title");
+
+        app.tab_rename_text = "  api server  ".to_string();
+        app.commit_tab_rename();
+
+        assert!(!app.tab_rename_open);
+        assert_eq!(app.tab_rename_pane, None);
+        assert_eq!(app.panes[&pane].custom_title.as_deref(), Some("api server"));
+        assert_eq!(pane_title_text(&app.panes[&pane]), "api server");
+    }
+
+    #[test]
+    fn committing_an_empty_name_returns_the_pane_to_its_automatic_title() {
+        let mut app = app_with_two_panes("rename-empty");
+        let pane = app.tabs[0].root.panes()[0];
+        app.panes.get_mut(&pane).unwrap().custom_title = Some("old".to_string());
+        app.open_pane_rename(pane);
+        assert_eq!(app.tab_rename_text, "old");
+        app.tab_rename_text = "   ".to_string();
+        app.commit_tab_rename();
+        assert_eq!(app.panes[&pane].custom_title, None);
+    }
+
+    #[test]
+    fn cancelling_a_pane_rename_keeps_the_old_title_and_leaves_the_tab_name_alone() {
+        let mut app = app_with_two_panes("rename-cancel");
+        let pane = app.tabs[0].root.panes()[0];
+        let tab_name = app.tabs[0].name.clone();
+        app.panes.get_mut(&pane).unwrap().custom_title = Some("keep".to_string());
+        app.open_pane_rename(pane);
+        app.tab_rename_text = "changed".to_string();
+        app.close_tab_rename();
+        assert_eq!(app.panes[&pane].custom_title.as_deref(), Some("keep"));
+        assert_eq!(app.tabs[0].name, tab_name);
+        assert_eq!(app.tab_rename_pane, None);
+    }
+
+    #[test]
+    fn renaming_a_tab_after_a_pane_rename_targets_the_tab_again() {
+        let mut app = app_with_two_panes("rename-switch");
+        let pane = app.tabs[0].root.panes()[0];
+        app.open_pane_rename(pane);
+        app.close_tab_rename();
+        app.open_tab_rename(0);
+        assert_eq!(app.tab_rename_pane, None);
+        app.tab_rename_text = "tab-name".to_string();
+        app.commit_tab_rename();
+        assert_eq!(app.tabs[0].name, "tab-name");
+        assert_eq!(app.panes[&pane].custom_title, None);
     }
 }
