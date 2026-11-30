@@ -1,0 +1,35 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: MonkeyShell version
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Compositor, GPU and distribution
+      placeholder: "GNOME 50 on Wayland, AMD RX 6600, Ubuntu 26.04"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output of the terminal you launched it from, if any
+      render: shell

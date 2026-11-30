@@ -108,6 +108,10 @@ The renderer test suite talks to a real GPU and takes several minutes. `monkeysh
 
 See `AGENTS.md` for the crate breakdown and project conventions, `docs/2026-11-20-monkeyshell-design.md` for the full design spec, and `docs/superpowers/plans/` for the implementation plans this was built from.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes per version are in [CHANGELOG.md](CHANGELOG.md), security reports go through [SECURITY.md](SECURITY.md).
+
 ## License
 
 Licensed under either of
