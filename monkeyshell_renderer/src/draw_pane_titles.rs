@@ -86,11 +86,16 @@ impl<'window> Renderer<'window> {
 
             let text_top = title.y + (title.height - cell_height).max(0.0) / 2.0;
             let pen_baseline = text_top + baseline;
-            let mut label_x = title.x + text_padding;
-            if let Some(status) = title.status.filter(|status| *status != monkeyshell_vt::AgentStatus::Idle) {
-                let dot = (title.height * 0.4).max(4.0);
+            let status = title.status.filter(|status| *status != monkeyshell_vt::AgentStatus::Idle);
+            let dot = (title.height * 0.4).max(4.0);
+            let dot_extent = if status.is_some() { dot + cell_width * 0.5 } else { 0.0 };
+            let free = (title.width - text_padding * 2.0 - close_width).max(0.0);
+            let fitted = fit_title(title.text, ((free - dot_extent).max(0.0) / cell_width).floor() as usize);
+            let group_width = dot_extent + fitted.chars().count() as f32 * cell_width;
+            let group_x = title.x + text_padding + ((free - group_width) / 2.0).max(0.0);
+            if let Some(status) = status {
                 let (offset, size) = Self::pixel_rect_to_ndc(
-                    label_x,
+                    group_x,
                     title.y + (title.height - dot) / 2.0,
                     dot,
                     dot,
@@ -102,10 +107,8 @@ impl<'window> Renderer<'window> {
                     ndc_size: size,
                     color: Self::rgb_to_color(agent_status_color(status), 1.0, premultiplied_alpha),
                 });
-                label_x += dot + cell_width * 0.5;
             }
-            let available = (title.width - (label_x - title.x) - close_width).max(0.0);
-            let fitted = fit_title(title.text, (available / cell_width).floor() as usize);
+            let label_x = group_x + dot_extent;
             let close_x = title.x + title.width - close_width + (close_width - cell_width) / 2.0;
 
             let runs = [(fitted.as_str(), label_x), ("×", close_x)];
@@ -244,6 +247,28 @@ mod tests {
         let (a, _) = render(&[working]);
         let (b, _) = render(&[blocked]);
         assert_ne!(a[3].color, b[3].color);
+    }
+
+    #[test]
+    fn a_short_title_is_centered_between_the_left_edge_and_the_close_button() {
+        let (_, glyphs) = render(&[title("abcd", false, 400.0)]);
+        let close_left = 400.0 - pane_title_close_width(10.0);
+        let label: Vec<_> = glyphs.iter().filter(|glyph| glyph.left < close_left).collect();
+        let first = label.first().unwrap();
+        let last = label.last().unwrap();
+        let middle = (first.left + last.left + last.width) / 2.0;
+        assert!((middle - close_left / 2.0).abs() < 8.0, "{middle} vs {}", close_left / 2.0);
+    }
+
+    #[test]
+    fn a_dot_and_label_are_centered_together_as_one_group() {
+        let with_status = PaneTitleView { status: Some(monkeyshell_vt::AgentStatus::Working), ..title("abcd", false, 400.0) };
+        let (bg, glyphs) = render(&[with_status]);
+        let close_left = 400.0 - pane_title_close_width(10.0);
+        let dot_x = (bg[3].ndc_offset[0] + 1.0) / 2.0 * 800.0;
+        let last = glyphs.iter().filter(|glyph| glyph.left < close_left).next_back().unwrap();
+        let group_middle = (dot_x + last.left + last.width) / 2.0;
+        assert!((group_middle - close_left / 2.0).abs() < 8.0, "{group_middle} vs {}", close_left / 2.0);
     }
 
     #[test]
