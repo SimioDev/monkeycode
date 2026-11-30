@@ -95,6 +95,180 @@ impl SplitNode {
     }
 }
 
+pub const MIN_PANE_RATIO: f32 = 0.1;
+
+fn axis_matches(orientation: Orientation, direction: Direction) -> bool {
+    matches!(
+        (orientation, direction),
+        (Orientation::Vertical, Direction::Left | Direction::Right)
+            | (Orientation::Horizontal, Direction::Up | Direction::Down)
+    )
+}
+
+fn toward_positive(direction: Direction) -> bool {
+    matches!(direction, Direction::Right | Direction::Down)
+}
+
+fn shift_boundary(children: &mut [(SplitNode, f32)], boundary: usize, fraction: f32) {
+    let total: f32 = children.iter().map(|(_, ratio)| ratio).sum();
+    if total <= 0.0 {
+        return;
+    }
+    let min = MIN_PANE_RATIO * total;
+    let before = children[boundary].1;
+    let after = children[boundary + 1].1;
+    let amount = (fraction * total).clamp(min - before, after - min);
+    if before + amount < min || after - amount < min {
+        return;
+    }
+    children[boundary].1 = before + amount;
+    children[boundary + 1].1 = after - amount;
+}
+
+impl SplitNode {
+    pub fn resize(&mut self, target: PaneId, direction: Direction, fraction: f32) -> bool {
+        let SplitNode::Split { orientation, children } = self else {
+            return false;
+        };
+        let Some(index) = children.iter().position(|(child, _)| child.contains(target)) else {
+            return false;
+        };
+        if children[index].0.resize(target, direction, fraction) {
+            return true;
+        }
+        if !axis_matches(*orientation, direction) {
+            return false;
+        }
+        let boundary = if index + 1 < children.len() { index } else { index - 1 };
+        let signed = if toward_positive(direction) { fraction } else { -fraction };
+        shift_boundary(children, boundary, signed);
+        true
+    }
+
+    pub fn swap_panes(&mut self, a: PaneId, b: PaneId) -> bool {
+        if a == b || !self.contains(a) || !self.contains(b) {
+            return false;
+        }
+        self.rename_leaves(a, b);
+        true
+    }
+
+    fn rename_leaves(&mut self, a: PaneId, b: PaneId) {
+        match self {
+            SplitNode::Leaf(id) => {
+                if *id == a {
+                    *id = b;
+                } else if *id == b {
+                    *id = a;
+                }
+            }
+            SplitNode::Split { children, .. } => {
+                for (child, _) in children.iter_mut() {
+                    child.rename_leaves(a, b);
+                }
+            }
+        }
+    }
+
+    fn node_at_path_mut(&mut self, path: &[usize]) -> Option<&mut SplitNode> {
+        let mut node = self;
+        for &step in path {
+            match node {
+                SplitNode::Split { children, .. } => node = &mut children.get_mut(step)?.0,
+                SplitNode::Leaf(_) => return None,
+            }
+        }
+        Some(node)
+    }
+
+    pub fn boundaries(&self, rect: PixelRect) -> Vec<Boundary> {
+        let mut out = Vec::new();
+        collect_boundaries(self, rect, &mut Vec::new(), &mut out);
+        out
+    }
+
+    pub fn drag_boundary(&mut self, boundary: &Boundary, position: f32) {
+        let Some(SplitNode::Split { children, .. }) = self.node_at_path_mut(&boundary.path) else {
+            return;
+        };
+        if boundary.index + 1 >= children.len() || boundary.axis_len <= 0.0 {
+            return;
+        }
+        let current = boundary.position;
+        let fraction = (position - current) / boundary.axis_len;
+        shift_boundary(children, boundary.index, fraction);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Boundary {
+    pub path: Vec<usize>,
+    pub index: usize,
+    pub orientation: Orientation,
+    pub position: f32,
+    pub axis_len: f32,
+    pub span_start: f32,
+    pub span_end: f32,
+}
+
+fn collect_boundaries(node: &SplitNode, rect: PixelRect, path: &mut Vec<usize>, out: &mut Vec<Boundary>) {
+    let SplitNode::Split { orientation, children } = node else {
+        return;
+    };
+    let total: f32 = children.iter().map(|(_, ratio)| ratio).sum();
+    let (origin, axis_len, span_start, span_end) = match orientation {
+        Orientation::Vertical => (rect.x, rect.width, rect.y, rect.y + rect.height),
+        Orientation::Horizontal => (rect.y, rect.height, rect.x, rect.x + rect.width),
+    };
+    let mut offset = 0.0f32;
+    for (index, (child, ratio)) in children.iter().enumerate() {
+        let fraction = if total > 0.0 { ratio / total } else { 1.0 / children.len() as f32 };
+        let size = axis_len * fraction;
+        let child_rect = match orientation {
+            Orientation::Vertical => PixelRect { x: rect.x + offset, y: rect.y, width: size, height: rect.height },
+            Orientation::Horizontal => PixelRect { x: rect.x, y: rect.y + offset, width: rect.width, height: size },
+        };
+        offset += size;
+        if index + 1 < children.len() {
+            out.push(Boundary {
+                path: path.clone(),
+                index,
+                orientation: *orientation,
+                position: origin + offset,
+                axis_len,
+                span_start,
+                span_end,
+            });
+        }
+        path.push(index);
+        collect_boundaries(child, child_rect, path, out);
+        path.pop();
+    }
+}
+
+pub fn boundary_at(boundaries: &[Boundary], x: f32, y: f32, tolerance: f32) -> Option<&Boundary> {
+    boundaries
+        .iter()
+        .filter(|boundary| {
+            let (along, across) = match boundary.orientation {
+                Orientation::Vertical => (y, x),
+                Orientation::Horizontal => (x, y),
+            };
+            along >= boundary.span_start && along <= boundary.span_end && (across - boundary.position).abs() <= tolerance
+        })
+        .min_by(|a, b| {
+            let da = match a.orientation {
+                Orientation::Vertical => (x - a.position).abs(),
+                Orientation::Horizontal => (y - a.position).abs(),
+            };
+            let db = match b.orientation {
+                Orientation::Vertical => (x - b.position).abs(),
+                Orientation::Horizontal => (y - b.position).abs(),
+            };
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PixelRect {
     pub x: f32,
@@ -576,5 +750,140 @@ mod tests {
     #[test]
     fn toggle_zoom_switches_to_a_different_pane() {
         assert_eq!(toggle_zoom(Some(PaneId::new(0)), PaneId::new(1)), Some(PaneId::new(1)));
+    }
+
+    fn two_side_by_side() -> SplitNode {
+        SplitNode::Split {
+            orientation: Orientation::Vertical,
+            children: vec![(SplitNode::Leaf(PaneId::new(1)), 0.5), (SplitNode::Leaf(PaneId::new(2)), 0.5)],
+        }
+    }
+
+    fn ratios(node: &SplitNode) -> Vec<f32> {
+        match node {
+            SplitNode::Split { children, .. } => children.iter().map(|(_, r)| *r).collect(),
+            SplitNode::Leaf(_) => vec![],
+        }
+    }
+
+    #[test]
+    fn resizing_right_grows_the_left_pane_and_shrinks_its_neighbour() {
+        let mut root = two_side_by_side();
+        assert!(root.resize(PaneId::new(1), Direction::Right, 0.1));
+        let r = ratios(&root);
+        assert!((r[0] - 0.6).abs() < 1e-5 && (r[1] - 0.4).abs() < 1e-5, "{r:?}");
+    }
+
+    #[test]
+    fn resizing_left_on_the_last_pane_grows_it_by_moving_the_boundary_before_it() {
+        let mut root = two_side_by_side();
+        assert!(root.resize(PaneId::new(2), Direction::Left, 0.1));
+        let r = ratios(&root);
+        assert!((r[0] - 0.4).abs() < 1e-5 && (r[1] - 0.6).abs() < 1e-5, "{r:?}");
+    }
+
+    #[test]
+    fn resizing_across_the_wrong_axis_does_nothing() {
+        let mut root = two_side_by_side();
+        assert!(!root.resize(PaneId::new(1), Direction::Down, 0.1));
+        assert_eq!(ratios(&root), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn a_pane_can_never_be_squeezed_below_the_minimum_ratio() {
+        let mut root = two_side_by_side();
+        for _ in 0..50 {
+            root.resize(PaneId::new(1), Direction::Right, 0.1);
+        }
+        let r = ratios(&root);
+        assert!(r[1] >= MIN_PANE_RATIO - 1e-5, "{r:?}");
+        assert!((r[0] + r[1] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn resizing_reaches_the_nearest_ancestor_on_the_matching_axis() {
+        let mut root = SplitNode::Split {
+            orientation: Orientation::Horizontal,
+            children: vec![
+                (two_side_by_side(), 0.5),
+                (SplitNode::Leaf(PaneId::new(3)), 0.5),
+            ],
+        };
+        assert!(root.resize(PaneId::new(1), Direction::Down, 0.2));
+        let r = ratios(&root);
+        assert!((r[0] - 0.7).abs() < 1e-5, "{r:?}");
+        let SplitNode::Split { children, .. } = &root else { unreachable!() };
+        assert_eq!(ratios(&children[0].0), vec![0.5, 0.5], "the inner split is untouched");
+    }
+
+    #[test]
+    fn swapping_panes_exchanges_their_positions_and_keeps_the_ratios() {
+        let mut root = SplitNode::Split {
+            orientation: Orientation::Vertical,
+            children: vec![(SplitNode::Leaf(PaneId::new(1)), 0.3), (SplitNode::Leaf(PaneId::new(2)), 0.7)],
+        };
+        assert!(root.swap_panes(PaneId::new(1), PaneId::new(2)));
+        assert_eq!(root.panes(), vec![PaneId::new(2), PaneId::new(1)]);
+        assert_eq!(ratios(&root), vec![0.3, 0.7]);
+        assert!(!root.swap_panes(PaneId::new(1), PaneId::new(1)));
+        assert!(!root.swap_panes(PaneId::new(1), PaneId::new(9)));
+    }
+
+    #[test]
+    fn boundaries_report_their_pixel_position_and_extent() {
+        let root = two_side_by_side();
+        let boundaries = root.boundaries(PixelRect { x: 0.0, y: 10.0, width: 200.0, height: 100.0 });
+        assert_eq!(boundaries.len(), 1);
+        assert_eq!(boundaries[0].orientation, Orientation::Vertical);
+        assert!((boundaries[0].position - 100.0).abs() < 1e-4);
+        assert_eq!((boundaries[0].span_start, boundaries[0].span_end), (10.0, 110.0));
+    }
+
+    #[test]
+    fn boundary_at_finds_only_a_boundary_within_tolerance_and_extent() {
+        let root = two_side_by_side();
+        let boundaries = root.boundaries(PixelRect { x: 0.0, y: 0.0, width: 200.0, height: 100.0 });
+        assert!(boundary_at(&boundaries, 102.0, 50.0, 4.0).is_some());
+        assert!(boundary_at(&boundaries, 110.0, 50.0, 4.0).is_none());
+        assert!(boundary_at(&boundaries, 100.0, 150.0, 4.0).is_none());
+    }
+
+    #[test]
+    fn dragging_a_boundary_moves_it_to_the_pointer_and_respects_the_minimum() {
+        let mut root = two_side_by_side();
+        let rect = PixelRect { x: 0.0, y: 0.0, width: 200.0, height: 100.0 };
+        let boundary = root.boundaries(rect).remove(0);
+        root.drag_boundary(&boundary, 150.0);
+        let moved = root.boundaries(rect).remove(0);
+        assert!((moved.position - 150.0).abs() < 1e-3, "{}", moved.position);
+        root.drag_boundary(&moved, 5000.0);
+        let clamped = root.boundaries(rect).remove(0);
+        assert!(clamped.position <= 200.0 * (1.0 - MIN_PANE_RATIO) + 1e-3, "{}", clamped.position);
+    }
+
+    #[test]
+    fn nested_boundaries_are_addressable_by_path() {
+        let mut root = SplitNode::Split {
+            orientation: Orientation::Vertical,
+            children: vec![
+                (SplitNode::Leaf(PaneId::new(1)), 0.5),
+                (
+                    SplitNode::Split {
+                        orientation: Orientation::Horizontal,
+                        children: vec![(SplitNode::Leaf(PaneId::new(2)), 0.5), (SplitNode::Leaf(PaneId::new(3)), 0.5)],
+                    },
+                    0.5,
+                ),
+            ],
+        };
+        let rect = PixelRect { x: 0.0, y: 0.0, width: 200.0, height: 100.0 };
+        let boundaries = root.boundaries(rect);
+        assert_eq!(boundaries.len(), 2);
+        let inner = boundaries.iter().find(|b| b.orientation == Orientation::Horizontal).unwrap().clone();
+        assert_eq!(inner.path, vec![1]);
+        root.drag_boundary(&inner, 80.0);
+        let after = root.boundaries(rect);
+        let moved = after.iter().find(|b| b.orientation == Orientation::Horizontal).unwrap();
+        assert!((moved.position - 80.0).abs() < 1e-3);
     }
 }

@@ -236,7 +236,10 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
                 self.update_hovered_url(position.x, position.y);
-                if let Some(dragging_index) = self.dragging_tab {
+                self.update_divider_cursor(position.x, position.y);
+                if self.divider_drag.is_some() {
+                    self.drag_divider(position.x, position.y);
+                } else if let Some(dragging_index) = self.dragging_tab {
                     self.handle_tab_drag(dragging_index, position.x, position.y);
                 } else if let Some(menu) = self.context_menu.as_mut() {
                     let hovered = context_menu_hit_test(
@@ -296,6 +299,14 @@ impl ApplicationHandler for App {
                 let (x, y) = self.mouse_pos;
                 let over_chrome =
                     self.context_menu.is_some() || y < tab_bar_height(self.chrome_cell_size.1) as f64;
+                if button == MouseButton::Left {
+                    if state == ElementState::Released && self.end_divider_drag() {
+                        return;
+                    }
+                    if state == ElementState::Pressed && !over_chrome && self.begin_divider_drag(x, y) {
+                        return;
+                    }
+                }
                 if !over_chrome {
                     let pressed = state == ElementState::Pressed;
                     if pressed {
@@ -647,6 +658,24 @@ impl ApplicationHandler for App {
                     && let Some(direction) = alt_arrow_direction(named)
                 {
                     self.navigate_focus(direction);
+                    return;
+                }
+                if self.modifiers.control_key()
+                    && self.modifiers.shift_key()
+                    && !self.modifiers.alt_key()
+                    && let Key::Named(named) = &event.logical_key
+                    && let Some(direction) = alt_arrow_direction(named)
+                {
+                    self.resize_focused_pane(direction);
+                    return;
+                }
+                if self.modifiers.alt_key()
+                    && self.modifiers.shift_key()
+                    && !self.modifiers.control_key()
+                    && let Key::Named(named) = &event.logical_key
+                    && let Some(direction) = alt_arrow_direction(named)
+                {
+                    self.swap_focused_pane(direction);
                     return;
                 }
                 if self.modifiers.shift_key()

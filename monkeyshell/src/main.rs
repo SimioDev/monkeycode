@@ -5,6 +5,7 @@ mod control_socket;
 mod event_handler;
 mod kitty_keyboard;
 mod layout;
+mod pane_arrange;
 mod plugins;
 mod saved_layouts;
 mod session;
