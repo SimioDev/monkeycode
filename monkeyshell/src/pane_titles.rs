@@ -40,7 +40,8 @@ pub(crate) struct TitleHit {
 
 impl App {
     pub(crate) fn pane_title_height(&self) -> f32 {
-        if self.config.features.pane_titlebar {
+        let several_panes = self.tabs.get(self.active_tab).is_some_and(|tab| tab.panes.len() > 1);
+        if self.config.features.pane_titlebar && several_panes {
             monkeyshell_renderer::pane_title_bar_height(self.chrome_cell_size.1)
         } else {
             0.0
@@ -177,8 +178,15 @@ mod tests {
     }
 
     #[test]
-    fn the_title_bar_can_be_turned_off_and_then_takes_no_space() {
-        let mut app = App::new(Config::default(), unique_config_path("off"));
+    fn a_tab_with_a_single_pane_has_no_title_bar_because_the_tab_already_names_it() {
+        let app = App::new(Config::default(), unique_config_path("single"));
+        assert_eq!(app.pane_title_height(), 0.0);
+        assert_eq!(app.pane_title_hit_with_size(10.0, 60.0, W, H), None);
+    }
+
+    #[test]
+    fn splitting_shows_the_title_bars_and_the_option_can_turn_them_off() {
+        let mut app = app_with_two_panes("off");
         assert!(app.pane_title_height() > 0.0);
         app.config.features.pane_titlebar = false;
         assert_eq!(app.pane_title_height(), 0.0);
@@ -234,14 +242,20 @@ mod tests {
     }
 
     #[test]
-    fn panes_lose_the_title_strip_from_their_terminal_grid() {
-        let mut with = App::new(Config::default(), unique_config_path("grid-with"));
-        let mut without = App::new(Config::default(), unique_config_path("grid-without"));
-        without.config.features.pane_titlebar = false;
-        with.relayout_active_tab(W, H);
-        without.relayout_active_tab(W, H);
-        let id_with = with.tabs[0].focused;
-        let id_without = without.tabs[0].focused;
-        assert!(with.panes[&id_with].rows < without.panes[&id_without].rows);
+    fn panes_lose_the_title_strip_from_their_terminal_grid_only_while_the_tab_is_split() {
+        let mut app = App::new(Config::default(), unique_config_path("grid"));
+        let first = app.tabs[0].focused;
+        app.relayout_active_tab(W, H);
+        let single_rows = app.panes[&first].rows;
+
+        app.split_focused(Orientation::Horizontal);
+        app.relayout_active_tab(W, H);
+        let split_rows = app.panes[&first].rows;
+        assert!(split_rows < single_rows);
+
+        let second = app.tabs[0].root.panes()[1];
+        app.close_pane(second);
+        app.relayout_active_tab(W, H);
+        assert_eq!(app.panes[&first].rows, single_rows, "back to one pane must give the strip back");
     }
 }
