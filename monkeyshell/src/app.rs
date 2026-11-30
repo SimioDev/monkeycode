@@ -9,6 +9,59 @@ pub(crate) enum ClaudeStatus {
     Failed(String),
 }
 
+pub(crate) fn claude_header(
+    status: Option<&ClaudeStatus>,
+    model: Option<&str>,
+    elapsed_ms: Option<u64>,
+    usage: Option<&monkeyshell_panel::ClaudeUsage>,
+    show_usage: bool,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let running = matches!(status, Some(ClaudeStatus::Running));
+    let final_elapsed = usage.and_then(|u| u.duration_ms).or(elapsed_ms);
+    if running {
+        parts.push(match elapsed_ms {
+            Some(ms) => format!("thinking\u{2026} {}", monkeyshell_panel::format_elapsed_ms(ms)),
+            None => "thinking\u{2026}".to_string(),
+        });
+    } else if matches!(status, Some(ClaudeStatus::Done)) {
+        parts.push("done".to_string());
+    }
+    if !show_usage {
+        return parts.join(" \u{b7} ");
+    }
+    let model_name = usage.and_then(|u| u.model.as_deref()).or(model).filter(|m| !m.is_empty());
+    if let Some(name) = model_name {
+        parts.push(name.to_string());
+    }
+    if !running && let Some(ms) = final_elapsed {
+        parts.push(monkeyshell_panel::format_elapsed_ms(ms));
+    }
+    if let Some(usage) = usage {
+        if usage.input_tokens.is_some() || usage.output_tokens.is_some() {
+            let tokens = |n: Option<u64>| n.map(monkeyshell_panel::format_tokens);
+            let mut text = String::new();
+            if let Some(input) = tokens(usage.input_tokens) {
+                text.push_str(&format!("{input} in"));
+            }
+            if let Some(output) = tokens(usage.output_tokens) {
+                if !text.is_empty() {
+                    text.push_str(" / ");
+                }
+                text.push_str(&format!("{output} out"));
+            }
+            parts.push(text);
+        }
+        if let Some(cost) = usage.cost_usd.map(monkeyshell_panel::format_cost).filter(|c| !c.is_empty()) {
+            parts.push(cost);
+        }
+        if let Some(percent) = usage.context_percent() {
+            parts.push(format!("{percent:.0}% ctx"));
+        }
+    }
+    parts.join(" \u{b7} ")
+}
+
 pub(crate) fn claude_context_for(pane: &Pane) -> Option<(String, Option<i32>)> {
     if let Some(selection) = pane.vt.selected_text().filter(|text| !text.trim().is_empty()) {
         return Some((selection, None));
@@ -136,6 +189,9 @@ pub(crate) struct App {
     pub(crate) changes: crate::git_changes::ChangesState,
     pub(crate) claude_dirty: bool,
     pub(crate) claude_title: String,
+    pub(crate) claude_model: Option<String>,
+    pub(crate) claude_usage: Option<monkeyshell_panel::ClaudeUsage>,
+    pub(crate) claude_started: Option<Instant>,
     pub(crate) plugin_store: monkeyshell_plugin::Store,
     pub(crate) plugin_pending: Option<monkeyshell_plugin::Manifest>,
     pub(crate) plugin_message: Option<String>,
@@ -252,6 +308,9 @@ impl App {
             changes: crate::git_changes::ChangesState::default(),
             claude_dirty: false,
             claude_title: "Claude".to_string(),
+            claude_model: None,
+            claude_usage: None,
+            claude_started: None,
             plugin_store,
             plugin_pending: None,
             plugin_message: None,
@@ -775,6 +834,8 @@ impl App {
         let mut selection = [fallback_selection.r, fallback_selection.g, fallback_selection.b];
         let config_notice = self.config_notice.clone();
         let mut features = self.config.features;
+        let mut claude_model_text = self.config.claude.model.clone().unwrap_or_default();
+        let mut claude_show_usage = self.config.claude.show_usage;
         let mut should_close = false;
         let mut section = self.preferences_section;
         let plugins_list = self.plugin_store.list();
@@ -924,6 +985,17 @@ impl App {
                                      a local Unix socket (same-user only). Takes effect on the \
                                      next restart.",
                                 );
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.label("Ask Claude");
+                                ui.horizontal(|ui| {
+                                    ui.label("Model");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut claude_model_text)
+                                            .hint_text("CLI default"),
+                                    );
+                                });
+                                ui.checkbox(&mut claude_show_usage, "Show model, tokens, cost and context use");
                             }
                             PreferencesSection::Profiles => {
                                 ui.heading("Profiles");
@@ -1276,6 +1348,13 @@ impl App {
         }
         if features != self.config.features {
             self.config.features = features;
+        }
+        let new_model = Some(claude_model_text).filter(|m| !m.trim().is_empty());
+        if new_model != self.config.claude.model {
+            self.config.claude.model = new_model;
+        }
+        if claude_show_usage != self.config.claude.show_usage {
+            self.config.claude.show_usage = claude_show_usage;
         }
         self.layout_name_input = layout_name_input;
         self.agent_branch_input = agent_branch_input;
@@ -2216,6 +2295,9 @@ impl App {
         self.claude_dirty = true;
         self.claude_text.clear();
         self.claude_title = "Claude".to_string();
+        self.claude_model = None;
+        self.claude_usage = None;
+        self.claude_started = None;
         self.plugin_target = None;
         if let Some(run) = self.claude_run.take() {
             run.cancel();
@@ -2223,7 +2305,12 @@ impl App {
         match claude_context_for(pane) {
             Some((text, exit_code)) => {
                 let prompt = monkeyshell_panel::build_prompt(&text, exit_code);
-                self.claude_run = Some(monkeyshell_panel::ClaudeRun::start(&self.claude_binary, &prompt));
+                self.claude_run = Some(monkeyshell_panel::ClaudeRun::start(
+                    &self.claude_binary,
+                    &prompt,
+                    self.config.claude.effective_model(),
+                ));
+                self.claude_started = Some(Instant::now());
                 self.claude_status = Some(ClaudeStatus::Running);
             }
             None => {
@@ -2232,6 +2319,12 @@ impl App {
                 ));
             }
         }
+    }
+
+    pub(crate) fn reset_claude_stats(&mut self) {
+        self.claude_model = None;
+        self.claude_usage = None;
+        self.claude_started = None;
     }
 
     pub(crate) fn close_claude_panel(&mut self) {
@@ -2254,6 +2347,8 @@ impl App {
         for event in events {
             match event {
                 monkeyshell_panel::ClaudeEvent::Chunk(text) => self.claude_text.push_str(&text),
+                monkeyshell_panel::ClaudeEvent::Model(name) => self.claude_model = Some(name),
+                monkeyshell_panel::ClaudeEvent::Usage(usage) => self.claude_usage = Some(usage),
                 monkeyshell_panel::ClaudeEvent::Finished { success } => {
                     let from_plugin = self.plugin_target.is_some();
                     self.claude_status = Some(if success {
@@ -2298,6 +2393,14 @@ impl App {
         let text = self.claude_text.clone();
         let status = self.claude_status.clone();
         let title = self.claude_title.clone();
+        let elapsed_ms = self.claude_started.map(|started| started.elapsed().as_millis() as u64);
+        let header = claude_header(
+            status.as_ref(),
+            self.claude_model.as_deref(),
+            elapsed_ms,
+            self.claude_usage.as_ref(),
+            self.config.claude.show_usage,
+        );
         let mut close = false;
         let mut copy = false;
         let full_output = ctx.run_pass(raw_input, |ctx| {
@@ -2310,11 +2413,7 @@ impl App {
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.heading(title.as_str());
-                        match &status {
-                            Some(ClaudeStatus::Running) => ui.label("thinking..."),
-                            Some(ClaudeStatus::Done) => ui.label("done"),
-                            _ => ui.label(""),
-                        };
+                        ui.label(header.as_str());
                     });
                     egui::ScrollArea::vertical().max_height(280.0).stick_to_bottom(true).show(ui, |ui| {
                         if let Some(ClaudeStatus::Failed(message)) = &status {

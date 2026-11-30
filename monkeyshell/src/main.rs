@@ -2849,7 +2849,14 @@ mod search_tests {
     #[test]
     fn asking_claude_streams_the_reply_into_the_panel_and_sends_the_block() {
         let mut app = App::new(Config::default(), unique_config_path("claude-ask"));
-        app.claude_binary = fake_claude("ask", "echo \"REPLY: got $# args\"\necho \"$2\" | grep -c 'ls /nope'");
+        app.config.claude.model = Some("haiku".to_string());
+        app.claude_binary = fake_claude(
+            "ask",
+            "count=$(echo \"$2\" | grep -c 'ls /nope')\n\
+while [ $# -gt 2 ]; do shift; done\n\
+echo \"{\\\"type\\\":\\\"stream_event\\\",\\\"event\\\":{\\\"type\\\":\\\"content_block_delta\\\",\\\"delta\\\":{\\\"type\\\":\\\"text_delta\\\",\\\"text\\\":\\\"REPLY: count=$count tail=$1 $2\\\"}}}\"\n\
+echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"x\",\"duration_ms\":1500,\"total_cost_usd\":0.031,\"usage\":{\"input_tokens\":100,\"output_tokens\":20},\"modelUsage\":{\"claude-test\":{\"costUSD\":0.031,\"contextWindow\":1000}}}'",
+        );
         let pane_id = app.tabs[0].focused;
         app.panes.get_mut(&pane_id).unwrap().vt.feed(
             b"\x1b]133;A\x07$ \x1b]133;B\x07ls /nope\r\n\x1b]133;C\x07ls: cannot access\r\n\x1b]133;D;2\x07",
@@ -2860,8 +2867,27 @@ mod search_tests {
         wait_for_claude(&mut app);
 
         assert_eq!(app.claude_status, Some(app::ClaudeStatus::Done));
-        assert!(app.claude_text.contains("REPLY: got 2 args"), "{}", app.claude_text);
-        assert!(app.claude_text.contains('1'), "the prompt must contain the block text: {}", app.claude_text);
+        assert_eq!(app.claude_text, "REPLY: count=1 tail=--model haiku");
+        let usage = app.claude_usage.clone().expect("usage from the result event");
+        assert_eq!(usage.model.as_deref(), Some("claude-test"));
+        assert_eq!(usage.output_tokens, Some(20));
+        let header = app::claude_header(app.claude_status.as_ref(), None, None, Some(&usage), true);
+        assert_eq!(header, "done \u{b7} claude-test \u{b7} 1.5s \u{b7} 100 in / 20 out \u{b7} $0.03 \u{b7} 10% ctx");
+    }
+
+    #[test]
+    fn the_claude_header_omits_unknown_data_and_honors_show_usage() {
+        use app::ClaudeStatus::*;
+        let running = app::claude_header(Some(&Running), None, Some(3200), None, true);
+        assert_eq!(running, "thinking\u{2026} 3.2s");
+        let with_model = app::claude_header(Some(&Running), Some("opus"), Some(12_000), None, true);
+        assert_eq!(with_model, "thinking\u{2026} 12s \u{b7} opus");
+        let hidden = app::claude_header(Some(&Done), Some("opus"), Some(900), None, false);
+        assert_eq!(hidden, "done");
+        let partial = monkeyshell_panel::ClaudeUsage { output_tokens: Some(5), ..Default::default() };
+        let text = app::claude_header(Some(&Done), None, None, Some(&partial), true);
+        assert_eq!(text, "done \u{b7} 5 out");
+        assert_eq!(app::claude_header(None, None, None, None, true), "");
     }
 
     #[test]

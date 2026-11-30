@@ -6,6 +6,9 @@ All notable changes to MonkeyShell are listed here. The project follows semantic
 
 - Pane titles are centered in their bar.
 - Git changes view, opened from the command palette or its shortcut.
+- Ask Claude runs the CLI without tools, MCP servers, slash commands, session files or user settings, so terminal text cannot trigger tool use and a question costs a fraction of before.
+- Ask Claude streams the answer and its header shows the model, elapsed time, input and output tokens, cost in USD and context window use.
+- New `[claude]` config section (`model`, `show_usage`) with matching controls in Preferences, Features.
 
 ## 0.3.0
 

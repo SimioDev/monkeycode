@@ -14,7 +14,7 @@ GPU-accelerated terminal emulator for Linux/GNOME/Wayland, built in Rust on top 
 - Touch input: tap, drag, long-press as right click, two-finger scroll, pinch to zoom.
 - Rename, duplicate, reorder and close tabs from the mouse or the keyboard; confirmation before closing something that is still running.
 - Live preferences overlay, scrollback search, TOML config that degrades instead of crashing (a broken file is kept as `.broken` and you are told).
-- Ask Claude: send the selection, the last finished command block or the visible screen to the `claude` CLI and read the answer in a panel, without leaving the terminal. Nothing is sent until you ask.
+- Ask Claude: send the selection, the last finished command block or the visible screen to the `claude` CLI and read the answer in a panel, without leaving the terminal. Nothing is sent until you ask. The panel header shows model, time, tokens, cost and context use; set `[claude] model = "haiku"` (or pick it in Preferences) to choose the model, and `show_usage = false` to hide the header details. The CLI runs without tools or MCP servers, so terminal text cannot make it execute anything.
 
 ## Why MonkeyShell
 

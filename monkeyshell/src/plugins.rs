@@ -53,6 +53,7 @@ impl App {
         self.claude_open = true;
         self.claude_dirty = true;
         self.claude_title = title.to_string();
+        self.reset_claude_stats();
         self.claude_text.clear();
         self.claude_status = Some(ClaudeStatus::Failed(message.to_string()));
     }
@@ -96,6 +97,7 @@ impl App {
             ],
         };
         self.claude_text.clear();
+        self.reset_claude_stats();
         self.claude_title = action.label.clone();
         self.claude_run = Some(ClaudeRun::start_command(spec));
         self.claude_status = Some(ClaudeStatus::Running);
