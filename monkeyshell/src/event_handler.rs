@@ -94,6 +94,22 @@ impl ApplicationHandler for App {
                 _ => return,
             }
         }
+        if self.changes_open {
+            if let Some(window) = self.window
+                && let Some(renderer) = self.renderer.as_mut()
+            {
+                renderer.egui_on_window_event(window, &event);
+            }
+            self.changes_dirty = true;
+            match event {
+                WindowEvent::CloseRequested
+                | WindowEvent::Resized(_)
+                | WindowEvent::RedrawRequested
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ModifiersChanged(_) => {}
+                _ => return,
+            }
+        }
         if self.palette_open {
             if let Some(window) = self.window
                 && let Some(renderer) = self.renderer.as_mut()
@@ -745,6 +761,8 @@ impl ApplicationHandler for App {
         let search_dirty = std::mem::take(&mut self.search_dirty);
         let tab_rename_dirty = std::mem::take(&mut self.tab_rename_dirty);
         let pending_close_dirty = std::mem::take(&mut self.pending_close_dirty);
+        let changes_polled = self.poll_changes();
+        let changes_dirty = std::mem::take(&mut self.changes_dirty) || changes_polled;
         let claude_polled = self.poll_claude();
         let claude_dirty = std::mem::take(&mut self.claude_dirty) || claude_polled;
         let layout_dirty = std::mem::take(&mut self.layout_dirty);
@@ -763,6 +781,7 @@ impl ApplicationHandler for App {
             || tab_rename_dirty
             || pending_close_dirty
             || claude_dirty
+            || changes_dirty
             || layout_dirty
             || bell_flash_pending)
             && let Some(window) = self.window.as_ref()

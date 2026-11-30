@@ -101,6 +101,7 @@ impl App {
             || self.tab_rename_open
             || self.pending_close.is_some()
             || self.claude_open
+            || self.changes_open
     }
 
     pub(crate) fn open_palette(&mut self) {
@@ -349,6 +350,7 @@ mod tests {
             |a| a.search_open = true,
             |a| a.tab_rename_open = true,
             |a| a.claude_open = true,
+            |a| a.changes_open = true,
             |a| a.pending_close = Some(app::CloseRequest::Window),
         ] {
             let (mut fresh, _r) = app_in("modal-each");

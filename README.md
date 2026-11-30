@@ -90,6 +90,7 @@ Plugins add actions to the right-click menu and are managed from Preferences, Pl
 | Select all / clear scrollback | `Ctrl+Shift+A` / `Ctrl+Shift+K` |
 | Search | `Ctrl+Shift+F` |
 | Ask Claude | `Ctrl+Shift+Y` |
+| Git changes (branch, changed files and their diffs) | `Ctrl+Shift+J` |
 | Command palette | `Ctrl+Shift+Space` |
 | Preferences | `Ctrl+Shift+P` |
 

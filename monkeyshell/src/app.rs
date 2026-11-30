@@ -131,6 +131,9 @@ pub(crate) struct App {
     pub(crate) claude_text: String,
     pub(crate) claude_status: Option<ClaudeStatus>,
     pub(crate) claude_open: bool,
+    pub(crate) changes_open: bool,
+    pub(crate) changes_dirty: bool,
+    pub(crate) changes: crate::git_changes::ChangesState,
     pub(crate) claude_dirty: bool,
     pub(crate) claude_title: String,
     pub(crate) plugin_store: monkeyshell_plugin::Store,
@@ -244,6 +247,9 @@ impl App {
             claude_text: String::new(),
             claude_status: None,
             claude_open: false,
+            changes_open: false,
+            changes_dirty: false,
+            changes: crate::git_changes::ChangesState::default(),
             claude_dirty: false,
             claude_title: "Claude".to_string(),
             plugin_store,
@@ -2068,6 +2074,7 @@ impl App {
             }
             KeyAction::AskClaude => self.ask_claude(),
             KeyAction::OpenPalette => self.open_palette(),
+            KeyAction::ShowChanges => self.open_changes(),
         }
     }
 
@@ -2990,6 +2997,8 @@ impl App {
             self.update_preferences_panel()
         } else if self.search_open {
             self.update_search_panel()
+        } else if self.changes_open {
+            self.update_changes_panel()
         } else if self.palette_open {
             self.update_palette_panel()
         } else if self.tab_rename_open {
