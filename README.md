@@ -8,7 +8,7 @@ GPU-accelerated terminal emulator for Linux/GNOME/Wayland, built in Rust on top 
 
 ## Features
 
-- Tabs and a tree of split panes, with per-pane zoom, pane zoom toggle and input broadcast groups.
+- Tabs and a tree of split panes, each with a Terminator-style title bar (title, close button, drag to move), draggable dividers, with per-pane zoom, pane zoom toggle and input broadcast groups.
 - Mouse selection, PRIMARY and CLIPBOARD paste, large-paste safe, clickable links with a right-click menu.
 - Mouse reporting (X10, 1000/1002/1003, SGR), bracketed paste, focus events, synchronized updates, OSC 52, OSC 8, OSC 133 and the kitty keyboard protocol.
 - Touch input: tap, drag, long-press as right click, two-finger scroll, pinch to zoom.
@@ -76,6 +76,8 @@ Plugins add actions to the right-click menu and are managed from Preferences, Pl
 | Split vertical / horizontal | `Ctrl+Shift+E` / `Ctrl+Shift+O` |
 | Close pane | `Ctrl+Shift+W` |
 | Move focus | `Alt+Arrows` |
+| Resize pane | `Ctrl+Shift+Arrows`, or drag a divider |
+| Swap pane with neighbour | `Alt+Shift+Arrows`, or drag a pane title onto another pane |
 | Zoom pane (maximize) | `Ctrl+Shift+X` |
 | Font zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | New tab | `Ctrl+Shift+T` |
