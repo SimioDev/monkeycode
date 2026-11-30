@@ -31,10 +31,11 @@ pub enum KeyAction {
     ZoomReset,
     AskClaude,
     OpenPalette,
+    ShowChanges,
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 23] = [
+    pub const ALL: [KeyAction; 24] = [
         KeyAction::CopySelection,
         KeyAction::PasteClipboard,
         KeyAction::ClosePane,
@@ -58,6 +59,7 @@ impl KeyAction {
         KeyAction::ZoomReset,
         KeyAction::AskClaude,
         KeyAction::OpenPalette,
+        KeyAction::ShowChanges,
     ];
 
     pub fn label(self) -> &'static str {
@@ -85,6 +87,7 @@ impl KeyAction {
             KeyAction::ZoomReset => "Reset zoom (focused pane)",
             KeyAction::AskClaude => "Ask Claude about the last command",
             KeyAction::OpenPalette => "Command palette",
+            KeyAction::ShowChanges => "Git changes",
         }
     }
 
@@ -113,6 +116,7 @@ impl KeyAction {
             KeyAction::ZoomReset => "zoom_reset",
             KeyAction::AskClaude => "ask_claude",
             KeyAction::OpenPalette => "open_palette",
+            KeyAction::ShowChanges => "show_changes",
         }
     }
 
@@ -242,6 +246,7 @@ impl Default for Keybindings {
                 (KeyAction::ZoomReset, KeyCombo::new(true, false, "0")),
                 (KeyAction::AskClaude, KeyCombo::new(true, true, "y")),
                 (KeyAction::OpenPalette, KeyCombo::new(true, true, "space")),
+                (KeyAction::ShowChanges, KeyCombo::new(true, true, "j")),
             ],
         }
     }
@@ -836,6 +841,21 @@ mod keybindings_tests {
         assert_eq!(defaults.action_for(combo), Some(KeyAction::OpenPalette));
         assert_eq!(KeyCombo::parse("ctrl+shift+space").as_ref(), Some(combo));
         assert_eq!(KeyAction::from_config_key("open_palette"), Some(KeyAction::OpenPalette));
+    }
+
+    #[test]
+    fn show_changes_defaults_to_ctrl_shift_j_and_does_not_collide_with_any_other_default() {
+        let defaults = Keybindings::default();
+        let combo = defaults.get(KeyAction::ShowChanges);
+        assert!(combo.ctrl);
+        assert!(combo.shift);
+        assert_eq!(combo.key, "j");
+        assert_eq!(defaults.action_for(combo), Some(KeyAction::ShowChanges));
+        assert_eq!(KeyCombo::parse("ctrl+shift+j").as_ref(), Some(combo));
+        assert_eq!(KeyAction::from_config_key("show_changes"), Some(KeyAction::ShowChanges));
+        assert_eq!(KeyAction::ShowChanges.label(), "Git changes");
+        let same = defaults.iter().filter(|(_, other)| *other == combo).count();
+        assert_eq!(same, 1);
     }
 
     #[test]
